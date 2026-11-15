@@ -15,11 +15,20 @@ The knowledge comes from ACSM, NSCA, NASM and ACE frameworks and from 2017-2025 
 ```
 .claude/skills/personal-trainer/
 ├── SKILL.md              # workflow, core rules, decision tables
-├── references/           # loaded on demand: safety, programming, exercises, coaching, data format
+├── references/           # loaded on demand: safety, programming, crossfit, exercises, coaching, data format
 ├── scripts/trainer.py    # logging + calculations (Python 3, stdlib only)
 └── assets/               # templates: profile, plan, check-in, decisions
+app/                      # the Personal Trainer phone app (claude.ai artifact)
+├── knowledge/            # the coaching rules the app sends to Claude (source of truth)
+├── personal-trainer.html # the built app page
+└── tools/                # sync_knowledge.py (Markdown → page), test_validator.mjs
 docs/research/            # the five background research reports
 ```
+See `app/README.md` for what logic lives in the app versus this repo.
+
+## Training rules in brief
+- **Gym:** every strength session has 1-2 heavy lifts first (3-5 sets of 3-6, 3-5 min rest, ramp-up then straight sets), and never overloads one muscle (≤2 exercises and ≤8 hard sets per muscle; never two high-damage moves like RDL + Nordic together).
+- **CrossFit:** every session is A) 10-15 min of power, skill or gymnastics, then B) the metcon as the main part, varied in format, time domain and movements week to week.
 
 ## Install
 - **Claude Code (this repo):** open the repo in Claude Code. Project skills in `.claude/skills/` load automatically.

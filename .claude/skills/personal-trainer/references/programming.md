@@ -40,6 +40,24 @@ Evidence-based defaults (meta-analyses 2017-2025, plus NSCA/ACSM/NASM frameworks
 - **Volume:** strength saturates sooner than hypertrophy. Minimum about 3-6 heavy sets per lift per week. Intermediates typically do 6-15 working sets per main lift per week, including variations.
 - **Frequency:** has a real positive effect on strength. Squat and bench 2-3×/week, deadlift 1-2×.
 - **Periodization:** beats non-periodized training for 1RM (ES 0.31), and undulating beats linear for 1RM (Moesgaard 2022). No difference for hypertrophy.
+- **Rest for heavy sets:** 3-5 min between heavy sets gives more strength than short rest (de Salles 2009); ≥2 min is the floor (Willardson & Burkett). NSCA strength zone: ≥85% 1RM, ≤6 reps, 2-6 sets, 2-5 min rest.
+- **Order:** strength gains are larger for lifts done first in the session (Nunes 2021 meta-analysis).
+- **Per session:** for strength, returns flatten after a few direct heavy sets of a lift; for size, after ~6-8 hard sets (~11 fractional) per muscle per session (Pelland et al.).
+
+### Heavy lifts: 1-2 in every strength session
+- **Pick** a stable, loadable compound: squat, deadlift or trap-bar, bench or incline press, overhead press, row, weighted pull-up, hip thrust (leg press or hack squat without a barbell). Not isolations, carries, jumps or high-skill lifts.
+- **Two heavy lifts = one lower + one upper.** Never heavy squat and heavy deadlift in the same session.
+- **Dose:** 3-5 working sets of 3-6 reps at ~2 RIR (≈80-88% 1RM). Novice 3×5; late novice 3-4×4-6; intermediate+ 4-5×3-5. Rest 3-5 min; never superset them.
+- **Build to the working weight:** ramp sets (e.g. bar×8, 50%×5, 70%×3, 85%×1), then straight sets at one load. Ramp sets are warm-ups.
+- **First** in the session (after short jumps or throws, if any). Keep the same heavy lifts for the block; progress linear (novice) or double/RPE.
+- Mark them in plan tables as `Back squat (heavy)`; `plan-volume` checks the dose, rest, order and pairing.
+
+### Don't overload one muscle in a session
+- **≤2 exercises and ≤8 hard sets per main target muscle per session** (main target = the first primary muscle).
+- **One high-damage move per muscle per session:** hamstrings: one of RDL, stiff-leg, good morning, deadlift OR one of Nordic, glute-ham raise. Lower back: one heavy hinge. Overhead: one heavy press (OHP, push press, HSPU). Elbows: one of dips, close-grip bench, skull crushers.
+- Nordics cause big soreness and strength loss in the first exposures (Coratella 2025): start 2×3-5, keep them away from heavy hinges and sprints by ≥48 h. Put knee-flexion work on a different day from the heavy hinge, or pair the hinge with a light machine leg curl.
+- `plan-volume` flags both (MUSCLE overlap lines under "Session checks").
+
 - **Peaking:**
   - Final 3-6 weeks: more specific, 85-95%+, low reps.
   - Taper 1-2 weeks: volume −30-70%, keep intensity and frequency.

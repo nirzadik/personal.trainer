@@ -127,6 +127,8 @@ MUSCLE_MAP = {
     "seated leg curl": ("isolation", "hamstrings", ""),
     "lying leg curl": ("isolation", "hamstrings", ""),
     "nordic curl": ("isolation", "hamstrings", ""),
+    "nordic hamstring curl": ("isolation", "hamstrings", ""),
+    "glute ham raise": ("isolation", "hamstrings", "glutes;calves"),
     "calf raise": ("isolation", "calves", ""),
     "standing calf raise": ("isolation", "calves", ""),
     "seated calf raise": ("isolation", "calves", ""),
@@ -437,10 +439,39 @@ def cmd_e1rm(args):
             print(f"  {reps} reps @ RIR {rir}: ~{fmt(load)}")
 
 
+# High-damage moves (same tags as the app's validator): two sharing a tag in one session = too much.
+STRESS_TAGS = {
+    "deadlift": ("hamstrings", "lower back"), "conventional deadlift": ("hamstrings", "lower back"),
+    "romanian deadlift": ("hamstrings", "lower back"), "rdl": ("hamstrings", "lower back"),
+    "stiff leg deadlift": ("hamstrings", "lower back"), "good morning": ("hamstrings", "lower back"),
+    "dumbbell romanian deadlift": ("hamstrings",), "single leg rdl": ("hamstrings",),
+    "nordic curl": ("hamstrings",), "nordic hamstring curl": ("hamstrings",), "glute ham raise": ("hamstrings",),
+    "sumo deadlift": ("lower back",), "trap bar deadlift": ("lower back",), "rack pull": ("lower back",),
+    "overhead press": ("shoulders (overhead)",), "ohp": ("shoulders (overhead)",), "push press": ("shoulders (overhead)",),
+    "handstand push up": ("shoulders (overhead)",), "dip": ("triceps/elbows",), "dips": ("triceps/elbows",),
+    "close grip bench press": ("triceps/elbows",), "skull crusher": ("triceps/elbows",),
+}
+LOWER = ("squat", "hinge", "lunge")
+
+
+def parse_rest(cell: str):
+    """'3 min' / '3-4 min' / '180 s' / '2:30' -> seconds (lowest value), else None."""
+    c = cell.lower()
+    m = re.search(r"(\d+):(\d{2})", c)
+    if m:
+        return int(m.group(1)) * 60 + int(m.group(2))
+    m = re.search(r"(\d+(?:\.\d+)?)\s*(?:-\s*\d+(?:\.\d+)?\s*)?(min|m\b|s\b|sec)", c)
+    if not m:
+        return None
+    v = float(m.group(1))
+    return int(v * 60) if m.group(2).startswith("m") else int(v)
+
+
 def parse_plan(text: str) -> dict[str, list[tuple[str, int]]]:
-    """Extract {day heading: [(exercise, sets), ...]} from plan.md markdown tables.
+    """Extract {day heading: [(exercise, sets, heavy, rest_sec, reps), ...]} from plan.md markdown tables.
 
     A row counts when its 'Sets × Reps' cell starts with a number followed by x/×, e.g. '3 × 8-12'.
+    Mark heavy lifts with "(heavy)" in the Exercise cell.
     """
     days: dict[str, list] = {}
     day = None
@@ -456,9 +487,53 @@ def parse_plan(text: str) -> dict[str, list[tuple[str, int]]]:
         m = re.match(r"^(\d+)\s*[×xX]", cells[2])
         if not m:
             continue
-        name = re.sub(r"\(.*?\)|\*\*ss\*\*|\bss\b", "", cells[1]).strip()
-        days.setdefault(day, []).append((name, int(m.group(1))))
+        heavy = "heavy" in cells[1].lower()
+        name = re.sub(r"\(.*?\)|\*\*ss\*\*|\bss\b|\*", "", cells[1]).strip()
+        reps = re.sub(r"^\d+\s*[×xX]\s*", "", cells[2]).strip()
+        rest = parse_rest(cells[4]) if len(cells) > 4 else None
+        days.setdefault(day, []).append((name, int(m.group(1)), heavy, rest, reps))
     return days
+
+
+def session_checks(day: str, rows: list, mmap: dict) -> list[str]:
+    """Heavy-lift and muscle-overlap problems in one session (see references/programming.md §2)."""
+    out = []
+    heavy = [r for r in rows if r[2]]
+    info = {r[0]: lookup_muscles(mmap, r[0]) for r in rows}
+    if not heavy and len(rows) >= 3:
+        out.append("no heavy lift: mark 1-2 main compounds (heavy), 3-5 × 3-6, rest 3-5 min")
+    if len(heavy) > 2:
+        out.append(f"{len(heavy)} heavy lifts: keep 1-2")
+    lower = [r[0] for r in heavy if info[r[0]] and info[r[0]][0] in LOWER]
+    if len(lower) >= 2:
+        out.append(f"{' + '.join(lower)} both heavy lower-body: pair one lower with one upper")
+    for name, n, _, rest, reps in heavy:
+        top = max((int(x) for x in re.findall(r"\d+", reps)), default=0)
+        issues = [f"{reps} reps" if top > 6 else "", f"{n} sets" if n < 3 else "",
+                  f"{rest} s rest" if rest is not None and rest < 180 else ""]
+        if rows.index(next(r for r in rows if r[0] == name)) >= len(heavy):
+            issues.append("not first")
+        issues = [x for x in issues if x]
+        if issues:
+            out.append(f"{name} (heavy): {', '.join(issues)} (aim 3-5 sets of 3-6, 180-300 s rest, first)")
+    by_main = defaultdict(list)
+    for name, n, *_ in rows:
+        if info[name]:
+            main = info[name][1].split(";")[0].strip()
+            if main:
+                by_main[main].append((name, n))
+    for mus, lst in by_main.items():
+        sets = sum(n for _, n in lst)
+        if len(lst) > 2 or sets > 8:
+            out.append(f"{mus}: {len(lst)} exercises, {sets} sets (max 2 and 8 per session)")
+    tagged = [(r[0], STRESS_TAGS.get(r[0].lower(), ())) for r in rows]
+    tagged = [x for x in tagged if x[1]]
+    for i in range(len(tagged)):
+        for j in range(i + 1, len(tagged)):
+            shared = [x for x in tagged[i][1] if x in tagged[j][1]]
+            if shared:
+                out.append(f"{tagged[i][0]} + {tagged[j][0]} both hit the {shared[0]} hard: move one to another day")
+    return out
 
 
 def cmd_plan_volume(args):
@@ -474,22 +549,26 @@ def cmd_plan_volume(args):
     print(f"# Planned volume: {path.name} (each '### Day' counted once per week)\n")
     print("| Day | Working sets | Est. minutes (incl. ~8 min warm-up) |")
     print("|---|---|---|")
+    problems = {}
     for day, rows in days.items():
         minutes, total = 8.0, 0
-        for name, n in rows:
+        for name, n, heavy, rest, _reps in rows:
             total += n
             info = lookup_muscles(mmap, name)
+            minutes += 3 if heavy else 0
             if not info:
                 unknown.add(name)
-                minutes += n * 2.0
+                minutes += n * ((rest + 40) / 60 if rest is not None else 2.0)
                 continue
             pattern, prim, sec = info
-            minutes += n * (1.75 if pattern in ("isolation", "core") else 2.75)
+            small = pattern in ("isolation", "core")
+            minutes += n * ((rest + (30 if small else 40)) / 60 if rest is not None else (1.75 if small else 2.75))
             for mus in filter(None, (x.strip() for x in prim.split(";"))):
                 tally[mus] += n
             for mus in filter(None, (x.strip() for x in sec.split(";"))):
                 tally[mus] += 0.5 * n
         print(f"| {day} | {total} | ~{minutes:.0f} |")
+        problems[day] = session_checks(day, rows, mmap)
     print("\n## Weekly hard sets per muscle (primary 1, secondary 0.5)")
     print("| Muscle | Sets/week | Note |")
     print("|---|---|---|")
@@ -497,6 +576,13 @@ def cmd_plan_volume(args):
         v = tally[mus]
         note = "low (<6)" if v < 6 else ("high (>20)" if v > 20 else "")
         print(f"| {mus} | {fmt(v)} | {note} |")
+    if any(problems.values()):
+        print("\n## Session checks (heavy lifts, muscle overlap)")
+        for day, probs in problems.items():
+            for msg in probs:
+                print(f"- {day}: {msg}")
+    else:
+        print("\nSession checks: heavy lifts and muscle overlap OK.")
     if unknown:
         print(f"\nUnmapped (not counted; add to exercises.csv): {', '.join(sorted(unknown))}")
     print("\nSupersets save time; minutes are a rough upper estimate. Targets: novice 6-10, intermediate 10-20 "
