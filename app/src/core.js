@@ -1,0 +1,1919 @@
+// Pure training logic (owner: Agent A). See CONTRACT.md §5.2.
+// No DOM, no platform calls. Strength progression / e1RM / stall rules are a faithful port of
+// .claude/skills/personal-trainer/scripts/trainer.py (proved by tests/core.test.mjs).
+import { EXERCISES, EQUIPMENT, getExercise, findExercise, expandEquipment, equipmentCheck } from "./catalog.js";
+
+// ================================================================== numbers & dates
+const num = (x) => (typeof x === "number" ? (Number.isFinite(x) ? x : null) : x == null || x === "" ? null : Number.isFinite(Number(x)) ? Number(x) : null);
+const r1 = (x) => (x == null ? null : Math.round(x * 10) / 10);
+const r2 = (x) => (x == null ? null : Math.round(x * 100) / 100);
+const clean = (x) => Number.parseFloat(x.toFixed(10));
+
+/**
+ * Epley estimated 1RM using reps-to-failure = reps + RIR. When reps + RIR ≤ 1 the load itself is returned.
+ * @param {number} loadKg
+ * @param {number} reps
+ * @param {number} [rir=0]
+ * @returns {number|null} unrounded estimate, or null for a non-positive load or reps
+ */
+export function e1rm(loadKg, reps, rir = 0) {
+  const load = num(loadKg), r = num(reps);
+  if (load == null || r == null || load <= 0 || r <= 0) return null;
+  const total = r + (num(rir) || 0);
+  return total <= 1 ? load : load * (1 + total / 30);
+}
+
+function setE1rm(s) {
+  if (!s || s.bodyweight) return null; // trainer.py: "bw" loads are not numeric → no e1RM
+  return e1rm(s.loadKg, s.reps, s.rir);
+}
+const hasRir = (s) => num(s?.rir) != null;
+const isWarmup = (s) => /^(warmup|warm-up|warm up|w)$/i.test(String(s?.type ?? "").trim());
+
+/** Raw port of trainer.py session_e1rm → { value (unrounded, 0 when none), tag } */
+function sessionE1rmRaw(sets) {
+  let pool = (sets || []).filter((s) => !isWarmup(s) && setE1rm(s));
+  if (!pool.length) return { value: 0, tag: "none" };
+  let tag = "ok";
+  const withRir = pool.filter(hasRir);
+  if (withRir.length) pool = withRir;
+  else tag = "no_rir";
+  const ok = pool.filter((s) => num(s.reps) + (num(s.rir) || 0) <= 12);
+  if (ok.length) pool = ok;
+  else tag = "high_rep";
+  return { value: Math.max(...pool.map(setE1rm)), tag };
+}
+const unreliable = (tag) => tag === "high_rep" || tag === "none";
+
+/**
+ * Best e1RM of one exposure plus a reliability tag (trainer.py session_e1rm rules): uses only RIR-logged
+ * sets when any exist ("no_rir" when none are), prefers sets with reps + RIR ≤ 12 ("high_rep" when only
+ * longer sets exist). Warm-ups and bodyweight sets are ignored.
+ * @param {Array<{type?: string, loadKg: number|null, bodyweight?: boolean, reps: number, rir: number|null}>} sets
+ * @returns {{ value: number|null, reliability: "ok"|"no_rir"|"high_rep"|"none" }} value rounded to 0.1 kg
+ */
+export function sessionE1rm(sets) {
+  const { value, tag } = sessionE1rmRaw(sets);
+  return { value: tag === "none" ? null : r1(value), reliability: tag };
+}
+
+/**
+ * Round to the nearest increment (ties to even, like Python's round(), so results match trainer.py).
+ * @param {number} x
+ * @param {number} inc
+ * @returns {number}
+ */
+export function roundTo(x, inc) {
+  if (!(inc > 0) || !Number.isFinite(x)) return x;
+  const q = x / inc, f = Math.floor(q);
+  const n = Math.abs(q - f - 0.5) < 1e-9 ? (f % 2 === 0 ? f : f + 1) : Math.round(q);
+  return clean(n * inc);
+}
+
+/**
+ * Percentage loads of a base (e1RM or working weight), rounded to the available increment.
+ * @param {number} baseKg
+ * @param {number[]} pcts e.g. [70, 80, 90]
+ * @param {number} [inc=2.5]
+ * @returns {Array<{pct: number, raw: number, rounded: number}>}
+ */
+export function pctLoads(baseKg, pcts, inc = 2.5) {
+  return (pcts || []).map((pct) => {
+    const raw = (baseKg * pct) / 100;
+    return { pct, raw: r2(raw), rounded: roundTo(raw, inc) };
+  });
+}
+
+/**
+ * Average pace.
+ * @param {number} distanceKm
+ * @param {number} durationSec
+ * @returns {number|null} whole seconds per km
+ */
+export function paceSecPerKm(distanceKm, durationSec) {
+  const d = num(distanceKm), t = num(durationSec);
+  if (!(d > 0) || !(t > 0)) return null;
+  return Math.round(t / d);
+}
+
+/**
+ * @param {number|null} secPerKm
+ * @returns {string} "5:32/km", or "" when unknown
+ */
+export function formatPace(secPerKm) {
+  const s = num(secPerKm);
+  if (!(s > 0)) return "";
+  const total = Math.round(s);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}/km`;
+}
+
+/**
+ * Parse a duration to seconds. "45:30" = mm:ss, "1:02:10" = h:mm:ss, a bare number ("45" or 45) = minutes.
+ * Also accepts unit forms: "1h 5m", "45 min", "90s", "1:05h"-free text like "50min".
+ * @param {string|number} str
+ * @returns {number|null} seconds
+ */
+export function parseDuration(str) {
+  if (typeof str === "number") return Number.isFinite(str) && str >= 0 ? Math.round(str * 60) : null;
+  const s = String(str ?? "").trim().toLowerCase();
+  if (!s) return null;
+  if (/^\d+(\.\d+)?$/.test(s)) return Math.round(Number(s) * 60);
+  if (/^\d+(:\d{1,2}){1,2}(\.\d+)?$/.test(s)) {
+    const parts = s.split(":").map(Number);
+    if (parts.slice(1).some((p) => p >= 60)) return null;
+    return Math.round(parts.reduce((acc, p) => acc * 60 + p, 0));
+  }
+  const re = /(\d+(?:\.\d+)?)\s*(h|hr|hrs|hours?|m|mins?|minutes?|s|secs?|seconds?)\b/g;
+  let total = 0, matched = "", m;
+  while ((m = re.exec(s))) {
+    const v = Number(m[1]);
+    total += m[2].startsWith("h") ? v * 3600 : m[2].startsWith("m") ? v * 60 : v;
+    matched += m[0];
+  }
+  return matched && s.replace(re, "").replace(/[\s,and]+/g, "") === "" ? Math.round(total) : null;
+}
+
+/**
+ * @param {number|null} sec
+ * @returns {string} "45:30", "1:02:10", or "" when unknown
+ */
+export function formatDuration(sec) {
+  const v = num(sec);
+  if (v == null || v < 0) return "";
+  const t = Math.round(v), h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
+  const ss = String(s).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+
+// Daniels/Gilbert running equations (VDOT).
+const vdotPct = (t) => 0.8 + 0.1894393 * Math.exp(-0.012778 * t) + 0.2989558 * Math.exp(-0.1932605 * t);
+const vo2AtSpeed = (v) => -4.6 + 0.182258 * v + 0.000104 * v * v; // v in m/min
+const speedAtVo2 = (o) => (-0.182258 + Math.sqrt(0.182258 ** 2 + 4 * 0.000104 * (4.6 + o))) / (2 * 0.000104);
+const vdotOf = (meters, sec) => vo2AtSpeed(meters / (sec / 60)) / vdotPct(sec / 60);
+function raceSec(vdot, meters) { // time whose VDOT equals `vdot` (bisection; VDOT falls as time grows)
+  let lo = 30, hi = 60 * 60 * 12;
+  for (let i = 0; i < 80; i++) { const mid = (lo + hi) / 2; if (vdotOf(meters, mid) > vdot) lo = mid; else hi = mid; }
+  return (lo + hi) / 2;
+}
+
+/**
+ * Training paces from a race or time trial (Daniels VDOT equations), matching the pace table in
+ * knowledge/plan.js §4.2: E = 70-62 % VDOT, T = 88.5-86.5 %, I = 100-97.5 %, R = 107-104 %, race paces from
+ * equivalent race times. All paces are whole seconds per km; ranges are [fast, slow].
+ * @param {{ distanceKm: number, timeSec: number }} race
+ * @returns {{ vdot: number, easy: number[], marathon: number, half: number, tenK: number, fiveK: number,
+ *   threshold: number[], interval: number[], repetition: number[] } | null} null for invalid input
+ */
+export function paceZones({ distanceKm, timeSec } = {}) {
+  const d = num(distanceKm), t = num(timeSec);
+  if (!(d >= 1) || !(t > 0)) return null;
+  const v = vdotOf(d * 1000, t);
+  if (!(v > 0) || !Number.isFinite(v)) return null;
+  const at = (f) => Math.round(60000 / speedAtVo2(v * f));
+  const race = (km) => Math.round(raceSec(v, km * 1000) / km);
+  return {
+    vdot: r1(v),
+    easy: [at(0.70), at(0.62)],
+    marathon: race(42.195), half: race(21.0975), tenK: race(10), fiveK: race(5),
+    threshold: [at(0.885), at(0.865)],
+    interval: [at(1.0), at(0.975)],
+    repetition: [at(1.07), at(1.04)],
+  };
+}
+
+/**
+ * Local calendar date.
+ * @param {Date} [now=new Date()]
+ * @returns {string} YYYY-MM-DD
+ */
+export function todayISO(now = new Date()) {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+}
+
+function isoToUtc(iso) {
+  if (iso instanceof Date) iso = todayISO(iso);
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso ?? ""));
+  return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) : NaN;
+}
+function utcToIso(ms) { return new Date(ms).toISOString().slice(0, 10); }
+function addDays(iso, n) { return utcToIso(isoToUtc(iso) + n * 86400000); }
+const isIso = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(isoToUtc(s));
+
+/**
+ * The Sunday on or before a date (weeks start on Sunday).
+ * @param {string|Date} dateISO
+ * @returns {string|null} YYYY-MM-DD
+ */
+export function weekStartOf(dateISO) {
+  const ms = isoToUtc(dateISO);
+  if (Number.isNaN(ms)) return null;
+  return utcToIso(ms - new Date(ms).getUTCDay() * 86400000);
+}
+
+/**
+ * Whole days from a to b (positive when b is later).
+ * @param {string} aISO
+ * @param {string} bISO
+ * @returns {number|null}
+ */
+export function daysBetween(aISO, bISO) {
+  const a = isoToUtc(aISO), b = isoToUtc(bISO);
+  return Number.isNaN(a) || Number.isNaN(b) ? null : Math.round((b - a) / 86400000);
+}
+
+// ================================================================== strength history & progression
+const activeSessions = (sessions) => (sessions || []).filter((s) => s && s.status !== "missed");
+function sortSessions(sessions) {
+  return [...(sessions || [])].filter(Boolean).sort((a, b) =>
+    String(a.date).localeCompare(String(b.date)) || String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? "")) || String(a.id ?? "").localeCompare(String(b.id ?? "")));
+}
+function entryId(entry) {
+  if (entry?.exerciseId && getExercise(entry.exerciseId)) return entry.exerciseId;
+  return findExercise(entry?.exerciseId || entry?.name, { modality: "strength" })?.id ?? entry?.exerciseId ?? null;
+}
+
+// ------------------------------------------------------------------ exercise feedback (CONTRACT-v2)
+/** How an exercise felt overall, as the owner tagged it (Session.strength[].feedback). */
+export const FEEDBACK_VALUES = Object.freeze(["easy", "fine", "hard"]);
+const FEEDBACK_SYNONYMS = {
+  easy: "easy", "too easy": "easy", light: "easy", easier: "easy",
+  fine: "fine", ok: "fine", okay: "fine", good: "fine", moderate: "fine", medium: "fine", "just right": "fine", normal: "fine",
+  hard: "hard", "too hard": "hard", tough: "hard", heavy: "hard", brutal: "hard", difficult: "hard", harder: "hard",
+};
+/**
+ * Normalize an exercise feedback value ("easy" | "fine" | "hard"); synonyms such as "ok" or "tough" are mapped,
+ * anything else is null.
+ * @param {unknown} v
+ * @returns {"easy"|"fine"|"hard"|null}
+ */
+export function normalizeFeedback(v) {
+  if (typeof v !== "string") return null;
+  return FEEDBACK_SYNONYMS[v.trim().toLowerCase().replace(/[\s_-]+/g, " ")] ?? null;
+}
+/** Feedback of one exposure (all matching entries of that session): "hard" wins, then "easy", then "fine". */
+function exposureFeedback(entries) {
+  const fb = entries.map((e) => normalizeFeedback(e?.feedback)).filter(Boolean);
+  return fb.includes("hard") ? "hard" : fb.includes("easy") ? "easy" : fb[0] ?? null;
+}
+
+/** exposures with the session attached (internal) */
+function exposuresDetailed(sessions, exerciseId) {
+  const out = [];
+  for (const s of sortSessions(activeSessions(sessions))) {
+    const sets = [];
+    const entries = [];
+    for (const entry of s.strength || []) {
+      if (entryId(entry) !== exerciseId) continue;
+      entries.push(entry);
+      for (const set of entry.sets || []) if (!isWarmup(set)) sets.push(set);
+    }
+    if (sets.length) out.push({ date: s.date, sessionId: s.id ?? null, sets, session: s, feedback: exposureFeedback(entries) });
+  }
+  return out;
+}
+
+/**
+ * Work sets of one exercise grouped per session, oldest first (trainer.py exposures). Missed sessions and
+ * warm-up sets are excluded; entries without an id are matched by name via catalog.findExercise.
+ * @param {object[]} sessions Session[]
+ * @param {string} exerciseId
+ * @returns {Array<{date: string, sessionId: string|null, sets: object[]}>}
+ */
+export function exposures(sessions, exerciseId) {
+  return exposuresDetailed(sessions, exerciseId).map(({ date, sessionId, sets }) => ({ date, sessionId, sets }));
+}
+
+function parseRange(reps) {
+  const m = /(\d+)\s*(?:[-–—]|to)\s*(\d+)/.exec(String(reps ?? ""));
+  if (m) return { lo: Math.min(+m[1], +m[2]), hi: Math.max(+m[1], +m[2]) };
+  const one = /(\d+)/.exec(String(reps ?? ""));
+  return one ? { lo: +one[1], hi: +one[1] } : null;
+}
+function parseTargetRir(x) {
+  if (typeof x === "number") return x;
+  const nums = String(x ?? "").match(/\d+(\.\d+)?/g);
+  return nums ? Math.min(...nums.map(Number)) : 2;
+}
+const fmtN = (x) => (x == null ? "-" : String(r1(x)));
+const PAIN_WORDS = /pain|hurt|ache|sore|injur/i;
+
+function painNote(session) {
+  const pains = (session?.pain || []).filter((p) => num(p?.score) > 0);
+  if (pains.length) return pains.map((p) => `${p.area || "pain"} ${p.score}/10`).join(", ");
+  return PAIN_WORDS.test(session?.notes || "") ? "noted in session notes" : null;
+}
+
+/**
+ * Next-session target for a StrengthItem (port of trainer.py `next`): double progression (default),
+ * linear, rpe (autoregulated: ±~2.5 % per RIR point vs target) or none. Applies the layoff discount
+ * (≥ 21 days: 85 %, ≥ 42 days: 75 %), an effort-overshoot hold and a pain reminder.
+ * @param {object[]} sessions Session[]
+ * @param {object} item StrengthItem { exerciseId, sets, reps "8-12"|"5"|"AMRAP", targetRir, loadKg, progression, incrementKg }
+ * @param {{ today?: string }} [opts]
+ * Owner feedback on the last exposure (Session.strength[].feedback, CONTRACT-v2): "easy" progresses as normal and
+ * also adds the increment when every set was within 1 rep of the range top; "hard" holds the load (and reps);
+ * "hard" on the last two exposures drops ~5-10 %; "hard" plus pain switches to the pain protocol (no progression).
+ * @returns {{ loadKg: number|null, reps: string, note: string, reason: string, flags: string[] }}
+ *   reason: no_history | layoff | add_load | add_reps | repeat | reduce | reset | effort_hold |
+ *   rpe_increase | rpe_hold | rpe_reduce | no_progression | feedback_hold | feedback_reduce | pain_protocol.
+ *   reps is a string ("8", "9/9/8", "AMRAP").
+ *   flags may contain "effort_overshoot", "pain", "layoff", "feedback_easy", "feedback_fine", "feedback_hard".
+ */
+export function nextTarget(sessions, item, { today } = {}) {
+  const day = today || todayISO();
+  const id = item?.exerciseId && getExercise(item.exerciseId) ? item.exerciseId : entryId(item || {});
+  const range = parseRange(item?.reps);
+  const lo = range?.lo ?? null, hi = range?.hi ?? null;
+  const targetRir = parseTargetRir(item?.targetRir);
+  const inc = num(item?.incrementKg) ?? 2.5;
+  const model = ["double", "linear", "rpe", "none"].includes(item?.progression) ? item.progression : "double";
+  const prescribed = String(item?.reps ?? (lo ?? ""));
+  const flags = [];
+  const result = (loadKg, reps, reason, notes) => ({ loadKg: loadKg == null ? null : clean(loadKg), reps: String(reps), note: notes.filter(Boolean).join(" "), reason, flags });
+
+  const ex = exposuresDetailed(sessions, id);
+  if (!ex.length) {
+    return result(num(item?.loadKg), prescribed, "no_history",
+      [`No history yet. Calibrate: work up to a load that leaves ~3 RIR at ${lo ?? "the prescribed"} reps; log it and progress from there.`]);
+  }
+  if (model === "none") return result(num(item?.loadKg), prescribed, "no_progression", ["No progression rule: use the prescribed load and reps."]);
+
+  const last = ex[ex.length - 1];
+  const loaded = last.sets.filter((s) => !s.bodyweight && num(s.loadKg) > 0);
+  const reps = last.sets.map((s) => Math.trunc(num(s.reps) || 0));
+  // effort is judged on the regular sets: a rep test's last set ("max reps, 1 in reserve") is meant to be near failure
+  const rirs = withoutRepTest(last.sets).map((s) => num(s.rir)).filter((x) => x != null);
+  const minRir = rirs.length ? Math.min(...rirs) : null;
+  const daysAgo = daysBetween(last.date, day) ?? 0;
+  const topLoad = loaded.length ? Math.max(...loaded.map((s) => num(s.loadKg))) : null;
+  const nSets = reps.length;
+  const notes = [];
+  const pain = painNote(last.session);
+
+  // bodyweight-only movement: progress reps (trainer.py has no layoff rule here; we add a caution note)
+  if (topLoad == null) {
+    const added = Math.max(0, ...last.sets.map((s) => num(s.loadKg) || 0));
+    if (daysAgo >= 21) { flags.push("layoff"); notes.push(`${daysAgo} days since last time: ease back in at ~3 RIR with fewer sets.`); }
+    if (pain) { flags.push("pain"); notes.push(`Pain was noted (${pain}): the pain protocol (traffic light) overrides this progression suggestion.`); }
+    const bwFb = last.feedback ?? null;
+    if (bwFb) flags.push(`feedback_${bwFb}`);
+    if (bwFb === "hard") {
+      const same = reps.every((r) => r === reps[0]) ? String(reps[0]) : reps.join("/");
+      if (pain) return result(added || null, same, "pain_protocol", [`Felt hard and pain was noted (${pain}): follow the pain protocol (traffic light): no progression, an easier variation or less range until it settles.`]);
+      const prevHard = ex.length >= 2 && ex[ex.length - 2].feedback === "hard";
+      return result(added || null, same, "feedback_hold", [prevHard
+        ? "Felt hard twice in a row: use an easier variation or 1-2 fewer reps per set and rebuild."
+        : `Felt hard last time: repeat ${same} reps before adding more.`, ...notes]);
+    }
+    const easyBump = bwFb === "easy" && !pain && hi != null && Math.min(...reps) >= hi - 1;
+    if (hi != null && (Math.min(...reps) >= hi || easyBump)) {
+      return result(added + inc, lo, "add_load", [`${easyBump && Math.min(...reps) < hi ? `Felt easy and every set was within 1 rep of ${hi}.` : `All sets hit ${hi}.`} Add load (e.g. +${fmtN(inc)} kg) or a harder variation; reset to ${lo} reps.`, ...notes]);
+    }
+    const tgt = hi != null ? reps.map((r) => Math.min(r + 1, hi)).join("/") : prescribed;
+    return result(added || null, tgt, "add_reps", [`Same variation, aim +1 rep per set toward ${hi ?? "a new best"} (keep ~${fmtN(targetRir)} RIR).`, ...notes]);
+  }
+
+  if (daysAgo >= 21) {
+    const factor = daysAgo < 42 ? 0.85 : 0.75;
+    flags.push("layoff");
+    return result(roundTo(topLoad * factor, inc), lo ?? prescribed, "layoff",
+      [`Layoff of ${daysAgo} days: restart at ~${fmtN(roundTo(topLoad * factor, inc))} kg (${Math.round(factor * 100)}%), ~3 RIR, fewer sets; rebuild over 2-4 weeks.`]);
+  }
+
+  const overshoot = minRir != null && minRir < targetRir - 1;
+  if (overshoot) {
+    flags.push("effort_overshoot");
+    notes.push(`Effort note: a set reached RIR ${fmtN(minRir)} vs target ${fmtN(targetRir)}. Don't add load yet; consolidate first (and check readiness/pain notes).`);
+  }
+  if (pain) { flags.push("pain"); notes.push(`Pain was noted (${pain}): the pain protocol (traffic light) overrides this progression suggestion.`); }
+
+  // owner feedback on the last exposure (CONTRACT-v2): hard → hold, hard twice → −5-10 %, hard + pain → pain protocol
+  const fb = last.feedback ?? null;
+  const prevFb = ex.length >= 2 ? ex[ex.length - 2].feedback ?? null : null;
+  if (fb) flags.push(`feedback_${fb}`);
+  if (fb === "hard" && pain) {
+    return result(topLoad, lo ?? prescribed, "pain_protocol",
+      [`Felt hard and pain was noted (${pain}): follow the pain protocol (traffic light): no load increase; cut range, load or volume, or swap the exercise if it stays above 3/10.`]);
+  }
+  if (fb === "hard" && prevFb === "hard") {
+    let next = roundTo(topLoad * 0.925, inc);
+    if (!(next < topLoad)) next = clean(topLoad - inc);
+    return result(Math.max(0, next), lo ?? prescribed, "feedback_reduce",
+      [`Felt hard twice in a row at ${fmtN(topLoad)} kg: drop ~5-10% to ${fmtN(next)} kg and rebuild. Check sleep, stress and food.`, ...notes]);
+  }
+
+  const base = progressByModel();
+  if (fb === "hard" && ["add_load", "add_reps", "rpe_increase"].includes(base.reason)) {
+    const same = reps.every((r) => r === reps[0]) ? String(reps[0]) : reps.join("/");
+    return result(topLoad, same, "feedback_hold", [`Felt hard last time: hold ${fmtN(topLoad)} kg and repeat ${same} reps before progressing.`, ...notes]);
+  }
+  if (fb === "easy" && !overshoot && !pain && lo != null && hi != null && (model === "double" || model === "linear") &&
+      ["add_reps", "repeat"].includes(base.reason) && Math.min(...reps) >= hi - 1) {
+    const next = inc ? roundTo(topLoad + inc, inc) : topLoad;
+    const r = model === "linear" ? hi : lo;
+    return result(next, r, "add_load", [`${fmtN(next)} kg for ${nSets}×${r}: it felt easy and the reps were within 1 of ${hi}, so add ${fmtN(inc)}.`, ...notes]);
+  }
+  return base;
+
+  function progressByModel() {
+  if (lo == null) { // AMRAP or unparseable reps: hold load, beat the rep count
+    return result(topLoad, prescribed, "repeat", [`Repeat ${fmtN(topLoad)} kg; aim to beat last time's best of ${Math.max(...reps)} reps.`, ...notes]);
+  }
+
+  if (model === "linear") {
+    const hit = reps.every((r) => r >= hi);
+    if (hit && overshoot) return result(topLoad, hi, "effort_hold", [`Repeat ${fmtN(topLoad)} kg for ${nSets}×${hi}: reps were hit but effort overshot the target.`, ...notes]);
+    if (hit) return result(topLoad + inc, hi, "add_load", [`${fmtN(topLoad + inc)} kg for ${nSets}×${hi} (linear +${fmtN(inc)}).`, ...notes]);
+    let misses = 1;
+    if (ex.length >= 2) {
+      const prev = ex[ex.length - 2].sets;
+      const prevLoad = Math.max(...prev.map((s) => (s.bodyweight ? 0 : num(s.loadKg) || 0)));
+      if (prevLoad === topLoad && !prev.every((s) => Math.trunc(num(s.reps) || 0) >= hi)) misses = 2;
+    }
+    if (misses >= 2) {
+      const reset = roundTo(topLoad * 0.9, inc);
+      return result(reset, hi, "reset", [`Missed target twice at ${fmtN(topLoad)} kg: reset ~10% to ${fmtN(reset)} and rebuild, or switch this lift to double progression.`, ...notes]);
+    }
+    return result(topLoad, hi, "repeat", [`Repeat ${fmtN(topLoad)} kg for ${nSets}×${hi}.`, ...notes]);
+  }
+
+  if (model === "rpe" && minRir != null) {
+    const diff = minRir - targetRir;
+    if (diff >= 1 && Math.min(...reps) >= lo) {
+      const pct = Math.min(0.1, 0.025 * diff);
+      const next = Math.max(roundTo(topLoad * (1 + pct), inc), topLoad + inc);
+      return result(next, hi, "rpe_increase", [`Effort was ${fmtN(diff)} RIR easier than target: add ~${Math.round(pct * 100)}% → ${fmtN(next)} kg.`, ...notes]);
+    }
+    if (diff <= -2) {
+      const next = roundTo(topLoad * 0.95, inc);
+      return result(next, hi, "rpe_reduce", [`Effort overshot the target by ${fmtN(-diff)} RIR: drop ~5% to ${fmtN(next)} kg.`, ...notes]);
+    }
+    return result(topLoad, hi, "rpe_hold", [`On target: repeat ${fmtN(topLoad)} kg @ ~${fmtN(targetRir)} RIR.`, ...notes]);
+  }
+
+  // double progression (default; rpe without logged RIR falls back here)
+  const allTop = reps.every((r) => r >= hi);
+  const effortOk = minRir == null || minRir >= targetRir - 1;
+  if (allTop && effortOk) {
+    const next = inc ? roundTo(topLoad + inc, inc) : topLoad;
+    return result(next, lo, "add_load", [`${fmtN(next)} kg for ${nSets}×${lo} (all sets hit ${hi}: add ${fmtN(inc)}, reset to bottom of range).`, ...notes]);
+  }
+  if (Math.min(...reps) < lo) {
+    let prevBad = false;
+    if (ex.length >= 2) {
+      const p = ex[ex.length - 2].sets;
+      const pLoad = Math.max(...p.map((s) => (s.bodyweight ? 0 : num(s.loadKg) || 0)));
+      prevBad = pLoad === topLoad && Math.min(...p.map((s) => Math.trunc(num(s.reps) || 0))) < lo;
+    }
+    if (prevBad) {
+      const next = roundTo(topLoad * 0.93, inc);
+      return result(next, lo, "reduce", [`Below ${lo} reps twice at ${fmtN(topLoad)} kg: drop 5-10% to ~${fmtN(next)} and rebuild. Check sleep, stress, deficit and whether the jump was too big.`, ...notes]);
+    }
+    return result(topLoad, lo, "repeat", [`Repeat ${fmtN(topLoad)} kg; aim for ≥${lo} reps on every set (one bad day is noise).`, ...notes]);
+  }
+  const tgt = reps.map((r) => Math.min(r + 1, hi)).join("/");
+  return result(topLoad, tgt, "add_reps", [`Stay at ${fmtN(topLoad)} kg, aim for ${tgt} reps (@~${fmtN(targetRir)} RIR).`, ...notes]);
+  }
+}
+
+/** trainer.py fmt_sets with ×: "100×5,5,4@1 / 90×8" */
+function fmtSets(sets) {
+  const out = [];
+  let cur, reps = [];
+  for (const s of sets) {
+    const load = s.bodyweight ? (num(s.loadKg) ? `BW${num(s.loadKg) > 0 ? "+" : ""}${num(s.loadKg)}` : "BW") : String(num(s.loadKg) ?? "-");
+    const rep = `${s.reps}${hasRir(s) ? `@${num(s.rir)}` : ""}`;
+    if (load === cur) reps.push(rep);
+    else { if (cur !== undefined) out.push(`${cur}×${reps.join(",")}`); cur = load; reps = [rep]; }
+  }
+  if (cur !== undefined) out.push(`${cur}×${reps.join(",")}`);
+  return out.join(" / ");
+}
+
+/**
+ * Work sets without a rep-test set: the last set when it has ≥ 3 more reps than every other work set (≥ 2 of them)
+ * at ≥ 90 % of their top load. Returns the sets unchanged when there is no such set.
+ * @param {object[]} sets work sets of one exposure
+ * @returns {object[]}
+ */
+export function withoutRepTest(sets) {
+  const work = (sets || []).filter((s) => !isWarmup(s));
+  if (work.length < 3) return sets || [];
+  const last = work[work.length - 1], rest = work.slice(0, -1);
+  const top = Math.max(0, ...rest.map((s) => (s.bodyweight ? 0 : num(s.loadKg) || 0)));
+  const maxReps = Math.max(...rest.map((s) => num(s.reps) || 0));
+  const lastLoad = last.bodyweight ? 0 : num(last.loadKg) || 0;
+  const isTest = (num(last.reps) || 0) >= maxReps + 3 && (top === 0 ? lastLoad === 0 : lastLoad >= 0.9 * top);
+  return isTest ? (sets || []).filter((s) => s !== last) : sets || [];
+}
+
+/** trainer.py report flags: compare like with like (same reliability tag as the latest exposure). */
+function stallFatigue(series) {
+  const flags = [];
+  if (!series.length) return flags;
+  const lastTag = series[series.length - 1].tag;
+  const comp = series.filter((p) => p.tag === lastTag && !unreliable(p.tag)).map((p) => p.value);
+  if (comp.length >= 4) {
+    const priorBest = Math.max(...comp.slice(0, -3));
+    if (Math.max(...comp.slice(-3)) <= priorBest) flags.push("stall");
+    const ref = Math.max(...comp.slice(-4, -1));
+    if (ref && comp[comp.length - 1] <= 0.95 * ref) flags.push("fatigue");
+  }
+  return flags;
+}
+
+/**
+ * History stats for one exercise (trainer.py report row).
+ * @param {object[]} sessions Session[]
+ * @param {string} exerciseId
+ * @returns {{ exposures: number, last: {date: string, sessionId: string|null, sets: object[], display: string}|null,
+ *   bestE1rm: number|null, trend: Array<{date: string, e1rm: number|null, reliability: string}>,
+ *   flag: null|"stall"|"fatigue", flags: string[] }} bestE1rm uses reliable estimates only; flag is "fatigue"
+ *   when both stall and fatigue apply (flags lists both).
+ */
+export function exerciseStats(sessions, exerciseId) {
+  const ex = exposuresDetailed(sessions, exerciseId);
+  // Trend and stall/fatigue flags compare like with like: a rep test (a last set taken to "max reps, 1 in reserve")
+  // is judged on its regular sets, or the normal sessions after it would read as fatigue. bestE1rm keeps the test.
+  const series = ex.map((x) => sessionE1rmRaw(withoutRepTest(x.sets)));
+  const reliable = ex.map((x) => sessionE1rmRaw(x.sets)).filter((p) => !unreliable(p.tag)).map((p) => p.value);
+  const flags = stallFatigue(series);
+  const last = ex.length ? ex[ex.length - 1] : null;
+  return {
+    exposures: ex.length,
+    last: last ? { date: last.date, sessionId: last.sessionId, sets: last.sets, display: fmtSets(last.sets) } : null,
+    bestE1rm: reliable.length ? r1(Math.max(...reliable)) : null,
+    trend: ex.map((x, i) => ({ date: x.date, e1rm: series[i].tag === "none" ? null : r1(series[i].value), reliability: series[i].tag })),
+    flag: flags.includes("fatigue") ? "fatigue" : flags.includes("stall") ? "stall" : null,
+    flags,
+  };
+}
+
+const NON_CONTINUOUS = new Set(["intervals", "strides", "hills", "fartlek"]);
+
+/**
+ * PRs set by a session versus prior sessions: strength e1RM (reliable estimates only, never on a first
+ * exposure, as trainer.py `log`), reps-at-load (when no e1RM PR for that lift; bodyweight sets count by
+ * added load), run distance, and run pace (continuous runs vs prior runs of 90-115 % of the distance).
+ * @param {object} session Session
+ * @param {object[]} priorSessions Session[] (the session itself is skipped by id)
+ * @returns {Array<{exerciseId: string|null, kind: "e1rm"|"reps_at_load"|"distance"|"pace", value: number, previous: number, loadKg?: number}>}
+ */
+export function detectPrs(session, priorSessions) {
+  if (!session || session.status === "missed") return [];
+  const prior = activeSessions(priorSessions).filter((s) => !(session.id && s.id === session.id));
+  const prs = [];
+  const byEx = new Map();
+  for (const entry of session.strength || []) {
+    const id = entryId(entry);
+    if (!id) continue;
+    byEx.set(id, [...(byEx.get(id) || []), ...(entry.sets || []).filter((s) => !isWarmup(s))]);
+  }
+  for (const [id, sets] of byEx) {
+    const cur = sessionE1rmRaw(sets);
+    const hist = exposuresDetailed(prior, id);
+    let hadE1rmPr = false;
+    if (!unreliable(cur.tag)) {
+      const prev = Math.max(0, ...hist.map((x) => sessionE1rmRaw(x.sets)).filter((p) => !unreliable(p.tag)).map((p) => p.value));
+      if (prev && cur.value > prev) { prs.push({ exerciseId: id, kind: "e1rm", value: r1(cur.value), previous: r1(prev) }); hadE1rmPr = true; }
+    }
+    if (hadE1rmPr) continue;
+    const key = (s) => `${s.bodyweight ? "bw" : ""}${num(s.loadKg) ?? 0}`;
+    const best = new Map();
+    for (const x of hist) for (const s of x.sets) best.set(key(s), Math.max(best.get(key(s)) ?? 0, num(s.reps) || 0));
+    let cand = null;
+    for (const s of sets) {
+      const prev = best.get(key(s));
+      const reps = num(s.reps) || 0;
+      if (prev && reps > prev && (!cand || (num(s.loadKg) ?? 0) > cand.loadKg)) cand = { exerciseId: id, kind: "reps_at_load", value: reps, previous: prev, loadKg: num(s.loadKg) ?? 0 };
+    }
+    if (cand) prs.push(cand);
+  }
+  const run = session.run;
+  const km = num(run?.distanceKm);
+  if (km > 0) {
+    const runs = prior.map((s) => s.run).filter((r) => num(r?.distanceKm) > 0);
+    if (runs.length) {
+      const longest = Math.max(...runs.map((r) => num(r.distanceKm)));
+      if (km > longest) prs.push({ exerciseId: null, kind: "distance", value: r2(km), previous: r2(longest) });
+    }
+    const pace = num(run.avgPaceSecPerKm) ?? paceSecPerKm(km, run.durationSec);
+    if (pace && km >= 1 && !NON_CONTINUOUS.has(run.runType)) {
+      const comparable = runs.filter((r) => !NON_CONTINUOUS.has(r.runType) && num(r.distanceKm) >= 0.9 * km && num(r.distanceKm) <= 1.15 * km)
+        .map((r) => num(r.avgPaceSecPerKm) ?? paceSecPerKm(r.distanceKm, r.durationSec)).filter(Boolean);
+      if (comparable.length && pace < Math.min(...comparable)) prs.push({ exerciseId: null, kind: "pace", value: pace, previous: Math.min(...comparable) });
+    }
+  }
+  return prs;
+}
+
+// ================================================================== aggregates
+function addMuscles(tally, ex, n) {
+  for (const m of ex.primary) tally[m] = (tally[m] || 0) + n;
+  for (const m of ex.secondary) tally[m] = (tally[m] || 0) + 0.5 * n;
+}
+const inRange = (d, from, to) => (!from || d >= from) && (!to || d <= to);
+
+/**
+ * Hard work sets per muscle over [from, to] (inclusive; open when omitted): primary muscle 1, secondary 0.5;
+ * a hard set is a work set with RIR ≤ 4 or not logged (trainer.py report).
+ * @param {object[]} sessions
+ * @param {{ from?: string, to?: string }} [range]
+ * @returns {Record<string, number>}
+ */
+export function weeklySetsPerMuscle(sessions, { from, to } = {}) {
+  const tally = {};
+  for (const s of activeSessions(sessions)) {
+    if (!inRange(s.date, from, to)) continue;
+    for (const entry of s.strength || []) {
+      const ex = getExercise(entryId(entry));
+      if (!ex) continue;
+      const hard = (entry.sets || []).filter((x) => !isWarmup(x) && !(num(x.rir) != null && num(x.rir) > 4)).length;
+      if (hard) addMuscles(tally, ex, hard);
+    }
+  }
+  return tally;
+}
+
+/**
+ * Planned weekly sets per muscle from a Plan's strength blocks (primary 1, secondary 0.5).
+ * @param {object} plan
+ * @returns {Record<string, number>}
+ */
+export function plannedSetsPerMuscle(plan) {
+  const tally = {};
+  for (const w of plan?.workouts || []) {
+    for (const b of w?.blocks || []) {
+      if (b?.kind !== "strength") continue;
+      for (const it of b.items || []) {
+        const ex = getExercise(it?.exerciseId) || findExercise(it?.name, { modality: "strength" });
+        const n = num(it?.sets) || 0;
+        if (ex && n > 0) addMuscles(tally, ex, n);
+      }
+    }
+  }
+  return tally;
+}
+
+/**
+ * Weekly running totals for the `weeks` Sunday-start weeks ending with today's week.
+ * @param {object[]} sessions
+ * @param {{ weeks?: number, today?: string }} [opts]
+ * @returns {Array<{weekStart: string, km: number, longestKm: number, runs: number, minutes: number}>} oldest → newest
+ */
+export function runningLoad(sessions, { weeks = 6, today } = {}) {
+  const thisWeek = weekStartOf(today || todayISO());
+  const rows = [];
+  for (let i = weeks - 1; i >= 0; i--) rows.push({ weekStart: addDays(thisWeek, -7 * i), km: 0, longestKm: 0, runs: 0, minutes: 0 });
+  const byWeek = new Map(rows.map((r) => [r.weekStart, r]));
+  for (const s of activeSessions(sessions)) {
+    const km = num(s.run?.distanceKm);
+    if (!(km > 0)) continue;
+    const row = byWeek.get(weekStartOf(s.date));
+    if (!row) continue;
+    row.km += km;
+    row.longestKm = Math.max(row.longestKm, km);
+    row.runs += 1;
+    row.minutes += num(s.run.durationSec) ? num(s.run.durationSec) / 60 : num(s.durationMin) || 0;
+  }
+  for (const r of rows) { r.km = r1(r.km); r.longestKm = r1(r.longestKm); r.minutes = Math.round(r.minutes); }
+  return rows;
+}
+
+/**
+ * Adherence over the last `weeks` × 7 days: distinct training days done (done/partial) vs
+ * daysPerWeek × weeks, prorated to the weeks since the first logged session.
+ * @param {object[]} sessions
+ * @param {object} profile
+ * @param {{ weeks?: number, today?: string }} [opts]
+ * @returns {{ done: number, expected: number, pct: number|null, missedByReason: Record<string, number> }}
+ */
+export function adherence(sessions, profile, { weeks = 4, today } = {}) {
+  const day = today || todayISO();
+  const start = addDays(day, -7 * weeks + 1);
+  const all = (sessions || []).filter(Boolean);
+  const first = all.map((s) => s.date).filter(isIso).sort()[0];
+  const effStart = first && first > start ? first : start;
+  const activeWeeks = first ? Math.min(weeks, Math.max(1, Math.ceil(((daysBetween(effStart, day) ?? 0) + 1) / 7))) : weeks;
+  const win = all.filter((s) => inRange(s.date, start, day));
+  const done = new Set(win.filter((s) => s.status !== "missed").map((s) => s.date)).size;
+  const missedByReason = {};
+  for (const s of win) if (s.status === "missed") { const k = s.missedReason || "unspecified"; missedByReason[k] = (missedByReason[k] || 0) + 1; }
+  const perWeek = num(profile?.schedule?.daysPerWeek) || 0;
+  const expected = perWeek * activeWeeks;
+  return { done, expected, pct: expected ? Math.round((100 * done) / expected) : null, missedByReason };
+}
+
+const avg = (xs) => (xs.length ? r1(xs.reduce((a, b) => a + b, 0) / xs.length) : null);
+
+/**
+ * Compact history digest for prompts (JSON stays well under 4 KB for a realistic 4-week history).
+ * Keys: asOf, weeks, last {date, daysAgo, type, title}, adherence {done, expected, pct, missed},
+ * byType {type: n}, lifts [{id, n, last, e1rm, first, best, flag?}] (≤ 8, most-trained first),
+ * run {kmByWeek, longestKm, runs, avgPace?}, conditioning {n, recent [..]}, pain [{date, area, score}] (14 days),
+ * readiness / srpe averages, setsPerMuscleWk (average per week), prs (count in window).
+ * @param {object[]} sessions
+ * @param {object} profile
+ * @param {{ weeks?: number, today?: string }} [opts]
+ * @returns {object}
+ */
+export function trainingSummary(sessions, profile, { weeks = 4, today } = {}) {
+  const day = today || todayISO();
+  const start = addDays(day, -7 * weeks + 1);
+  const sorted = sortSessions(sessions);
+  const win = sorted.filter((s) => inRange(s.date, start, day));
+  const done = win.filter((s) => s.status !== "missed");
+  const lastS = [...sorted].reverse().find((s) => s.status !== "missed" && s.date <= day);
+  const ad = adherence(sessions, profile, { weeks, today: day });
+  const byType = {};
+  for (const s of done) byType[s.type || "other"] = (byType[s.type || "other"] || 0) + 1;
+
+  const liftCount = new Map();
+  for (const s of done) for (const e of s.strength || []) { const id = entryId(e); if (id && (e.sets || []).some((x) => !isWarmup(x))) liftCount.set(id, (liftCount.get(id) || 0) + 1); }
+  const lifts = [...liftCount.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([id, n]) => {
+    const st = exerciseStats(sorted.filter((s) => s.date <= day), id);
+    const inWin = st.trend.filter((t) => t.date >= start && t.e1rm != null);
+    const o = { id, n, last: st.last?.display ?? null };
+    if (inWin.length) { o.e1rm = inWin[inWin.length - 1].e1rm; o.first = inWin[0].e1rm; }
+    if (st.bestE1rm != null) o.best = st.bestE1rm;
+    if (st.flag) o.flag = st.flag;
+    return o;
+  });
+
+  const rl = runningLoad(sessions, { weeks, today: day });
+  const runs = done.filter((s) => num(s.run?.distanceKm) > 0);
+  const easyPaces = runs.filter((s) => ["easy", "long", "recovery"].includes(s.run.runType)).map((s) => num(s.run.avgPaceSecPerKm) ?? paceSecPerKm(s.run.distanceKm, s.run.durationSec)).filter(Boolean);
+  const run = { kmByWeek: rl.map((w) => w.km), longestKm: Math.max(0, ...rl.map((w) => w.longestKm)), runs: runs.length };
+  if (easyPaces.length) run.easyPace = formatPace(Math.round(easyPaces.reduce((a, b) => a + b, 0) / easyPaces.length));
+
+  const condSessions = done.filter((s) => (s.conditioning || []).length);
+  const recent = condSessions.slice(-3).map((s) => {
+    const c = s.conditioning[0];
+    const r = c.result || {};
+    const res = r.timeSec ? formatDuration(r.timeSec) : r.rounds != null ? `${r.rounds}r${r.reps ? `+${r.reps}` : ""}` : r.calories ? `${r.calories}cal` : "";
+    return `${s.date} ${c.format || ""} ${String(c.description || "").slice(0, 40)}${res ? ` = ${res}` : ""}${c.scaled ? " (scaled)" : ""}`.replace(/\s+/g, " ").trim();
+  });
+
+  const painFrom = addDays(day, -13);
+  const pain = [];
+  for (const s of sorted) if (inRange(s.date, painFrom, day)) for (const p of s.pain || []) if (num(p?.score) > 0) pain.push({ date: s.date, area: p.area, score: num(p.score) });
+
+  const spm = weeklySetsPerMuscle(sessions, { from: start, to: day });
+  const setsPerMuscleWk = {};
+  // Average over the weeks that have history (like adherence), so a new owner's first week is not divided by 4.
+  const firstDate = sorted.map((s) => s.date).filter(isIso)[0];
+  const spmStart = firstDate && firstDate > start ? firstDate : start;
+  const spmWeeks = firstDate ? Math.min(weeks, Math.max(1, Math.ceil(((daysBetween(spmStart, day) ?? 0) + 1) / 7))) : weeks;
+  for (const [m, v] of Object.entries(spm)) setsPerMuscleWk[m] = Math.round((v / spmWeeks) * 2) / 2;
+
+  return {
+    asOf: day, weeks,
+    last: lastS ? { date: lastS.date, daysAgo: daysBetween(lastS.date, day), type: lastS.type, title: String(lastS.title || "").slice(0, 40) } : null,
+    adherence: { done: ad.done, expected: ad.expected, pct: ad.pct, missed: ad.missedByReason },
+    byType,
+    lifts,
+    run,
+    conditioning: { n: condSessions.length, recent },
+    pain: pain.slice(-6),
+    readiness: avg(done.map((s) => num(s.readiness)).filter((x) => x != null)),
+    srpe: avg(done.map((s) => num(s.sessionRpe)).filter((x) => x != null)),
+    setsPerMuscleWk,
+    prs: done.reduce((n, s) => n + (s.prs || []).length, 0),
+  };
+}
+
+// ================================================================== equipment & plans
+const toEquipSet = (e) => expandEquipment(e instanceof Set ? e : Array.isArray(e) ? e : []);
+
+/**
+ * Equipment at a location (default location when omitted), with implied items (e.g. adjustable bench → bench).
+ * @param {object} profile
+ * @param {string} [locationId]
+ * @returns {Set<string>}
+ */
+export function availableEquipment(profile, locationId) {
+  const eq = profile?.equipment;
+  const locs = Array.isArray(eq?.locations) ? eq.locations : [];
+  const loc = locs.find((l) => l?.id === (locationId || eq?.defaultLocationId)) || (!locationId ? locs[0] : null);
+  return expandEquipment(loc?.items || []);
+}
+
+/**
+ * Can this exercise be done with this equipment? Bodyweight exercises are always ok.
+ * @param {string} exerciseId
+ * @param {Set<string>|string[]} equipmentSet
+ * @returns {{ ok: boolean, missing: string[], anyOf: string[], unknown?: true }} missing lists required ids
+ *   that are absent plus the "one of" group when none of it is there (anyOf repeats that group)
+ */
+export function exerciseAllowed(exerciseId, equipmentSet) {
+  const ex = getExercise(exerciseId);
+  if (!ex) return { ok: false, missing: [], anyOf: [], unknown: true };
+  return equipmentCheck(ex, toEquipSet(equipmentSet));
+}
+
+/**
+ * Injury area words → catalog jointStress tags (shared with swap.js, which ranks options with it).
+ * @type {ReadonlyArray<[RegExp, string[]]>}
+ */
+export const INJURY_STRESS_MAP = Object.freeze([
+  [/knee|patell|menisc|acl|mcl|quad tendon/, ["knee_flexion_deep", "impact"]],
+  [/back|lumbar|spine|spinal|disc|sciatic/, ["spinal_axial", "spinal_flexion", "hinge_loaded"]],
+  [/shoulder|rotator|labrum|\bac\b/, ["overhead", "shoulder_extension", "kipping"]],
+  [/elbow|tennis|golfer/, ["elbow", "grip"]],
+  [/wrist|hand|carpal|thumb/, ["wrist_extension", "grip"]],
+  [/hip|groin/, ["hip_flexion_deep"]],
+  [/ankle|achilles|calf|calves|shin|foot|feet|plantar|heel/, ["impact", "ankle_dorsiflexion"]],
+  [/neck|cervical/, ["spinal_axial", "overhead"]],
+]);
+const INJURY_MAP = INJURY_STRESS_MAP;
+/**
+ * Current injuries of a profile with the jointStress tags they map to (past injuries and unmapped areas are skipped).
+ * @param {object} profile
+ * @returns {Array<{ area: string, tags: Set<string> }>}
+ */
+export function injuryTags(profile) {
+  const out = [];
+  for (const inj of profile?.injuries || []) {
+    if (inj?.status && inj.status !== "current") continue;
+    const area = String(inj?.area || "").toLowerCase();
+    const tags = new Set();
+    for (const [re, t] of INJURY_MAP) if (re.test(area)) t.forEach((x) => tags.add(x));
+    if (tags.size) out.push({ area: inj.area, tags });
+  }
+  return out;
+}
+function dislikedIds(profile) {
+  const ids = new Set(), texts = [];
+  for (const d of profile?.preferences?.dislikes || []) {
+    if (typeof d !== "string" || !d.trim()) continue;
+    const ex = getExercise(d) || findExercise(d);
+    if (ex) ids.add(ex.id);
+    else texts.push(d.trim().toLowerCase());
+  }
+  return { ids, texts, has: (ex) => ids.has(ex.id) || texts.some((t) => ex.name.toLowerCase().includes(t)) };
+}
+
+/**
+ * Substitutes doable with the given equipment: listed alternatives first, then same pattern and
+ * overlapping primary muscles, similar skill; never disliked, current-injury conflicts ranked last.
+ * @param {string} exerciseId
+ * @param {Set<string>|string[]} equipmentSet
+ * @param {object} [profile]
+ * @param {{ limit?: number }} [opts]
+ * @returns {string[]} exercise ids
+ */
+export function findSubstitutes(exerciseId, equipmentSet, profile, { limit = 3 } = {}) {
+  const base = getExercise(exerciseId) || findExercise(exerciseId);
+  if (!base) return [];
+  const eq = toEquipSet(equipmentSet);
+  const dis = dislikedIds(profile);
+  const likes = new Set((profile?.preferences?.likes || []).map((l) => (getExercise(l) || findExercise(l))?.id).filter(Boolean));
+  const inj = injuryTags(profile);
+  const scored = [];
+  for (const ex of EXERCISES) {
+    if (ex.id === base.id || dis.has(ex) || !equipmentCheck(ex, eq).ok) continue;
+    const altIdx = base.alternatives.indexOf(ex.id);
+    const samePattern = ex.pattern === base.pattern;
+    const shared = ex.primary.filter((m) => base.primary.includes(m)).length;
+    if (altIdx < 0 && !(samePattern && shared) && shared < Math.max(1, base.primary.length)) continue;
+    let s = 0;
+    if (altIdx >= 0) s += 40 - altIdx;
+    if (samePattern) s += 30;
+    s += (25 * shared) / new Set([...ex.primary, ...base.primary]).size;
+    s += 5 * ex.secondary.filter((m) => base.secondary.includes(m)).length / Math.max(1, base.secondary.length);
+    if (ex.modality.some((m) => base.modality.includes(m))) s += 5;
+    s -= 3 * Math.abs(ex.skill - base.skill);
+    if (likes.has(ex.id)) s += 10;
+    if (inj.some((i) => ex.jointStress.some((t) => i.tags.has(t)))) s -= 40;
+    scored.push({ id: ex.id, s });
+  }
+  return scored.sort((a, b) => b.s - a.s).slice(0, limit).map((x) => x.id);
+}
+
+const COMPOUND_PATTERNS = new Set(["squat", "hinge", "lunge", "h_push", "v_push", "h_pull", "v_pull", "carry", "olympic", "gymnastics", "plyo"]);
+const DEFAULT_PACE = 360; // s/km when a run has no target pace and the profile gives none
+
+function runBlockKm(b, easyPace) {
+  const total = num(b?.totalKm);
+  if (total > 0) return total;
+  let km = 0;
+  for (const seg of b?.segments || []) {
+    const reps = num(seg?.reps) || 1;
+    const pace = paceMid(seg) || easyPace;
+    km += reps * ((num(seg?.distanceM) || 0) / 1000 || (num(seg?.durationSec) || 0) / pace);
+  }
+  return km;
+}
+function paceMid(seg) {
+  const p = seg?.target?.paceSecPerKm;
+  if (Array.isArray(p) && p.length) { const v = p.map(num).filter(Boolean); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; }
+  return num(p);
+}
+function runBlockMinutes(b, easyPace) {
+  const warm = (num(b.warmupMin) || 0) + (num(b.cooldownMin) || 0);
+  let segSec = 0, segKm = 0;
+  for (const seg of b.segments || []) {
+    const reps = num(seg?.reps) || 1;
+    const pace = paceMid(seg) || easyPace;
+    const dist = (num(seg?.distanceM) || 0) / 1000;
+    const dur = num(seg?.durationSec) || dist * pace;
+    segSec += reps * (dur + (num(seg?.recoverySec) || 0));
+    segKm += reps * (dist || dur / pace);
+  }
+  const total = num(b.totalKm) || 0;
+  const restKm = Math.max(0, total - segKm - (warm * 60) / easyPace);
+  return warm + (segSec + restKm * easyPace) / 60;
+}
+function condItemSec(it) {
+  const dist = num(it?.distanceM) || 0;
+  return (num(it?.durationSec) || 0) + (num(it?.reps) || 0) * 3 + (num(it?.calories) || 0) * 4 + (dist / 1000) * 300;
+}
+function condBlockMinutes(b) {
+  if (num(b.minutes) > 0) return num(b.minutes);
+  if (num(b.timeCapMin) > 0) return num(b.timeCapMin);
+  const rounds = num(b.rounds) || (b.format === "TABATA" ? 8 : 1);
+  if (num(b.workSec) > 0) return (rounds * (num(b.workSec) + (num(b.restSec) || 0))) / 60;
+  const roundSec = (b.items || []).reduce((a, it) => a + condItemSec(it), 0);
+  return roundSec ? (rounds * roundSec) / 60 : 15;
+}
+
+/**
+ * Estimated workout minutes: warm-up / cooldown / mobility minutes (defaults 8 / 5 / 10 when missing),
+ * strength 2.75 min per compound set and 1.75 per isolation/core set (2.0 unknown; superset items ×0.7),
+ * run blocks from segment durations or distance × target pace (else easy pace) plus warm-up/cool-down,
+ * conditioning from minutes / timeCapMin / rounds × (work + rest) / an item-based round estimate.
+ * @param {object} workout
+ * @param {{ easyPaceSecPerKm?: number }} [opts]
+ * @returns {number} whole minutes
+ */
+export function estimateWorkoutMinutes(workout, { easyPaceSecPerKm } = {}) {
+  const easy = num(easyPaceSecPerKm) || DEFAULT_PACE;
+  let total = 0;
+  for (const b of workout?.blocks || []) {
+    if (!b) continue;
+    if (b.kind === "warmup" || b.kind === "cooldown" || b.kind === "mobility") {
+      total += num(b.minutes) ?? { warmup: 8, cooldown: 5, mobility: 10 }[b.kind];
+    } else if (b.kind === "strength") {
+      const groups = {};
+      for (const it of b.items || []) if (it?.supersetGroup) groups[it.supersetGroup] = (groups[it.supersetGroup] || 0) + 1;
+      for (const it of b.items || []) {
+        const ex = getExercise(it?.exerciseId) || findExercise(it?.name);
+        const compound = !ex || COMPOUND_PATTERNS.has(ex.pattern);
+        const every = num(it?.everySec), rest = num(it?.restSec);
+        let per;
+        if (every > 0) per = every / 60;
+        else if (rest != null && rest >= 0) per = (rest + (compound ? 40 : 30)) / 60;
+        else per = (!ex ? 2 : compound ? 2.75 : 1.75) * (it?.supersetGroup && groups[it.supersetGroup] > 1 ? 0.7 : 1);
+        total += (num(it?.sets) || 0) * per + (it?.heavy === true ? 3 : 0);
+      }
+    } else if (b.kind === "run") {
+      total += runBlockMinutes(b, easy);
+    } else if (b.kind === "conditioning") {
+      total += condBlockMinutes(b);
+    }
+  }
+  return Math.round(total);
+}
+
+const WORKOUT_TYPES = ["strength", "run", "conditioning", "hybrid", "mobility"];
+const BLOCK_KINDS = ["warmup", "cooldown", "mobility", "strength", "conditioning", "run"];
+const COND_FORMATS = ["AMRAP", "EMOM", "FOR_TIME", "RFT", "INTERVALS", "TABATA", "CHIPPER"];
+const RUN_TYPES = ["easy", "long", "tempo", "threshold", "intervals", "hills", "fartlek", "recovery", "strides", "race"];
+const PROGRESSIONS = ["linear", "double", "rpe", "none"];
+const EASY_RUNS = new Set(["easy", "long", "recovery", "strides"]);
+const QUALITY_RUNS = new Set(["tempo", "threshold", "intervals", "hills", "race", "fartlek", "long"]);
+const MAJOR_MUSCLES = ["chest", "upper_back", "lats", "quads", "hamstrings", "glutes"];
+const RUN_SURFACES = ["outdoor_route", "track", "treadmill"];
+const NON_EXERCISE = /^(rest|transition|recover|recovery|walk rest)\b/i;
+
+// CrossFit modal elements for metcon balance: M monostructural (cyclical cardio), G gymnastics/bodyweight
+// (boxes, bars and rings don't count as load), W weightlifting/loaded implements.
+const LOAD_EQUIPMENT = new Set(["barbell", "plates", "dumbbells", "kettlebell", "trap_bar", "sandbag", "medicine_ball", "wall_ball", "slam_ball", "sled", "landmine"]);
+function modalElement(ex) {
+  if (!ex) return null;
+  if (ex.pattern === "cardio") return "M";
+  const eq = [...ex.equipment.all, ...ex.equipment.any];
+  return eq.some((e) => LOAD_EQUIPMENT.has(e)) && !/burpee/.test(ex.id) ? "W" : "G";
+}
+/** The block's single most frequent modal element ("M" | "G" | "W"), or null on a tie or no known items. */
+function dominantElement(block) {
+  const n = { M: 0, G: 0, W: 0 };
+  for (const it of Array.isArray(block?.items) ? block.items : []) {
+    const m = modalElement(it?.exerciseId ? getExercise(it.exerciseId) : findExercise(it?.name));
+    if (m) n[m] += 1;
+  }
+  const max = Math.max(n.M, n.G, n.W);
+  const top = Object.keys(n).filter((k) => n[k] === max);
+  return max > 0 && top.length === 1 ? top[0] : null;
+}
+function metconMoves(b, all = false) {
+  const out = new Set();
+  for (const it of Array.isArray(b?.items) ? b.items : []) {
+    const ex = it?.exerciseId ? getExercise(it.exerciseId) : findExercise(it?.name);
+    const id = ex?.id ?? it?.exerciseId ?? null;
+    if (id && (all || modalElement(ex) !== "M")) out.add(id);
+  }
+  return out;
+}
+function metconSig(b) {
+  return `${b?.format}|${[...metconMoves(b, true)].sort().join(",")}`;
+}
+/**
+ * Metcon time domain: "sprint" ≤ 5 min, "short" ≤ 10, "medium" ≤ 20, "long" > 20, or null when unknown.
+ * INTERVALS classify by the work bout (each effort's length), TABATA is sprint, other formats by total time
+ * (time cap for FOR_TIME / RFT / CHIPPER).
+ */
+function condTimeDomain(b) {
+  let min = null;
+  if (b.format === "TABATA") min = 4;
+  else if (b.format === "INTERVALS") min = num(b.workSec) > 0 ? num(b.workSec) / 60 : num(b.minutes);
+  else if (["FOR_TIME", "RFT", "CHIPPER"].includes(b.format)) min = num(b.timeCapMin) ?? num(b.minutes);
+  else min = num(b.minutes);
+  if (!(min > 0)) return null;
+  return min <= 5 ? "sprint" : min <= 10 ? "short" : min <= 20 ? "medium" : "long";
+}
+
+/**
+ * Brevity limits for generated plan text (mirrored in knowledge PLAN_RULES and the Plan JSON spec).
+ * validatePlan reports a TOO_VERBOSE warning when a field goes over.
+ * @type {Readonly<{ focusChars: number, rationaleChars: number, rationaleSentences: number, intentChars: number,
+ *   itemNoteWords: number, prepNameChars: number, prepDetailWords: number, scalingChars: number, blockNoteChars: number, planNoteChars: number, planNotes: number }>}
+ */
+export const PLAN_TEXT_LIMITS = Object.freeze({
+  focusChars: 50,
+  rationaleChars: 160,
+  rationaleSentences: 2,
+  intentChars: 70,
+  itemNoteWords: 6,
+  prepNameChars: 40,
+  prepDetailWords: 5,
+  scalingChars: 80,
+  blockNoteChars: 80,
+  planNoteChars: 80,
+  planNotes: 3,
+});
+const textOf = (x) => (typeof x === "string" ? x.trim() : "");
+const wordCount = (x) => (textOf(x) ? textOf(x).split(/\s+/).length : 0);
+const sentenceCount = (x) => (textOf(x) ? (textOf(x).match(/[.!?]+(?=\s+\S|$)/g) || []).length || 1 : 0);
+
+/** TOO_VERBOSE findings for one workout: [{ path, label }] (label is short, for the aggregated message). */
+function verboseWorkout(w, wp) {
+  const L = PLAN_TEXT_LIMITS;
+  const out = [];
+  const intent = textOf(w.intent);
+  if (intent.length > L.intentChars) out.push({ path: `${wp}.intent`, label: `intent ${intent.length}/${L.intentChars} chars` });
+  let notes = 0, notesPath = null, prep = 0, prepPath = null;
+  (Array.isArray(w.blocks) ? w.blocks : []).forEach((b, bi) => {
+    const bp = `${wp}.blocks[${bi}]`;
+    if (!b || typeof b !== "object") return;
+    const items = Array.isArray(b.items) ? b.items : [];
+    if (b.kind === "warmup" || b.kind === "cooldown" || b.kind === "mobility") {
+      items.forEach((it, ii) => {
+        if (textOf(it?.name).length > L.prepNameChars || wordCount(it?.detail) > L.prepDetailWords) { prep++; prepPath ??= `${bp}.items[${ii}]`; }
+      });
+      return;
+    }
+    items.forEach((it, ii) => {
+      if (wordCount(it?.notes) > L.itemNoteWords) { notes++; notesPath ??= `${bp}.items[${ii}].notes`; }
+    });
+    if (b.kind === "conditioning") {
+      const sc = textOf(b.scaling);
+      if (sc.length > L.scalingChars || /\n/.test(sc)) out.push({ path: `${bp}.scaling`, label: `scaling ${sc.length}/${L.scalingChars} chars` });
+    }
+    if ((b.kind === "conditioning" || b.kind === "run") && textOf(b.notes).length > L.blockNoteChars) {
+      out.push({ path: `${bp}.notes`, label: `${b.kind} notes ${textOf(b.notes).length}/${L.blockNoteChars} chars` });
+    }
+  });
+  if (notes) out.push({ path: notesPath, label: `${notes} item note${notes > 1 ? "s" : ""} over ${L.itemNoteWords} words` });
+  if (prep) out.push({ path: prepPath, label: `${prep} warm-up/cool-down item${prep > 1 ? "s" : ""} too long (detail ≤ ${L.prepDetailWords} words)` });
+  return out;
+}
+
+/** TOO_VERBOSE findings for the plan-level text (focus, rationale, notes). */
+function verbosePlan(plan) {
+  const L = PLAN_TEXT_LIMITS;
+  const out = [];
+  const focus = textOf(plan.focus);
+  if (focus.length > L.focusChars) out.push({ path: "focus", label: `focus ${focus.length}/${L.focusChars} chars` });
+  const rat = textOf(plan.rationale);
+  if (rat.length > L.rationaleChars || sentenceCount(rat) > L.rationaleSentences) {
+    out.push({ path: "rationale", label: `rationale ${rat.length}/${L.rationaleChars} chars, ${sentenceCount(rat)}/${L.rationaleSentences} sentences` });
+  }
+  const notes = Array.isArray(plan.notes) ? plan.notes : [];
+  const long = notes.map((n, i) => [i, textOf(n)]).filter(([, n]) => n.length > L.planNoteChars);
+  if (long.length) out.push({ path: `notes[${long[0][0]}]`, label: `${long.length} plan note${long.length > 1 ? "s" : ""} over ${L.planNoteChars} chars` });
+  if (notes.length > L.planNotes) out.push({ path: `notes[${L.planNotes}]`, label: `${notes.length}/${L.planNotes} plan notes` });
+  return out;
+}
+
+/**
+ * Recent running baseline before a reference week: 4-week average km (trimmed to weeks since the first log),
+ * the most recent week's km (max of the last two weekly rows), and the longest run of the 30 days before the week (Frandsen et al. 2025).
+ * Falls back to profile.experience.running when no runs are logged.
+ */
+function runBaseline(sessions, profile, refWeekStart) {
+  const rl = runningLoad(sessions, { weeks: 4, today: addDays(refWeekStart, -1) });
+  const first = (sessions || []).map((s) => s?.date).filter(isIso).sort()[0];
+  const weeks = first ? rl.filter((w) => w.weekStart >= weekStartOf(first)) : [];
+  const profKm = num(profile?.experience?.running?.currentWeeklyKm);
+  const profLong = num(profile?.experience?.running?.longestRecentRunKm);
+  const anyRun = weeks.some((w) => w.runs);
+  if (!weeks.length || !anyRun) {
+    if (profKm == null && profLong == null && !weeks.length) return null;
+    return { avgKm: profKm ?? 0, lastWeekKm: profKm ?? 0, longestKm: profLong }; // longestKm null = unknown: no single-run check
+  }
+  const from30 = addDays(refWeekStart, -30);
+  const longest30 = Math.max(0, ...activeSessions(sessions)
+    .filter((s) => isIso(s.date) && s.date >= from30 && s.date < refWeekStart)
+    .map((s) => num(s.run?.distanceKm) || 0));
+  const avgKm = weeks.reduce((a, w) => a + w.km, 0) / weeks.length;
+  const short = weeks.length < 2;
+  return {
+    avgKm: short && profKm != null ? Math.max(avgKm, profKm) : avgKm,
+    lastWeekKm: Math.max(...weeks.slice(-2).map((w) => w.km)), // the latest full week (or the current one when planning ahead)
+    longestKm: short && profLong != null ? Math.max(longest30, profLong) : longest30,
+  };
+}
+
+/** Running-load limits shared by validatePlan and the plan prompt (weekly ≈ +10 %, single run vs the 30-day longest). */
+export const RUN_LIMITS = Object.freeze({
+  weeklyRampPct: 0.10,   // planned weekly km ≤ base × 1.1 …
+  weeklyRampMinKm: 3,    // … or base + 3 km at low volume (base = max(4-week average, last week))
+  weeklyStartKm: 8,      // … and never below a beginner's first week (3 short run/walk sessions) when the base is ~0
+  longRunWarnPct: 0.10,  // warn: any run > 30-day longest × 1.1 …
+  longRunWarnMinKm: 1,   // … ignoring steps ≤ 1 km
+  longRunErrorPct: 0.30, // error: > 30-day longest × 1.3 and > +3 km
+  longRunErrorMinKm: 3,
+});
+
+// ---- Gym and CrossFit checks (knowledge/plan.js §3.2, §3.3, §5.1) ----
+/** Patterns a heavy lift may use: stable, loadable compounds. */
+const HEAVY_PATTERNS = new Set(["squat", "hinge", "h_push", "v_push", "h_pull", "v_pull"]);
+const LOWER_PATTERNS = new Set(["squat", "hinge", "lunge"]);
+/** A strength block labelled like this is Part A of a CrossFit workout, not a gym block. */
+const PART_A_LABEL = /power|skill|gymnast/i;
+const HAM = "hamstrings", LOW_BACK = "lower back", OVERHEAD = "shoulders (overhead)", ELBOW = "triceps/elbows";
+/** High-damage moves: two that share a tag in one workout = MUSCLE_STACK. */
+export const STRESS_TAGS = Object.freeze({
+  deadlift: [HAM, LOW_BACK],
+  romanian_deadlift: [HAM, LOW_BACK],
+  stiff_leg_deadlift: [HAM, LOW_BACK],
+  good_morning: [HAM, LOW_BACK],
+  dumbbell_romanian_deadlift: [HAM],
+  single_leg_rdl: [HAM],
+  nordic_curl: [HAM],
+  glute_ham_raise: [HAM],
+  sumo_deadlift: [LOW_BACK],
+  trap_bar_deadlift: [LOW_BACK],
+  rack_pull: [LOW_BACK],
+  overhead_press: [OVERHEAD],
+  push_press: [OVERHEAD],
+  push_jerk: [OVERHEAD],
+  split_jerk: [OVERHEAD],
+  handstand_push_up: [OVERHEAD],
+  dip: [ELBOW],
+  ring_dip: [ELBOW],
+  close_grip_bench_press: [ELBOW],
+  skull_crusher: [ELBOW],
+});
+/** Per workout, per main target muscle (its first primary muscle). */
+export const MUSCLE_SESSION_MAX = Object.freeze({ exercises: 2, sets: 8 });
+/** Part A of a CrossFit workout: 10-15 min (one minute of rounding slack). */
+const PART_A_MAX_MIN = 16;
+const muscleLabel = (m) => String(m).replace(/_/g, " ");
+
+/**
+ * Validate a Plan against the schema, catalog, owner profile and recent history.
+ * errors: SCHEMA, UNKNOWN_EXERCISE, EQUIPMENT_MISSING, DISLIKED_EXERCISE, WORKOUT_COUNT, TOO_LONG,
+ *   RUN_RAMP (planned km > max(base × 1.1, base + 3), base = max(4-week average, last week's km)),
+ *   LONG_RUN_SPIKE as an error for gross spikes (a run > 30-day longest × 1.3 and > +3 km).
+ * warnings: LONG_RUN_SPIKE (a run > 30-day longest × 1.1 and > +1 km), VOLUME_LOW (< 6 sets, major muscles), VOLUME_HIGH (> 22), INJURY_CONFLICT,
+ *   HARD_DAYS_ADJACENT (also last → first of a rotation of ≥ 4 workouts, unless the last one is the long run: 3-day
+ *   rotations run on non-consecutive days), PATTERN_FREQUENCY (with ≥ 2 strength workouts, a main pattern group
+ *   (legs = squat/lunge/hinge, push, pull; with ≥ 4 also squat and hinge apart) in only one of them; skipped when
+ *   strength is not a goal), DELOAD_NOT_REDUCED (block.phase "deload" but strength sets > 75 % of `previousPlan`'s),
+ *   NO_REST_RUN_EASY (< 70 % easy km), MISSING_ALTERNATIVES, COND_NO_STIMULUS (conditioning block without a
+ *   stimulus note), COND_REPEAT (consecutive conditioning blocks with the same format and the same dominant modal
+ *   element M/G/W; ties count as mixed), COND_TIME_DOMAIN (≥ 2 conditioning blocks, all in one time domain), TOO_VERBOSE (text over PLAN_TEXT_LIMITS: at most one
+ *   issue for the plan-level text and one per workout, listed last).
+ * Equipment checks need profile.equipment.locations; run baselines come from sessions in the 4 weeks before
+ * plan.weekStart (falling back to profile.experience.running); both run checks are skipped when nothing is known.
+ * @param {object} plan
+ * @param {{ profile?: object, sessions?: object[], today?: string, previousPlan?: object }} [opts]
+ * @returns {{ ok: boolean, errors: object[], warnings: object[], stats: { setsPerMuscle: object,
+ *   minutesByWorkout: Record<string, number>, runKm: number, longestRunKm: number, conditioningCount: number } }}
+ *   Issue = { code, workoutId, path, message }
+ */
+export function validatePlan(plan, { profile = null, sessions = [], today, previousPlan = null } = {}) {
+  const errors = [], warnings = [];
+  const err = (code, workoutId, path, message) => errors.push({ code, workoutId: workoutId ?? null, path, message });
+  const warn = (code, workoutId, path, message) => warnings.push({ code, workoutId: workoutId ?? null, path, message });
+  const stats = { setsPerMuscle: {}, minutesByWorkout: {}, runKm: 0, longestRunKm: 0, conditioningCount: 0 };
+  if (!plan || typeof plan !== "object" || Array.isArray(plan)) {
+    err("SCHEMA", null, "", "Plan must be an object.");
+    return { ok: false, errors, warnings, stats };
+  }
+  if (!isIso(plan.weekStart)) err("SCHEMA", null, "weekStart", "weekStart must be a YYYY-MM-DD date.");
+  else if (weekStartOf(plan.weekStart) !== plan.weekStart) err("SCHEMA", null, "weekStart", `weekStart ${plan.weekStart} is not a Sunday.`);
+  if (plan.status != null && !["draft", "agreed", "archived"].includes(plan.status)) err("SCHEMA", null, "status", `Invalid status "${plan.status}".`);
+  const workouts = Array.isArray(plan.workouts) ? plan.workouts : null;
+  if (!workouts || !workouts.length) {
+    err("SCHEMA", null, "workouts", "Plan needs a non-empty workouts array.");
+    return { ok: false, errors, warnings, stats };
+  }
+
+  const hasEquip = Array.isArray(profile?.equipment?.locations) && profile.equipment.locations.length > 0;
+  const anySurface = hasEquip && profile.equipment.locations.some((l) => (l?.items || []).some((i) => i === "outdoor_route" || i === "track"));
+  const dis = dislikedIds(profile);
+  const inj = injuryTags(profile);
+  const easyPace = num(profile?.experience?.running?.easyPaceSecPerKm) || DEFAULT_PACE;
+  const seen = new Set();
+  let easyKm = 0, totalRunKm = 0;
+  const hardness = [];
+  const metcons = [];
+  const phase = String(plan.block?.phase ?? "").toLowerCase();
+  const lightWeek = ["deload", "return"].includes(phase);
+  const age = num(profile?.age);
+  const noHeavy = profile?.screening?.outcome === "needs_clearance" || profile?.screening?.pregnant === true || age != null && age < 18;
+  const strengthGoal = profile?.goals?.modalities?.strength !== false;
+  const exOf = (it) => it?.exerciseId ? getExercise(it.exerciseId) : findExercise(it?.name);
+  const nameOfItem = (it, ex) => ex?.name || it?.name || it?.exerciseId || "item";
+  const checkGym = (w, wp, items) => {
+    const heavy = items.filter((g) => g.it.heavy === true);
+    if (noHeavy && heavy.length) warn("HEAVY_SETUP", w.id, heavy[0].path, "No heavy lifts before medical clearance, in pregnancy or under 18: use RIR 3-4.");
+    if (!heavy.length && items.length >= 3 && strengthGoal && !noHeavy) warn("HEAVY_MISSING", w.id, wp, `${w.title || w.id}: mark 1-2 main compounds heavy (3-5 × 3-6, rest 3-5 min).`);
+    if (heavy.length > 2) warn("HEAVY_TOO_MANY", w.id, heavy[2].path, `${w.title || w.id} has ${heavy.length} heavy lifts: keep 1-2.`);
+    const lower = heavy.filter((g) => g.ex && LOWER_PATTERNS.has(g.ex.pattern));
+    if (lower.length >= 2) warn("HEAVY_SETUP", w.id, lower[1].path, `${lower.map((g) => nameOfItem(g.it, g.ex)).join(" + ")} are both heavy lower-body lifts: pair one lower with one upper.`);
+    const order = items.filter((g) => !(g.ex && ["plyo", "olympic"].includes(g.ex.pattern)));
+    for (const g of heavy) {
+      const issues = [];
+      const r = parseRange(g.it.reps);
+      if (g.ex && !HEAVY_PATTERNS.has(g.ex.pattern)) issues.push("not a loadable compound");
+      if (r && r.hi > 6) issues.push(`${g.it.reps} reps (3-6)`);
+      if (!lightWeek && (num(g.it.sets) || 0) < 3) issues.push(`${g.it.sets ?? 0} sets (3-5)`);
+      const rest = num(g.it.restSec);
+      if (!(num(g.it.everySec) > 0) && rest != null && rest < 180) issues.push(`${rest} s rest (180-300)`);
+      if (g.it.supersetGroup) issues.push("in a superset");
+      if (order.indexOf(g) >= heavy.length) issues.push("not first");
+      if (issues.length) warn("HEAVY_SETUP", w.id, g.path, `${nameOfItem(g.it, g.ex)} (heavy): ${issues.join(", ")}.`);
+    }
+    const byMain = {};
+    for (const g of items) {
+      const m = g.ex?.primary?.[0];
+      if (m) (byMain[m] ??= []).push(g);
+    }
+    for (const [m, list] of Object.entries(byMain)) {
+      const sets = list.reduce((a, g) => a + (num(g.it.sets) || 0), 0);
+      if (list.length > MUSCLE_SESSION_MAX.exercises || sets > MUSCLE_SESSION_MAX.sets) {
+        warn("MUSCLE_STACK", w.id, list[list.length - 1].path, `${muscleLabel(m)}: ${list.length} exercises, ${sets} sets in ${w.id} (max ${MUSCLE_SESSION_MAX.exercises} and ${MUSCLE_SESSION_MAX.sets}): move one to another day.`);
+      }
+    }
+    const tagged = items.map((g) => ({ g, tags: STRESS_TAGS[g.ex?.id] || [] })).filter((x) => x.tags.length);
+    const seenPair = new Set();
+    for (let i = 0; i < tagged.length; i++) for (let j = i + 1; j < tagged.length; j++) {
+      const shared = tagged[i].tags.find((x) => tagged[j].tags.includes(x));
+      const key = `${tagged[i].g.ex.id}|${tagged[j].g.ex.id}`;
+      if (!shared || seenPair.has(key) || tagged[i].g.ex.id === tagged[j].g.ex.id) continue;
+      seenPair.add(key);
+      warn("MUSCLE_STACK", w.id, tagged[j].g.path, `${tagged[i].g.ex.name} + ${tagged[j].g.ex.name} both hit the ${shared} hard: keep one, move the other to another day.`);
+    }
+  };
+  const checkPartA = (w, wp, condIdx) => {
+    const partA = w.blocks.map((b, bi) => ({ b, bi })).filter((x) => x.bi < condIdx && x.b?.kind === "strength" && Array.isArray(x.b.items) && x.b.items.length);
+    if (!partA.length) {
+      warn("CF_PART_A", w.id, wp, `${w.title || w.id}: start with 10-15 min of power, skill or gymnastics (a labelled strength block) before the metcon.`);
+      return;
+    }
+    const aMin = estimateWorkoutMinutes({ blocks: partA.map((x) => x.b) });
+    const condMin = Math.round(w.blocks.filter((b) => b?.kind === "conditioning").reduce((a, b) => a + condBlockMinutes(b), 0));
+    const moves = partA.reduce((a, x) => a + x.b.items.length, 0);
+    const issues = [];
+    if (aMin > PART_A_MAX_MIN) issues.push(`~${aMin} min (10-15)`);
+    if (condMin && aMin >= condMin) issues.push(`as long as the ${condMin}-min metcon`);
+    if (moves > 2) issues.push(`${moves} movements (1-2)`);
+    if (issues.length) warn("CF_PART_A", w.id, `${wp}.blocks[${partA[0].bi}]`, `Part A: ${issues.join(", ")}. The metcon is the main part.`);
+  };
+
+  const checkExercise = (w, path, id, name, eq, kind) => {
+    let ex = id ? getExercise(id) : null;
+    if (!ex && !id && name && NON_EXERCISE.test(name)) return null;
+    if (!ex && !id) ex = findExercise(name);
+    if (!ex) { err("UNKNOWN_EXERCISE", w.id, path, `Unknown exercise "${id || name || "?"}" (use a catalog id).`); return null; }
+    if (eq) {
+      const chk = equipmentCheck(ex, eq);
+      if (!chk.ok) err("EQUIPMENT_MISSING", w.id, path, `${ex.name} needs ${chk.missing.join(chk.anyOf.length ? " / " : ", ")} at ${w.locationId || "this location"}.`);
+    }
+    if (dis.has(ex)) err("DISLIKED_EXERCISE", w.id, path, `${ex.name} is on the owner's dislike list.`);
+    for (const i of inj) {
+      const hit = ex.jointStress.filter((t) => i.tags.has(t));
+      if (hit.length) warn("INJURY_CONFLICT", w.id, path, `${ex.name} (${hit.join(", ")}) may aggravate the ${i.area} injury.`);
+    }
+    return ex;
+  };
+
+  workouts.forEach((w, wi) => {
+    const wp = `workouts[${wi}]`;
+    if (!w || typeof w !== "object") { err("SCHEMA", null, wp, "Workout must be an object."); hardness.push({}); return; }
+    if (typeof w.id !== "string" || !w.id) err("SCHEMA", null, `${wp}.id`, "Workout id is required.");
+    else if (seen.has(w.id)) err("SCHEMA", w.id, `${wp}.id`, `Duplicate workout id ${w.id}.`);
+    else seen.add(w.id);
+    if (typeof w.title !== "string" || !w.title.trim()) err("SCHEMA", w.id, `${wp}.title`, "Workout title is required.");
+    if (!WORKOUT_TYPES.includes(w.type)) err("SCHEMA", w.id, `${wp}.type`, `Invalid workout type "${w.type}".`);
+    if (!Array.isArray(w.blocks) || !w.blocks.length) { err("SCHEMA", w.id, `${wp}.blocks`, "Workout needs a non-empty blocks array."); hardness.push({}); return; }
+    const eq = hasEquip ? availableEquipment(profile, w.locationId) : null;
+    if (hasEquip && w.locationId && !profile.equipment.locations.some((l) => l?.id === w.locationId)) err("SCHEMA", w.id, `${wp}.locationId`, `Unknown location "${w.locationId}".`);
+    const h = { quality: false, legs: 0, patterns: new Set(), strength: false, longRun: false };
+    w.blocks.forEach((b, bi) => {
+      const bp = `${wp}.blocks[${bi}]`;
+      if (!b || !BLOCK_KINDS.includes(b.kind)) { err("SCHEMA", w.id, `${bp}.kind`, `Invalid block kind "${b?.kind}".`); return; }
+      if (b.kind === "strength") {
+        if (!Array.isArray(b.items) || !b.items.length) { err("SCHEMA", w.id, `${bp}.items`, "Strength block needs items."); return; }
+        b.items.forEach((it, ii) => {
+          const ip = `${bp}.items[${ii}]`;
+          if (!it || typeof it !== "object") { err("SCHEMA", w.id, ip, "Item must be an object."); return; }
+          if (!it.exerciseId && !it.name) err("SCHEMA", w.id, `${ip}.exerciseId`, "exerciseId is required.");
+          if (!Number.isInteger(num(it.sets)) || num(it.sets) < 1) err("SCHEMA", w.id, `${ip}.sets`, "sets must be a positive integer.");
+          if (it.reps == null || String(it.reps).trim() === "") err("SCHEMA", w.id, `${ip}.reps`, "reps is required (e.g. \"8-12\", \"5\", \"AMRAP\").");
+          if (it.targetRir != null && num(it.targetRir) == null && typeof it.targetRir !== "string") err("SCHEMA", w.id, `${ip}.targetRir`, "targetRir must be a number.");
+          if (it.loadKg != null && num(it.loadKg) == null) err("SCHEMA", w.id, `${ip}.loadKg`, "loadKg must be a number or null.");
+          if (it.progression != null && !PROGRESSIONS.includes(it.progression)) err("SCHEMA", w.id, `${ip}.progression`, `Invalid progression "${it.progression}".`);
+          const ex = (it.exerciseId || it.name) ? checkExercise(w, `${ip}.exerciseId`, it.exerciseId, it.name, eq, "strength") : null;
+          if (ex && ["squat", "hinge", "lunge", "olympic"].includes(ex.pattern)) h.legs += num(it.sets) || 0;
+          if (ex) h.patterns.add(ex.pattern);
+          h.strength = true;
+          const alts = Array.isArray(it.alternatives) ? it.alternatives : [];
+          let usable = 0;
+          alts.forEach((a, ai) => {
+            const ax = getExercise(a);
+            if (!ax) err("UNKNOWN_EXERCISE", w.id, `${ip}.alternatives[${ai}]`, `Unknown alternative "${a}".`);
+            else if (!eq || equipmentCheck(ax, eq).ok) usable++;
+          });
+          if (!usable) warn("MISSING_ALTERNATIVES", w.id, `${ip}.alternatives`, `${ex?.name || it.name || "Item"} has no usable alternatives.`);
+        });
+      } else if (b.kind === "conditioning") {
+        h.quality = true;
+        if (!COND_FORMATS.includes(b.format)) err("SCHEMA", w.id, `${bp}.format`, `Invalid conditioning format "${b.format}".`);
+        if (!Array.isArray(b.items) || !b.items.length) { err("SCHEMA", w.id, `${bp}.items`, "Conditioning block needs items."); return; }
+        b.items.forEach((it, ii) => {
+          const ip = `${bp}.items[${ii}]`;
+          if (!it || (!it.exerciseId && !it.name)) { err("SCHEMA", w.id, ip, "Conditioning item needs exerciseId."); return; }
+          checkExercise(w, `${ip}.exerciseId`, it.exerciseId, it.name, eq, "conditioning");
+        });
+        if (!textOf(b.notes)) warn("COND_NO_STIMULUS", w.id, `${bp}.notes`, "Conditioning block has no stimulus note (the intended feel or pace, e.g. \"fast, unbroken: sub-8 min\").");
+        metcons.push({ id: w.id, path: bp, format: b.format, element: dominantElement(b), domain: condTimeDomain(b), benchmark: /benchmark/i.test(textOf(b.notes)), moves: metconMoves(b), sig: metconSig(b) });
+      } else if (b.kind === "run") {
+        if (!RUN_TYPES.includes(b.runType)) err("SCHEMA", w.id, `${bp}.runType`, `Invalid runType "${b.runType}".`);
+        if (b.segments != null && !Array.isArray(b.segments)) err("SCHEMA", w.id, `${bp}.segments`, "segments must be an array.");
+        const km = runBlockKm(b, easyPace);
+        if (!(km > 0) && !(b.segments || []).length) err("SCHEMA", w.id, `${bp}.totalKm`, "Run block needs totalKm or segments.");
+        if (eq && !RUN_SURFACES.some((s) => eq.has(s)) && !anySurface) err("EQUIPMENT_MISSING", w.id, bp, `No running surface (outdoor_route, track or treadmill) at ${w.locationId || "this location"}.`);
+        stats.runKm += km;
+        stats.longestRunKm = Math.max(stats.longestRunKm, km);
+        totalRunKm += km;
+        if (EASY_RUNS.has(b.runType)) easyKm += km;
+        else {
+          const segKm = (b.segments || []).reduce((a, s) => a + (num(s?.reps) || 1) * ((num(s?.distanceM) || 0) / 1000), 0);
+          const wcKm = (((num(b.warmupMin) || 0) + (num(b.cooldownMin) || 0)) * 60) / easyPace;
+          easyKm += num(b.totalKm) > 0 ? Math.max(0, Math.min(km, wcKm, km - segKm)) : 0;
+        }
+        if (QUALITY_RUNS.has(b.runType)) h.quality = true;
+        if (b.runType === "long") h.longRun = true;
+      }
+    });
+    if (w.blocks.some((b) => b?.kind === "conditioning")) stats.conditioningCount += 1;
+    const condIdx = w.blocks.findIndex((b) => b?.kind === "conditioning");
+    const isCF = w.type === "conditioning" && condIdx >= 0;
+    const gymItems = [];
+    w.blocks.forEach((b, bi) => {
+      if (b?.kind !== "strength" || !Array.isArray(b.items)) return;
+      if (isCF && bi < condIdx || PART_A_LABEL.test(textOf(b.label))) return;
+      b.items.forEach((it, ii) => {
+        if (it && typeof it === "object") gymItems.push({ it, ex: exOf(it), path: `${wp}.blocks[${bi}].items[${ii}]` });
+      });
+    });
+    if (gymItems.length) checkGym(w, wp, gymItems);
+    if (isCF && profile?.screening?.outcome !== "needs_clearance") checkPartA(w, wp, condIdx);
+    const minutes = estimateWorkoutMinutes(w, { easyPaceSecPerKm: easyPace });
+    if (w.id) stats.minutesByWorkout[w.id] = minutes;
+    const cap = num(profile?.schedule?.minutesPerSession);
+    if (cap && minutes > cap + 15) err("TOO_LONG", w.id, wp, `Estimated ${minutes} min exceeds the ${cap} min session (+15 allowed).`);
+    hardness.push(h);
+  });
+
+  const perWeek = num(profile?.schedule?.daysPerWeek);
+  if (perWeek && workouts.length !== perWeek) err("WORKOUT_COUNT", null, "workouts", `Plan has ${workouts.length} workouts but the owner trains ${perWeek} days/week.`);
+
+  stats.runKm = r1(stats.runKm);
+  stats.longestRunKm = r1(stats.longestRunKm);
+  if (totalRunKm > 0) {
+    const ref = isIso(plan.weekStart) ? weekStartOf(plan.weekStart) : weekStartOf(today || todayISO());
+    const base = runBaseline(sessions, profile, ref);
+    if (base) {
+      const L = RUN_LIMITS;
+      const kmBase = Math.max(base.avgKm, base.lastWeekKm ?? 0);
+      const cap = Math.max(kmBase * (1 + L.weeklyRampPct), kmBase + L.weeklyRampMinKm, L.weeklyStartKm);
+      if (totalRunKm > cap + 0.05) err("RUN_RAMP", null, "workouts", `Planned ${r1(totalRunKm)} km/week vs recent ~${r1(kmBase)} km/week (max ${r1(cap)}: +10%, or +3 km at low volume; ${L.weeklyStartKm} km for a first running week).`);
+      const lg = base.longestKm, run = stats.longestRunKm;
+      if (lg == null) { /* no single-run baseline */ } else if (run > lg * (1 + L.longRunErrorPct) && run > lg + L.longRunErrorMinKm) {
+        err("LONG_RUN_SPIKE", null, "workouts", `Longest planned run ${run} km vs ${r1(lg)} km longest in the last 30 days (hard max ${r1(Math.max(lg * (1 + L.longRunErrorPct), lg + L.longRunErrorMinKm))}; aim ≤ ${r1(lg * (1 + L.longRunWarnPct))}).`);
+      } else if (run > lg * (1 + L.longRunWarnPct) + 0.05 && run > lg + L.longRunWarnMinKm) {
+        warn("LONG_RUN_SPIKE", null, "workouts", `Longest planned run ${run} km is more than 10% over the ${r1(lg)} km longest run of the last 30 days (aim ≤ ${r1(lg * (1 + L.longRunWarnPct))}).`);
+      }
+    }
+    if (easyKm / totalRunKm < 0.7) warn("NO_REST_RUN_EASY", null, "workouts", `Only ${Math.round((100 * easyKm) / totalRunKm)}% of planned running is easy (aim ≥ 70%).`);
+  }
+
+  stats.setsPerMuscle = plannedSetsPerMuscle(plan);
+  const hasStrength = workouts.some((w) => (w?.blocks || []).some((b) => b?.kind === "strength"));
+  if (hasStrength) {
+    if (profile?.goals?.modalities?.strength !== false) {
+      for (const m of MAJOR_MUSCLES) {
+        const v = stats.setsPerMuscle[m] || 0;
+        if (v < 6) warn("VOLUME_LOW", null, `stats.setsPerMuscle.${m}`, `${m}: ${v} sets/week (< 6).`);
+      }
+    }
+    for (const [m, v] of Object.entries(stats.setsPerMuscle)) if (v > 22) warn("VOLUME_HIGH", null, `stats.setsPerMuscle.${m}`, `${m}: ${v} sets/week (> 22).`);
+  }
+
+  const hardPair = (a, b) => (a.quality && b.quality) || (a.quality && b.legs >= 4) || (a.legs >= 4 && b.quality);
+  for (let i = 0; i + 1 < hardness.length; i++) {
+    if (hardPair(hardness[i], hardness[i + 1])) {
+      warn("HARD_DAYS_ADJACENT", workouts[i + 1]?.id, `workouts[${i + 1}]`,
+        `${workouts[i]?.id} and ${workouts[i + 1]?.id} are back-to-back hard sessions (intense run/conditioning or heavy legs).`);
+    }
+  }
+  // The rotation wraps into next week. 3-day rotations run on non-consecutive days; a long run last is the
+  // templates' accepted boundary (a rest day follows it).
+  const lastH = hardness[hardness.length - 1];
+  if (hardness.length >= 4 && !lastH?.longRun && hardPair(lastH, hardness[0])) {
+    warn("HARD_DAYS_ADJACENT", workouts[0]?.id, "workouts[0]",
+      `${workouts[workouts.length - 1]?.id} and ${workouts[0]?.id} are back-to-back hard sessions when the rotation starts again.`);
+  }
+
+  // Each main pattern ≥ 2×/week once there are ≥ 2 strength workouts (PLAN_RULES §3.1; the second exposure may be a variant).
+  const strengthDays = hardness.filter((x) => x.strength);
+  if (strengthDays.length >= 2 && profile?.goals?.modalities?.strength !== false) {
+    const groups = [["legs (squat/hinge)", ["squat", "lunge", "hinge"]], ["push", ["h_push", "v_push"]], ["pull", ["h_pull", "v_pull"]]];
+    if (strengthDays.length >= 4) groups.push(["squat", ["squat", "lunge"]], ["hinge", ["hinge"]]);
+    for (const [label, pats] of groups) {
+      const days = strengthDays.filter((x) => pats.some((pt) => x.patterns.has(pt))).length;
+      if (days === 1) warn("PATTERN_FREQUENCY", null, "workouts", `${label} is trained in 1 of ${strengthDays.length} strength workouts: aim for ≥ 2×/week (a variant or lighter second exposure is fine).`);
+    }
+  }
+
+  // A deload week (block.phase) keeps the exercises but about half the sets (PLAN_RULES §3.8).
+  if (String(plan.block?.phase ?? "").toLowerCase() === "deload" && previousPlan && typeof previousPlan === "object") {
+    const setsOf = (p) => (Array.isArray(p?.workouts) ? p.workouts : []).reduce((a, w) => a + (w?.blocks || [])
+      .filter((b) => b?.kind === "strength").reduce((x, b) => x + (b.items || []).reduce((y, it) => y + (num(it?.sets) || 0), 0), 0), 0);
+    const cur = setsOf(plan), prev = setsOf(previousPlan);
+    if (prev > 0 && cur > prev * 0.75) warn("DELOAD_NOT_REDUCED", null, "block", `Deload week but ${cur} strength sets vs ${prev} in the previous plan: aim for about half.`);
+  }
+
+  const ELEMENT = { M: "cardio", G: "bodyweight", W: "loaded" };
+  for (let i = 0; i + 1 < metcons.length; i++) {
+    const a = metcons[i], b = metcons[i + 1];
+    if (a.format === b.format && a.element && a.element === b.element) {
+      warn("COND_REPEAT", b.id, b.path, `${a.id} and ${b.id} are both ${ELEMENT[a.element]}-dominant ${a.format}s: vary the format or modality.`);
+    }
+  }
+  if (metcons.length >= 2) {
+    const count = new Map();
+    for (const m of metcons) for (const id of m.moves) count.set(id, (count.get(id) || 0) + 1);
+    const over = [...count.entries()].filter(([, c]) => c >= 2 && c > metcons.length / 2).map(([id]) => getExercise(id)?.name || id);
+    if (over.length) warn("COND_MOVE_REPEAT", null, "workouts", `${over.slice(0, 3).join(", ")} in ${metcons.length > 2 ? "most" : "both"} metcons: vary the movements.`);
+  }
+  if (previousPlan && typeof previousPlan === "object") {
+    const before = new Set((Array.isArray(previousPlan.workouts) ? previousPlan.workouts : []).flatMap((w) => (w?.blocks || []).filter((b) => b?.kind === "conditioning")).map(metconSig));
+    for (const m of metcons) {
+      if (!m.benchmark && before.has(m.sig)) warn("COND_SAME_AS_LAST", m.id, m.path, `${m.id}'s metcon repeats last week's: change the format, time or movements (or call it a benchmark).`);
+    }
+  }
+  const domains = metcons.map((m) => m.domain).filter(Boolean);
+  if (domains.length >= 2 && domains.length === metcons.length && domains.every((d) => d === domains[0])) {
+    warn("COND_TIME_DOMAIN", null, "workouts", `All ${domains.length} conditioning blocks are ${domains[0]} (≤5 sprint, ≤10 short, ≤20 medium, >20 long min): vary the time domain.`);
+  }
+
+  const planVerbose = verbosePlan(plan);
+  if (planVerbose.length) warn("TOO_VERBOSE", null, planVerbose[0].path, `Plan text too long: ${planVerbose.map((v) => v.label).join("; ")}.`);
+  workouts.forEach((w, wi) => {
+    if (!w || typeof w !== "object") return;
+    const found = verboseWorkout(w, `workouts[${wi}]`);
+    if (found.length) warn("TOO_VERBOSE", w.id, found[0].path, `Text too long: ${found.map((v) => v.label).join("; ")}.`);
+  });
+  return { ok: errors.length === 0, errors, warnings, stats };
+}
+
+// ================================================================== session normalization
+const SET_TOKEN = /^(bw(?:[+-]\d+(?:\.\d+)?)?|\d+(?:\.\d+)?)\s*[x×]\s*(\d+)(?:\s*@\s*(\d+(?:\.\d+)?))?(?:\s*\*\s*(\d+))?$/i;
+const MISSED_REASONS = ["travel", "time", "sick", "pain", "motivation", "other"];
+const SESSION_TYPES = [...WORKOUT_TYPES, "other"];
+const clamp = (x, lo, hi) => (x == null ? null : Math.min(hi, Math.max(lo, x)));
+
+function normSet(s, defaults = {}) {
+  if (typeof s === "string") {
+    const m = SET_TOKEN.exec(s.trim());
+    if (!m) return [];
+    const load = m[1].toLowerCase();
+    const bw = load.startsWith("bw");
+    const one = { type: defaults.type || "work", loadKg: bw ? (load.length > 2 ? Number(load.slice(2)) : null) : Number(load), bodyweight: bw, reps: Number(m[2]), rir: m[3] != null ? Number(m[3]) : null };
+    return Array.from({ length: Number(m[4] || 1) }, () => ({ ...one }));
+  }
+  if (!s || typeof s !== "object") return [];
+  const loadRaw = s.loadKg ?? s.load ?? s.weight ?? s.kg ?? defaults.loadKg ?? null;
+  const bwLoad = typeof loadRaw === "string" && /^bw/i.test(loadRaw.trim());
+  let rir = num(s.rir ?? defaults.rir);
+  if (rir == null && num(s.rpe) != null) rir = Math.max(0, 10 - num(s.rpe));
+  const reps = num(s.reps ?? defaults.reps);
+  if (reps == null) return [];
+  return [{
+    type: isWarmup(s) ? "warmup" : "work",
+    loadKg: bwLoad ? num(loadRaw.trim().slice(2)) : num(loadRaw),
+    bodyweight: Boolean(s.bodyweight ?? defaults.bodyweight) || bwLoad,
+    reps: Math.round(reps),
+    rir,
+  }];
+}
+function normStrength(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  const ex = (entry.exerciseId && getExercise(entry.exerciseId)) || findExercise(entry.exerciseId || entry.name, { modality: "strength" });
+  let sets = [];
+  if (Array.isArray(entry.sets)) sets = entry.sets.flatMap((s) => normSet(s));
+  else if (typeof entry.sets === "string") sets = entry.sets.split(/[\s,]+/).flatMap((t) => normSet(t));
+  else {
+    const count = num(entry.sets) || (Array.isArray(entry.reps) ? entry.reps.length : 1);
+    const reps = Array.isArray(entry.reps) ? entry.reps : Array.from({ length: count }, () => entry.reps);
+    sets = reps.flatMap((r) => normSet({ reps: r }, entry));
+  }
+  return { exerciseId: ex?.id ?? (entry.exerciseId || null), name: String(entry.name || ex?.name || entry.exerciseId || ""), sets, feedback: normalizeFeedback(entry.feedback) };
+}
+function normDurationSec(v) {
+  if (v == null || v === "") return null;
+  if (typeof v === "number") return Number.isFinite(v) ? Math.round(v) : null;
+  return parseDuration(v);
+}
+
+/**
+ * Fill Session defaults (CONTRACT §4) and clean a loosely-shaped input: maps exercise names to catalog ids
+ * (catalog.findExercise), accepts set strings ("100x5@2", "100x5@2*3", "bw+10x6"), rpe → rir, duration
+ * strings, computes run pace (or duration from pace), infers type and a default title.
+ * Does not assign an id when missing (id stays null).
+ * @param {object} input
+ * @param {{ today?: string, now?: Date }} [opts]
+ * @returns {object} Session
+ */
+export function normalizeSession(input, { today, now } = {}) {
+  const i = input && typeof input === "object" ? input : {};
+  const strength = (Array.isArray(i.strength) ? i.strength : []).map(normStrength).filter((e) => e && (e.sets.length || e.exerciseId));
+  const conditioning = (Array.isArray(i.conditioning) ? i.conditioning : []).filter((c) => c && typeof c === "object").map((c) => {
+    const r = c.result && typeof c.result === "object" ? c.result : {};
+    const fmt = String(c.format || "").toUpperCase().replace(/[\s-]+/g, "_");
+    return {
+      format: COND_FORMATS.includes(fmt) ? fmt : fmt || null,
+      description: String(c.description || ""),
+      result: { rounds: num(r.rounds), reps: num(r.reps), timeSec: normDurationSec(r.timeSec ?? r.time), calories: num(r.calories), completed: r.completed == null ? true : Boolean(r.completed) },
+      scaled: Boolean(c.scaled), rpe: clamp(num(c.rpe), 1, 10), notes: String(c.notes || ""),
+      feedback: normalizeFeedback(c.feedback),
+    };
+  });
+  let run = null;
+  if (i.run && typeof i.run === "object") {
+    const r = i.run;
+    const distanceKm = num(r.distanceKm) ?? (num(r.distanceM) != null ? num(r.distanceM) / 1000 : num(r.distance));
+    let durationSec = normDurationSec(r.durationSec ?? r.duration);
+    if (durationSec == null && num(r.durationMin) != null) durationSec = Math.round(num(r.durationMin) * 60);
+    let pace = typeof r.avgPaceSecPerKm === "string" ? parseDuration(r.avgPaceSecPerKm.replace(/\/km$/, "")) : num(r.avgPaceSecPerKm ?? r.paceSecPerKm);
+    if (pace == null && typeof r.pace === "string") pace = parseDuration(r.pace.replace(/\/km$/, ""));
+    if (pace == null) pace = paceSecPerKm(distanceKm, durationSec);
+    if (durationSec == null && pace && distanceKm) durationSec = Math.round(pace * distanceKm);
+    run = {
+      runType: RUN_TYPES.includes(r.runType) ? r.runType : "easy",
+      distanceKm: distanceKm == null ? null : r2(distanceKm), durationSec, avgPaceSecPerKm: pace ? Math.round(pace) : null,
+      avgHr: num(r.avgHr), elevationM: num(r.elevationM), rpe: clamp(num(r.rpe), 1, 10),
+      splits: (Array.isArray(r.splits) ? r.splits : []).map((x) => (typeof x === "string" ? parseDuration(x) : num(x))).filter((x) => x != null),
+    };
+  }
+  let type = SESSION_TYPES.includes(i.type) ? i.type : null;
+  if (!type) {
+    const kinds = [strength.length && "strength", run && "run", conditioning.length && "conditioning"].filter(Boolean);
+    type = kinds.length > 1 ? "hybrid" : kinds[0] || "other";
+  }
+  const status = ["done", "partial", "missed"].includes(i.status) ? i.status : "done";
+  const durSec = typeof i.durationMin === "string" ? parseDuration(i.durationMin) : null;
+  let durationMin = typeof i.durationMin === "string" ? (durSec == null ? null : durSec / 60) : num(i.durationMin);
+  if (durationMin == null && run?.durationSec) durationMin = run.durationSec / 60;
+  const title = String(i.title || "").trim() || (
+    type === "run" ? `${run.runType[0].toUpperCase()}${run.runType.slice(1)} run${run.distanceKm ? ` ${run.distanceKm} km` : ""}`
+    : type === "conditioning" ? `${conditioning[0]?.format || "Conditioning"}`.replace("_", " ")
+    : type === "strength" ? strength.slice(0, 2).map((e) => e.name).join(" + ") || "Strength"
+    : type === "hybrid" ? "Hybrid session" : status === "missed" ? "Missed session" : "Session");
+  const stamp = (now instanceof Date ? now : new Date()).toISOString();
+  return {
+    id: i.id ?? null,
+    date: isIso(i.date) ? i.date : today || todayISO(),
+    planId: i.planId ?? null,
+    workoutId: i.workoutId ?? null,
+    title,
+    type,
+    status,
+    missedReason: status === "done" ? null : MISSED_REASONS.includes(i.missedReason) ? i.missedReason : status === "missed" ? "other" : null,
+    durationMin: durationMin == null ? null : Math.round(durationMin),
+    readiness: num(i.readiness) == null ? null : clamp(Math.round(num(i.readiness)), 1, 5),
+    sessionRpe: clamp(num(i.sessionRpe ?? i.rpe), 1, 10),
+    notes: String(i.notes || ""),
+    pain: (Array.isArray(i.pain) ? i.pain : []).filter((p) => p && p.area).map((p) => ({
+      area: String(p.area), score: clamp(num(p.score) ?? 0, 0, 10), when: ["during", "after", "next_morning"].includes(p.when) ? p.when : "during",
+    })),
+    strength,
+    conditioning,
+    run,
+    prs: Array.isArray(i.prs) ? i.prs : [],
+    coachComment: String(i.coachComment || ""),
+    reviewedAt: typeof i.reviewedAt === "string" && i.reviewedAt ? i.reviewedAt : null,
+    createdBy: i.createdBy === "manual" ? "manual" : "chat",
+    createdAt: i.createdAt || stamp,
+    updatedAt: i.updatedAt || i.createdAt || stamp,
+  };
+}
+
+// ================================================================== logging a planned workout
+const LOADING_GROUPS = new Set(["free_weights", "machines"]);
+/** True when an exercise needs no external load (pull-up, push-up, dip…): no free-weight or machine equipment. */
+function isBodyweightExercise(ex) {
+  if (!ex) return false;
+  const ids = [...(ex.equipment?.all || []), ...(ex.equipment?.any || [])];
+  return !ids.some((id) => LOADING_GROUPS.has(EQUIPMENT[id]?.group));
+}
+/** Per-set rep prefill from a target ("9/9/8", "8", "8-12" → bottom, "AMRAP" → null). */
+function repsPerSet(targetReps, prescribed, n) {
+  const pick = (x) => parseRange(x)?.lo ?? null;
+  const parts = String(targetReps ?? "").split("/").map((x) => x.trim()).filter(Boolean);
+  if (parts.length > 1) return Array.from({ length: n }, (_, i) => pick(parts[Math.min(i, parts.length - 1)]));
+  const v = pick(parts[0] ?? prescribed) ?? pick(prescribed);
+  return Array.from({ length: n }, () => v);
+}
+/** Whole planned distance of a run block: totalKm, else segments + warm-up / cool-down / jog recoveries at easy pace. */
+function plannedRunKm(b, easy) {
+  if (num(b?.totalKm) > 0) return num(b.totalKm);
+  let km = runBlockKm(b, easy) + (((num(b?.warmupMin) || 0) + (num(b?.cooldownMin) || 0)) * 60) / easy;
+  for (const seg of b?.segments || []) {
+    if ((seg?.recoveryType ?? "jog") === "jog") km += ((num(seg?.reps) || 1) * (num(seg?.recoverySec) || 0)) / easy;
+  }
+  return km;
+}
+const COND_LABEL = { AMRAP: "AMRAP", EMOM: "EMOM", FOR_TIME: "For time", RFT: "Rounds for time", INTERVALS: "Intervals", TABATA: "Tabata", CHIPPER: "Chipper" };
+/** One-line description of a planned conditioning block: "12 min AMRAP: 10 Wall Ball Shot, 15 cal Row". */
+function condDescription(b) {
+  const label = COND_LABEL[b.format] || String(b.format || "Conditioning");
+  const minutes = num(b.minutes), rounds = num(b.rounds), cap = num(b.timeCapMin), work = num(b.workSec), rest = num(b.restSec);
+  let shape = label;
+  if (b.format === "AMRAP" || b.format === "EMOM") shape = minutes ? `${minutes} min ${label}` : label;
+  else if (b.format === "RFT" || b.format === "FOR_TIME") shape = `${rounds && rounds > 1 ? `${rounds} rounds ` : ""}${b.format === "RFT" ? "for time" : label.toLowerCase()}`;
+  else if (work) shape = `${label} ${rounds ? `${rounds} × ` : ""}${work} s on / ${rest || 0} s off`;
+  else if (minutes) shape = `${minutes} min ${label}`;
+  if (cap) shape += ` (cap ${cap} min)`;
+  shape = shape[0].toUpperCase() + shape.slice(1);
+  const items = (b.items || []).filter(Boolean).map((it) => {
+    const name = it.name || getExercise(it.exerciseId)?.name || it.exerciseId || "";
+    const amt = [num(it.reps) ? String(num(it.reps)) : null, num(it.calories) ? `${num(it.calories)} cal` : null,
+      num(it.distanceM) ? `${num(it.distanceM)} m` : null, num(it.durationSec) ? `${num(it.durationSec)} s` : null].filter(Boolean).join(" ");
+    return [amt, name, num(it.loadKg) ? `@ ${num(it.loadKg)} kg` : null].filter(Boolean).join(" ");
+  }).filter(Boolean);
+  return items.length ? `${shape}: ${items.join(", ")}` : shape;
+}
+
+/**
+ * Prefilled Session draft for logging a planned Workout (the Plan tab's "Mark as done").
+ * Strength items become exercises with `sets` work sets at the nextTarget load (else the planned loadKg) and
+ * reps (per set for "9/9/8", the bottom of a range, null for AMRAP) @ targetRir; run blocks become one `run`
+ * (summed distance incl. warm-up / cool-down / jog recoveries at easy pace, estimated duration, the main block's
+ * runType and target rpe); conditioning blocks become
+ * entries with a generated description, an empty result and rpe = targetRpe. Warm-up / cool-down / mobility
+ * blocks are not logged. Each strength / run / conditioning entry also carries a `target` object describing the
+ * plan (normalizeSession drops it). The result is normalizeSession-ready: id and timestamps are left null.
+ * @param {object} workout Workout
+ * @param {{ sessions?: object[], today?: string, planId?: string|null, profile?: object }} [opts]
+ * @returns {object} Session draft (status "done", createdBy "manual")
+ */
+export function sessionFromWorkout(workout, { sessions = [], today, planId = null, profile = null } = {}) {
+  const w = workout && typeof workout === "object" ? workout : {};
+  const day = isIso(today) ? today : todayISO();
+  const blocks = (Array.isArray(w.blocks) ? w.blocks : []).filter((b) => b && typeof b === "object");
+  const easy = num(profile?.experience?.running?.easyPaceSecPerKm) || DEFAULT_PACE;
+
+  const strength = [];
+  for (const b of blocks.filter((x) => x.kind === "strength")) {
+    for (const it of Array.isArray(b.items) ? b.items : []) {
+      if (!it || (!it.exerciseId && !it.name)) continue;
+      const ex = getExercise(it.exerciseId) || findExercise(it.name);
+      const t = nextTarget(sessions, it, { today: day });
+      const n = Math.max(1, Math.trunc(num(it.sets) || 1));
+      const loadKg = num(t?.loadKg) ?? num(it.loadKg);
+      const rir = it.targetRir == null || it.targetRir === "" ? null : parseTargetRir(it.targetRir);
+      const bodyweight = isBodyweightExercise(ex);
+      strength.push({
+        exerciseId: ex?.id ?? it.exerciseId ?? null,
+        name: String(it.name || ex?.name || it.exerciseId || ""),
+        sets: repsPerSet(t?.reps, it.reps, n).map((reps) => ({ type: "work", loadKg, bodyweight, reps, rir })),
+        target: { sets: n, reps: String(it.reps ?? ""), targetRir: rir, loadKg, nextReps: t?.reps ?? null, note: t?.note || "", reason: t?.reason || null, restSec: num(it.restSec), everySec: num(it.everySec), heavy: it.heavy === true },
+      });
+    }
+  }
+
+  let run = null;
+  const runs = blocks.filter((x) => x.kind === "run");
+  if (runs.length) {
+    const main = runs.find((b) => !EASY_RUNS.has(b.runType)) || runs[0];
+    const km = runs.reduce((a, b) => a + plannedRunKm(b, easy), 0);
+    const sec = Math.round(runs.reduce((a, b) => a + runBlockMinutes(b, easy) * 60, 0));
+    const segs = Array.isArray(main.segments) ? main.segments : [];
+    const rpe = segs.map((x) => num(x?.target?.rpe)).find((x) => x != null) ?? null;
+    const pace = segs.map((x) => x?.target?.paceSecPerKm).find((x) => Array.isArray(x) && x.length) ?? null;
+    run = {
+      runType: RUN_TYPES.includes(main.runType) ? main.runType : "easy",
+      distanceKm: km > 0 ? r2(km) : null,
+      durationSec: sec > 0 ? sec : null,
+      avgPaceSecPerKm: km > 0 && sec > 0 ? Math.round(sec / km) : null,
+      avgHr: null, elevationM: null, rpe: clamp(rpe, 1, 10), splits: [],
+      target: { distanceKm: km > 0 ? r2(km) : null, durationSec: sec > 0 ? sec : null, paceSecPerKm: pace, rpe, segments: segs.length },
+    };
+  }
+
+  const conditioning = blocks.filter((x) => x.kind === "conditioning").map((b) => ({
+    format: COND_FORMATS.includes(b.format) ? b.format : null,
+    description: condDescription(b),
+    result: { rounds: null, reps: null, timeSec: null, calories: null, completed: true },
+    scaled: false,
+    rpe: clamp(num(b.targetRpe), 1, 10),
+    notes: "",
+    target: { minutes: num(b.minutes), rounds: num(b.rounds), timeCapMin: num(b.timeCapMin), targetRpe: num(b.targetRpe), scaling: textOf(b.scaling) },
+  }));
+
+  const kinds = [strength.length && "strength", run && "run", conditioning.length && "conditioning"].filter(Boolean);
+  const type = SESSION_TYPES.includes(w.type) ? w.type : kinds.length > 1 ? "hybrid" : kinds[0] || "other";
+  const est = num(w.estMinutes) ?? estimateWorkoutMinutes(w, { easyPaceSecPerKm: easy });
+  return {
+    id: null,
+    date: day,
+    planId: planId ?? null,
+    workoutId: w.id ?? null,
+    title: String(w.title || "").trim() || "Planned workout",
+    type,
+    status: "done",
+    missedReason: null,
+    durationMin: est > 0 ? Math.round(est) : null,
+    readiness: null,
+    sessionRpe: null,
+    notes: "",
+    pain: [],
+    strength,
+    conditioning,
+    run,
+    prs: [],
+    coachComment: "",
+    createdBy: "manual",
+    createdAt: null,
+    updatedAt: null,
+  };
+}
+
+// ================================================================== rotation
+/**
+ * Up-next workout: the first workout (rotation order) not yet done. Only for the agreed plan; a rotation
+ * belonging to another plan counts as nothing done.
+ * @param {object} plan
+ * @param {object} state AppState
+ * @returns {object|null} Workout, or null when the plan is not agreed or the week is complete
+ */
+export function nextWorkout(plan, state) {
+  if (!plan || plan.status !== "agreed" || !Array.isArray(plan.workouts)) return null;
+  const rot = state?.rotation;
+  const done = rot && rot.planId === plan.id && Array.isArray(rot.done) ? rot.done : [];
+  return plan.workouts.find((w) => w && !done.includes(w.id)) || null;
+}
+
+/**
+ * Rotation after completing a workout (no duplicates; resets when the rotation belonged to another plan;
+ * unknown workout ids leave it unchanged).
+ * @param {object} state AppState
+ * @param {object} plan
+ * @param {string} workoutId
+ * @returns {{ planId: string, done: string[] }}
+ */
+export function markWorkoutDone(state, plan, workoutId) {
+  const rot = state?.rotation;
+  const same = rot && rot.planId === plan?.id && Array.isArray(rot.done);
+  const done = same ? [...rot.done] : [];
+  if ((plan?.workouts || []).some((w) => w?.id === workoutId) && !done.includes(workoutId)) done.push(workoutId);
+  return { planId: plan?.id ?? null, done };
+}
+
+/**
+ * Rotation after taking a workout back out (undo of a log or skip, or a deleted session). The inverse of
+ * markWorkoutDone: it removes the id from the CURRENT rotation instead of restoring an old snapshot, so workouts
+ * logged in between stay done. A rotation that belongs to another plan is returned unchanged.
+ * @param {object} state AppState
+ * @param {object} plan
+ * @param {string} workoutId
+ * @returns {{ planId: string|null, done: string[] }}
+ */
+export function unmarkWorkoutDone(state, plan, workoutId) {
+  const rot = state?.rotation;
+  const done = Array.isArray(rot?.done) ? [...rot.done] : [];
+  if (!rot || rot.planId !== plan?.id) return { planId: rot?.planId ?? null, done };
+  return { planId: rot.planId, done: done.filter((id) => id !== workoutId) };
+}
+
+// ================================================================== live (in-progress) workout
+/**
+ * Step a number field (load, reps, RIR, RPE) by `delta`, clamped to [min, max] and rounded to 2 decimals.
+ * An empty value steps from `min` (so "+2.5" on a bodyweight set gives 2.5 kg added load).
+ * @param {number|string|null} value
+ * @param {number} delta
+ * @param {{ min?: number, max?: number }} [opts]
+ * @returns {number}
+ */
+export function stepValue(value, delta, { min = 0, max = Infinity } = {}) {
+  const base = num(value) ?? min;
+  return Math.min(max, Math.max(min, r2(base + (num(delta) || 0))));
+}
+
+/**
+ * Progress of a live workout draft: done units over total, where a unit is a strength set, the run, or a
+ * conditioning block.
+ * @param {object} live { strength: [{ sets: [{ done }] }], run: { done } | null, conditioning: [{ done }] }
+ * @returns {{ done: number, total: number, sets: number, setsDone: number }}
+ */
+export function liveProgress(live) {
+  const ex = Array.isArray(live?.strength) ? live.strength : [];
+  const sets = ex.reduce((a, e) => a + (Array.isArray(e?.sets) ? e.sets.length : 0), 0);
+  const setsDone = ex.reduce((a, e) => a + (Array.isArray(e?.sets) ? e.sets.filter((s) => s?.done).length : 0), 0);
+  const blocks = [live?.run, ...(Array.isArray(live?.conditioning) ? live.conditioning : [])].filter((b) => b && typeof b === "object");
+  return { done: setsDone + blocks.filter((b) => b.done).length, total: sets + blocks.length, sets, setsDone };
+}
+
+/**
+ * Session input (normalizeSession shape) from a live workout draft. Only ticked work is logged: done sets,
+ * and the run / conditioning blocks marked done. Status is "done" when everything was ticked, else "partial".
+ * Duration: the explicit `durationMin`, else the elapsed time since `startedAt` (when 5-300 min), else the
+ * planned estimate.
+ * @param {object} live
+ * @param {{ now?: number }} [opts] now in ms (defaults to Date.now())
+ * @returns {object}
+ */
+export function liveSessionInput(live, { now } = {}) {
+  const l = live && typeof live === "object" ? live : {};
+  const p = liveProgress(l);
+  const elapsedMin = num(l.startedAt) != null ? Math.round(((num(now) ?? Date.now()) - num(l.startedAt)) / 60000) : null;
+  const durationMin = num(l.durationMin) ?? (elapsedMin != null && elapsedMin >= 5 && elapsedMin <= 300 ? elapsedMin : num(l.plannedMin));
+  const strength = (Array.isArray(l.strength) ? l.strength : []).map((e) => ({
+    exerciseId: e?.exerciseId ?? null,
+    name: String(e?.name || ""),
+    sets: (Array.isArray(e?.sets) ? e.sets : []).filter((s) => s?.done && num(s.reps) != null).map((s) => {
+      const loadKg = num(s.loadKg);
+      return { type: "work", loadKg, bodyweight: loadKg == null || Boolean(s.bodyweight), reps: Math.trunc(num(s.reps)), rir: num(s.rir) };
+    }),
+    feedback: normalizeFeedback(e?.feedback),
+  })).filter((e) => e.sets.length);
+  const r = l.run && l.run.done ? l.run : null;
+  const run = r ? {
+    runType: r.runType || "easy",
+    distanceKm: num(r.distanceKm),
+    durationSec: num(r.durationSec),
+    avgPaceSecPerKm: num(r.distanceKm) && num(r.durationSec) ? paceSecPerKm(num(r.distanceKm), num(r.durationSec)) : null,
+    avgHr: num(r.avgHr),
+    elevationM: null,
+    rpe: num(r.rpe),
+    splits: [],
+  } : null;
+  const conditioning = (Array.isArray(l.conditioning) ? l.conditioning : []).filter((c) => c?.done).map((c) => ({
+    format: c.format ?? null,
+    description: String(c.description || ""),
+    result: {
+      rounds: num(c.result?.rounds), reps: num(c.result?.reps), timeSec: num(c.result?.timeSec),
+      calories: num(c.result?.calories), completed: c.result?.completed !== false,
+    },
+    scaled: Boolean(c.scaled),
+    rpe: num(c.rpe),
+    notes: String(c.notes || ""),
+    feedback: normalizeFeedback(c.feedback),
+  }));
+  return {
+    date: l.date,
+    planId: l.planId ?? null,
+    workoutId: l.workoutId ?? null,
+    title: String(l.title || "").trim() || "Workout",
+    type: l.type,
+    status: p.total > 0 && p.done >= p.total ? "done" : "partial",
+    durationMin: durationMin != null && durationMin > 0 ? durationMin : null,
+    readiness: num(l.readiness),
+    sessionRpe: num(l.sessionRpe),
+    notes: String(l.notes || "").trim(),
+    pain: (Array.isArray(l.pain) ? l.pain : []).filter((x) => String(x?.area || "").trim())
+      .map((x) => ({ area: String(x.area).trim().toLowerCase(), score: num(x.score) ?? 0, when: x.when || "during" })),
+    strength,
+    run,
+    conditioning,
+    createdBy: "manual",
+  };
+}

@@ -1,32 +1,49 @@
-# Personal Trainer app (claude.ai artifact)
+# Personal Trainer app
 
-The phone app at <https://claude.ai/artifact/KqESMFqUQDTYnM7axLPMqd>: a coach chat, a workout history and a weekly plan. It runs inside Claude (it calls Claude for chat, plans and comments) and stores your data in the artifact's own database, not in this repo.
+A private claude.ai Artifact for one owner: a chat coach, workout history and a weekly plan. It covers gym, running and HIIT. Claude is called through the `sample` capability on the owner's Claude plan; data lives in the artifact's `db`.
 
-## What lives where
+- **Live app:** https://claude.ai/artifact/KqESMFqUQDTYnM7axLPMqd (private to the owner)
+- **Contract / architecture:** [CONTRACT.md](CONTRACT.md), [CONTRACT-v2.md](CONTRACT-v2.md) (addendum)
+- **Reviews:** [docs/reviews/](docs/reviews/) (latest: [2026-11 architecture review](docs/reviews/2026-11-architecture-review.md))
+- **Platform contracts:** [docs/runtime-types/](docs/runtime-types/) (`sample`, `db`, `user`, `downloads`; authoritative)
 
-| Lives in this repo (edit here) | Lives only in the artifact code |
+## Develop
+```bash
+cd app
+npm install          # esbuild (dev only)
+npm test             # node --test: core, catalog, store, brain, progress, swap, plan generation, review regressions
+npm run dev          # http://localhost:8080/index.html  (mock mode; add ?seed for sample data)
+npm run build        # → dist/personal-trainer.html (the page that gets published)
+```
+On localhost (or a `file:` URL, or with `?mock`) there is no `window.claude`, so the app runs on in-memory mocks (`store-mock.js`, `sample-mock.js`). On any other host without `window.claude` it starts with nothing available and says so, so a re-hosted copy can never collect workouts into browser-only storage.
+
+## Module map
+```
+src/core.js, catalog.js      pure training logic and the exercise catalog (no I/O)
+src/progress.js, swap.js     pure: progression digest for planning, exercise swaps
+src/store.js                 all persistence, under data/users/<uid>/ (undo on every write)
+src/brain.js, prompts/*      every Claude call (chat, plan, review, comment, summary) and the 10 chat tools
+src/knowledge/*              coaching rules as prompt text
+src/ui/*, main.js            the three tabs; reads through store subscriptions
+src/env.js, *-mock.js        runtime detection and dev mocks
+```
+Dependencies point one way: ui → brain → prompts / progress / core → catalog; store depends on nothing.
+
+## Coaching knowledge
+The rules the app sends to Claude are plain Markdown inside `src/knowledge/*.js` (one template string per file):
+
+| File | Used for |
 |---|---|
-| **The coaching knowledge** the app sends to Claude, as Markdown in `knowledge/`: | **Prompt assembly** (`src/prompts/*`): which data goes into each prompt, size budgets, the plan JSON format, the tool definitions |
-| `plan.md`: how weekly plans are designed (heavy lifts, muscle overlap, running, CrossFit Part A + metcon, scheduling, brevity) | **The plan validator** (`src/core.js` `validatePlan`): equipment, time, run-load errors, and the warnings HEAVY_\*, MUSCLE_STACK, CF_PART_A, COND_\* |
-| `chat.md`: the coach chat (safety, logging, today's workout, reply length) | **The progression engine** (`src/core.js`, `src/progress.js`): next-load targets, e1RM, PRs, stalls, deload timing, run caps |
-| `review.md`: the post-workout review | **The exercise catalog** (`src/catalog.js`): ~250 exercises with muscles, equipment and joint stress |
-| `onboarding.md`: the first-run intake | **The UI** (`src/ui/*`): chat, history, plan cards, live workout |
-| `comment.md`: the coach comment on each logged session | **Storage** (`src/store.js`): your profile, sessions, plans and chat in the artifact database |
-| The full built page, `personal-trainer.html` (a copy of the published artifact) | |
+| `plan.js` | Designing each week's plan: safety gating, strength (heavy lifts §3.2, muscle overlap §3.3), running, CrossFit Part A + metcon (§5), hybrid scheduling, brevity limits |
+| `chat.js` | The coach chat (`CHAT_RULES`) and the post-workout review (`REVIEW_RULES`) |
+| `onboarding.js` | The first-run intake |
+| `comment.js` | The short coach comment on each logged session |
 
-The Claude Code skill in `.claude/skills/personal-trainer/` is a separate, file-based coach. It shares the same rules (heavy lifts, muscle overlap, CrossFit structure) in its `references/` and its `trainer.py plan-volume` check.
+The plan checker in `src/core.js` (`validatePlan`) enforces the parts that can be checked in code, as warnings shown on the draft: HEAVY_MISSING / HEAVY_TOO_MANY / HEAVY_SETUP, MUSCLE_STACK, CF_PART_A, COND_REPEAT, COND_TIME_DOMAIN, COND_MOVE_REPEAT, COND_SAME_AS_LAST, plus errors for equipment, session length and run load. Change a rule in the knowledge text and, when it is checkable, in `validatePlan`, then run `npm test`.
 
-## Changing the coaching rules
-1. Edit a file in `knowledge/`.
-2. `python3 app/tools/sync_knowledge.py build` writes it into `personal-trainer.html` and bumps `KNOWLEDGE_VERSION`.
-3. `node app/tools/test_validator.mjs` checks the validator still accepts the prompt's example plan and flags the bad cases.
-4. Publish `personal-trainer.html` to the artifact URL above.
+Plan fields used by these rules: `"heavy": true` on 1-2 main compounds per gym strength workout (a **Heavy** tag in the UI); `"label": "Power" | "Skill" | "Gymnastics"` on Part A of a CrossFit workout (the block title); `"everySec"` for EMOM-style sets ("every 90 s").
 
-`sync_knowledge.py check` exits 1 when the page and the Markdown disagree; `extract` pulls the texts out of a page (for importing an artifact edited elsewhere).
-
-## Plan fields added in this version
-- `"heavy": true` on 1-2 main compounds per gym strength workout (shown with a **Heavy** tag): 3-5 sets of 3-6, rest 180-300 s, ramp sets in notes, first in the workout.
-- `"label": "Power" | "Skill" | "Gymnastics"` on Part A of a CrossFit workout (shown as the block title).
-- `"everySec"`: EMOM-style sets ("every 90 s") instead of `restSec`.
-- Session time is estimated from each set's rest (+~40 s per compound set, +3 min of ramp sets per heavy lift).
-- Shorter text limits: focus 50, rationale 160, intent 70 characters, notes ≤6 words, ≤3 plan notes; chat replies ≤80 words, reviews ≤80, comments ≤50.
+## Publish
+Publish `dist/personal-trainer.html` to the same artifact URL with capabilities
+`{ sample: {}, db: { rules: [{ path: "", read: "owner", write: "owner" }] }, user: {}, downloads: true }`.
+Data in `db` survives republishes.
