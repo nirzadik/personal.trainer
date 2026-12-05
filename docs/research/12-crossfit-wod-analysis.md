@@ -2,6 +2,8 @@
 
 Research date: 2026-11-08. Purpose: replace snippet-based claims in `10-crossfit-programming.md` with what CrossFit.com actually publishes, check the conditioning claims against peer-reviewed sources, and rebuild `references/conditioning.md`.
 
+> **Update 2026-12-05:** the posts from 2026-11-09 to 2026-12-05 (20 training, 7 rest days) were coded the same way and merged with this sample (117 days) in `14-crossfit-refresh-2026-12.md`, which also lists what changed and the catalog coverage of every movement. The figures below are the original 90-day sample.
+
 Confidence tags:
 - **[D]**: measured directly from the coded sample in this document.
 - **[CF]**: read this session in CrossFit's own primary text (L1 Training Guide 2020 PDF, the 2003 CrossFit Journal template reprint, crossfit.com articles).
