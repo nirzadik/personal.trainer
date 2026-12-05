@@ -386,7 +386,8 @@ export function buildReviewSnapshot(data, { maxBytes = 26000 } = {}) {
   const targetLines = exercises.filter((e) => isPlainObject(e.target)).map((e) => {
     const t = e.target;
     const load = t.loadKg !== null && t.loadKg !== undefined ? `${fmtNum(t.loadKg)} kg` : "no load";
-    return `- ${e.exerciseId}: next ${load}${t.reps ? ` × ${t.reps}` : ""}${t.reason ? ` [${t.reason}]` : ""}${t.note ? ` — ${clip(t.note, 140)}` : ""}`;
+    const amt = t.durationSec ? `${t.durationSec}s` : t.distanceM ? `${t.distanceM}m` : t.reps ? t.reps : null;
+    return `- ${e.exerciseId}: next ${load}${amt ? ` × ${amt}` : ""}${t.reason ? ` [${t.reason}]` : ""}${t.note ? ` — ${clip(t.note, 140)}` : ""}`;
   });
   const remaining = Array.isArray(d.remaining) ? d.remaining.filter(isPlainObject) : [];
   const done = Array.isArray(d.doneWorkouts) ? d.doneWorkouts.filter(isPlainObject) : [];
