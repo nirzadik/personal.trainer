@@ -1,6 +1,7 @@
 // Plan generation prompts: Plan JSON spec, compact example, allowed-exercise list, repair prompt (owner: Agent B).
 
 import { formatPlanOverview, formatWorkout } from "./context.js";
+import { itemMeasure, parseAmount } from "../catalog.js";
 import {
   clip, compactJson, compactValue, fmtDuration as fmtDurationLocal, fmtNum, fmtPace as fmtPaceLocal, formatSessionCompact,
   isPlainObject, joinSections, truncateBytes, utf8Bytes, weekdayName,
@@ -64,7 +65,7 @@ Block is one of:
  {"kind": "conditioning", "format": "AMRAP"|"EMOM"|"FOR_TIME"|"RFT"|"INTERVALS"|"TABATA"|"CHIPPER", "minutes"?, "rounds"?, "timeCapMin"?, "workSec"?, "restSec"?, "items": [CondItem], "targetRpe"?, "scaling": one line, keeps the stimulus, ≤ 80 chars, "notes": the stimulus, ≤ 80 chars}
  {"kind": "run", "runType": "easy"|"long"|"tempo"|"threshold"|"intervals"|"hills"|"fartlek"|"recovery"|"strides"|"race", "warmupMin"?=0, "cooldownMin"?=0, "totalKm" (whole run), "segments": [Segment], "notes"?: ≤ 80 chars}
 Segment = {"reps"?=1, "distanceM" or "durationSec", "target": {"paceSecPerKm"?: [lo, hi], "hrZone": 1-5 or "R" (strides; the app shows bpm), "rpe"?}, "recoverySec"?, "recoveryType"?: "jog"|"walk"|"stand"}
-StrengthItem = {"exerciseId", "name"?=catalog name (omit), "sets", "reps": string "8-12"|"5"|"AMRAP", "targetRir"?, "loadKg"?, "restSec", "everySec"? (EMOM: start a set every N s; then omit restSec), "heavy"?: true (1-2 main compounds per gym strength workout), "progression"?="double" (|"linear"|"rpe"|"none"), "incrementKg"?, "tempo"?, "notes"?: ≤ 6 words, "alternatives": [1-2 ids], "supersetGroup"?: "A"|"B"}
+StrengthItem = {"exerciseId", "name"?=catalog name (omit), "sets", "reps": string "8-12"|"5"|"AMRAP" (rep exercises only), "durationSec" instead of reps for timed exercises (carries, planks, holds, hangs: seconds per set), "distanceM" instead of reps for sleds, crawls, handstand walks (metres per set), "targetRir"?, "loadKg"?, "restSec", "everySec"? (EMOM: start a set every N s; then omit restSec), "heavy"?: true (1-2 main compounds per gym strength workout), "progression"?="double" (|"linear"|"rpe"|"none"), "incrementKg"?, "tempo"?, "notes"?: ≤ 6 words, "alternatives": [1-2 ids], "supersetGroup"?: "A"|"B"}
 CondItem = {"exerciseId", "name"?=catalog name (omit), "reps"?, "calories"?, "distanceM"?, "durationSec"?, "loadKg"?, "notes"?: ≤ 8 words}
 - Every exerciseId and alternatives entry MUST come from the provided exercise list for that workout's locationId. Never invent ids.
 - loadKg: copy the app-computed target when one is listed, else omit it. paceSecPerKm: from the app-computed paces (s/km). Never estimate or convert.
@@ -81,8 +82,9 @@ export const PLAN_EXAMPLE_FULL = Object.freeze({
       blocks: [
         { kind: "warmup", minutes: 8, items: [{ name: "Bike", detail: "5 min easy" }, { name: "Leg swings", detail: "10/side" }] },
         { kind: "strength", label: "", items: [
-          { exerciseId: "back_squat", name: "Back Squat", sets: 4, reps: "5", targetRir: 2, loadKg: 102.5, restSec: 210, everySec: null, heavy: true, progression: "linear", incrementKg: 2.5, tempo: null, notes: "ramp: bar×8, 50%×5, 70%×3, 85%×1", alternatives: ["front_squat"], supersetGroup: null },
-          { exerciseId: "romanian_deadlift", name: "Romanian Deadlift", sets: 3, reps: "8-10", targetRir: 2, loadKg: null, restSec: 120, everySec: null, heavy: false, progression: "double", incrementKg: 2.5, tempo: null, notes: "", alternatives: ["dumbbell_romanian_deadlift"], supersetGroup: null },
+          { exerciseId: "back_squat", name: "Back Squat", sets: 4, reps: "5", durationSec: null, distanceM: null, targetRir: 2, loadKg: 102.5, restSec: 210, everySec: null, heavy: true, progression: "linear", incrementKg: 2.5, tempo: null, notes: "ramp: bar×8, 50%×5, 70%×3, 85%×1", alternatives: ["front_squat"], supersetGroup: null },
+          { exerciseId: "romanian_deadlift", name: "Romanian Deadlift", sets: 3, reps: "8-10", durationSec: null, distanceM: null, targetRir: 2, loadKg: null, restSec: 120, everySec: null, heavy: false, progression: "double", incrementKg: 2.5, tempo: null, notes: "", alternatives: ["dumbbell_romanian_deadlift"], supersetGroup: null },
+          { exerciseId: "farmer_carry", name: "Farmer's Carry", sets: 3, reps: null, durationSec: 40, distanceM: null, targetRir: 2, loadKg: null, restSec: 90, everySec: null, heavy: false, progression: "double", incrementKg: 2, tempo: null, notes: "", alternatives: ["suitcase_carry"], supersetGroup: null },
         ] },
       ],
     },
@@ -99,7 +101,7 @@ export const PLAN_EXAMPLE_FULL = Object.freeze({
       blocks: [
         { kind: "warmup", minutes: 8, items: [{ name: "Row", detail: "3 min easy" }, { name: "Empty-bar clean drills", detail: "2 rounds" }] },
         { kind: "strength", label: "Power", items: [
-          { exerciseId: "power_clean", name: "Power Clean", sets: 8, reps: "2", targetRir: 3, loadKg: null, restSec: null, everySec: 90, heavy: false, progression: "double", incrementKg: 2.5, tempo: null, notes: "build to a crisp double", alternatives: ["dumbbell_hang_clean"], supersetGroup: null },
+          { exerciseId: "power_clean", name: "Power Clean", sets: 8, reps: "2", durationSec: null, distanceM: null, targetRir: 3, loadKg: null, restSec: null, everySec: 90, heavy: false, progression: "double", incrementKg: 2.5, tempo: null, notes: "build to a crisp double", alternatives: ["dumbbell_hang_clean"], supersetGroup: null },
         ] },
         { kind: "conditioning", format: "AMRAP", minutes: 16, rounds: null, timeCapMin: null, workSec: null, restSec: null, items: [
           { exerciseId: "row_cal", name: "Row (calories)", reps: null, calories: 12, distanceM: null, durationSec: null, loadKg: null, notes: "" },
@@ -146,7 +148,7 @@ const T_WORKOUT = [["id", null], ["title", ""], ["type", null], ["locationId", n
 const T_PREP = [["kind", null], ["minutes", null], ["items", []]];
 const T_PREP_ITEM = [["name", ""], ["detail", ""]];
 const T_STRENGTH = [["kind", null], ["label", ""], ["items", []]];
-const T_STRENGTH_ITEM = [["exerciseId", null], ["name", ""], ["sets", null], ["reps", ""], ["targetRir", null], ["loadKg", null], ["restSec", null],
+const T_STRENGTH_ITEM = [["exerciseId", null], ["name", ""], ["sets", null], ["reps", ""], ["durationSec", null], ["distanceM", null], ["targetRir", null], ["loadKg", null], ["restSec", null],
   ["everySec", null], ["heavy", false], ["progression", "double"], ["incrementKg", null], ["tempo", null], ["notes", ""], ["alternatives", []], ["supersetGroup", null]];
 const T_COND = [["kind", null], ["format", null], ["minutes", null], ["rounds", null], ["timeCapMin", null], ["workSec", null], ["restSec", null],
   ["items", []], ["targetRpe", null], ["scaling", ""], ["notes", ""]];
@@ -169,6 +171,27 @@ function fill(obj, template, map = {}) {
 }
 const list = (v, fn) => (Array.isArray(v) ? v : []).map((x) => (isPlainObject(x) ? fn(x) : x));
 const BLOCK_TEMPLATES = { strength: T_STRENGTH, conditioning: T_COND, run: T_RUN, warmup: T_PREP, cooldown: T_PREP, mobility: T_PREP };
+
+/**
+ * A strength item with its time / distance amount in place (CONTRACT-v3): reps written as an amount ("40s",
+ * "30-45 s", "1 min", "20 m"; a bare number ≥ 10 on a time / distance exercise) become durationSec / distanceM (the
+ * low end of a range; catalog.parseAmount), and a time / distance item (catalog.itemMeasure: carries, planks,
+ * holds, sleds) carries reps null. "1" on a carry is not an amount: durationSec stays empty (validatePlan flags it).
+ * @returns {[object, boolean]} [item, timed]
+ */
+function measuredItem(it) {
+  const out = { ...it };
+  const pos = (x) => Number.isFinite(Number(x)) && Number(x) > 0;
+  if (!pos(out.durationSec) && !pos(out.distanceM) && out.reps != null) {
+    const am = parseAmount(out.reps, itemMeasure({ ...out, reps: null }));
+    if (am) {
+      out[am.measure === "time" ? "durationSec" : "distanceM"] = am.value;
+      out.reps = null;
+    }
+  }
+  const m = itemMeasure(out);
+  return [out, m === "time" || m === "distance"];
+}
 
 function inferType(blocks) {
   const kinds = new Set(blocks.map((b) => b?.kind));
@@ -196,9 +219,12 @@ export function expandPlan(raw, { nameOf, defaultLocationId, block: defaultBlock
     const t = BLOCK_TEMPLATES[b.kind];
     if (!t) return b;
     if (b.kind === "strength") {
-      return fill(b, t, { items: (v) => list(v, (it) => fill({ ...it, name: named(it) }, T_STRENGTH_ITEM, {
-        reps: (r) => (typeof r === "number" ? String(r) : r),
-      })) });
+      return fill(b, t, { items: (v) => list(v, (it) => {
+        const [m, timed] = measuredItem(it);
+        return fill({ ...m, name: named(m) }, T_STRENGTH_ITEM, {
+          reps: (r) => (timed ? null : typeof r === "number" ? String(r) : r),
+        });
+      }) });
     }
     if (b.kind === "conditioning") return fill(b, t, { items: (v) => list(v, (it) => fill({ ...it, name: named(it) }, T_COND_ITEM)) });
     if (b.kind === "run") {
@@ -346,12 +372,14 @@ function formatTargets(targets) {
   const items = (Array.isArray(targets) ? targets : []).filter(isPlainObject);
   const loaded = items.filter((t) => t.loadKg !== null && t.loadKg !== undefined);
   const open = items.filter((t) => t.loadKg === null || t.loadKg === undefined);
-  const lines = loaded.map((t) => `- ${t.exerciseId}: ${fmtNum(t.loadKg)} kg${t.reps ? ` × ${t.reps}` : ""}${t.note ? ` (${clip(t.note, 100)})` : ""}`);
+  // time / distance targets (carries, holds, sleds): "× 50 s" / "× 20 m" per set, never reps
+  const amt = (t) => (t.durationSec ? ` × ${t.durationSec} s` : t.distanceM ? ` × ${t.distanceM} m` : t.reps ? ` × ${t.reps}` : "");
+  const lines = loaded.map((t) => `- ${t.exerciseId}: ${fmtNum(t.loadKg)} kg${amt(t)}${t.note ? ` (${clip(t.note, 100)})` : ""}`);
   if (open.length) {
     const calib = open.filter((t) => /^No history yet\b|calibrat/i.test(String(t.note ?? "")));
     const other = open.filter((t) => !calib.includes(t));
-    if (calib.length) lines.push(`- no load yet, calibrate (work up to ~3 RIR at the bottom of the rep range; err light; loadKg omitted): ${calib.map((t) => `${t.exerciseId}${t.reps ? ` ×${t.reps}` : ""}`).join(", ")}`);
-    for (const t of other) lines.push(`- ${t.exerciseId}: no load yet${t.reps ? ` × ${t.reps}` : ""}${t.note ? ` (${clip(t.note, 100)})` : ""}`);
+    if (calib.length) lines.push(`- no load yet, calibrate (work up to ~3 RIR at the bottom of the rep range; err light; loadKg omitted): ${calib.map((t) => `${t.exerciseId}${amt(t).replace(" × ", " ×")}`).join(", ")}`);
+    for (const t of other) lines.push(`- ${t.exerciseId}: no load yet${amt(t)}${t.note ? ` (${clip(t.note, 100)})` : ""}`);
   }
   return lines.join("\n");
 }
@@ -542,7 +570,7 @@ export function buildPlanPrompt(d) {
 export function formatDigest(digest) {
   if (!isPlainObject(digest)) return "";
   const key = digest.basis === "history"
-    ? "basis \"history\": plan from these numbers. week = the latest plan week's completion (week.inProgress: that week is still running, so done is judged against week.expected = workouts due so far; workouts not yet done are simply still to come); strength[].next = the app's next target (kg/reps); adjustments = what to do per scope (follow them; kg/kmMax/longMax are limits; run downWeek = the §4.3 down week); baselines = profile fallbacks only for items without history."
+    ? "basis \"history\": plan from these numbers. week = the latest plan week's completion (week.inProgress: that week is still running, so done is judged against week.expected = workouts due so far; workouts not yet done are simply still to come); strength[].next = the app's next target (kg/reps; sec or m per set for timed exercises: write them as durationSec / distanceM); adjustments = what to do per scope (follow them; kg/kmMax/longMax are limits; run downWeek = the §4.3 down week); baselines = profile fallbacks only for items without history."
     : "basis \"profile\": no logged sessions yet. Calibration week from profile baselines (see adjustments and baselines).";
   const blockKey = " block = the week you are writing, counted by the app (not from focus text): block.week is its block week (\"Wk N\" in focus), block.phase the expected phase, weeksSinceDeload the build weeks since the last deload; the plan's \"block\" field defaults to it." +
     (isPlainObject(digest.event) ? " event = the race timeline for this week (weeksOut, taperFrom, stage base|build|race-specific|taper|race week|post-race; §4.8)." : "");

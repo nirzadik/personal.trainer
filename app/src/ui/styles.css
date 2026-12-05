@@ -1986,3 +1986,23 @@ html.kb-open .ws-sheet .ws-finish { min-height: 44px; font-size: 1.0625rem; }
 .gm-repeat > .gm-type::after { content: ":"; }
 .hr-input { max-width: 7rem; }
 .hr-zones { font-weight: 600; }
+
+/* v3: post-workout summary ------------------------------------------------------------------
+   Owner: Agent B. "Review now" on a failed or stopped summary, and the Coach tab's "hasn't been reviewed" card. */
+.rv-retry { border-color: var(--warn); }
+.rv-retry .action-icon { background: var(--warn-bg); color: var(--warn); }
+.rv-retry.is-done { border-color: var(--line); }
+.rv-retry.is-done .action-icon { background: var(--ok-bg); color: var(--ok); }
+.rv-retry .action-btns { padding: 4px; }
+.rv-retry-wrap { display: grid; gap: 4px; }
+.rv-card-host { margin: 12px 0 4px; }
+.rv-card {
+  display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 8px 10px;
+  padding: 10px 10px 10px 12px;
+  border: 1px solid var(--accent); border-radius: var(--r-md);
+  background: var(--accent-soft);
+}
+.rv-card .action-icon { background: var(--surface); color: var(--accent-text); }
+.rv-card-text { margin: 0; font-size: var(--fs-sm); font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.rv-card-btns { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 8px; }
+/* end v3: post-workout summary */

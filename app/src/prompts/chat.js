@@ -42,10 +42,11 @@ export const FALLBACK_REVIEW_RULES = [
   "then whether the rest of this week's workouts need changes. Make only small, justified changes with update_plan_workout (never to done workouts) and explain each in one line; otherwise say the week stays as planned.",
 ].join("\n");
 
-/** The user turn that starts a post-workout review (the owner's "Mark as done" tap; nothing they typed). */
+/** The user turn that starts a post-workout review (the owner's save or "Review now" tap; nothing they typed). */
 export const REVIEW_START_TURN =
-  "[App event] The owner just marked this workout done from the Plan tab. Review it now: the win, what each tagged exercise means for next time, " +
-  "and whether the remaining workouts this week need changes (make them with update_plan_workout if so). Keep it short.";
+  "[App event] The owner just finished and saved this workout. Review it now, as the rules say: a 1-2 line summary, at most 2 questions " +
+  "about real logging gaps, 1-3 insights for the next workout, and whether the remaining workouts this week need changes " +
+  "(make them with update_plan_workout if so). Keep it short.";
 
 /** Used only when knowledge.CHAT_RULES is empty (e.g. skeleton during development). */
 export const FALLBACK_CHAT_RULES = [
@@ -123,7 +124,8 @@ export function buildInstructionsTurn({ mode, rules, snapshot, toolNames = [], m
 }
 
 function actionsNote(actions) {
-  const list = Array.isArray(actions) ? actions.filter(isPlainObject) : [];
+  // review_retry is a UI button ("Review now"), not something the app saved
+  const list = Array.isArray(actions) ? actions.filter((a) => isPlainObject(a) && a.type !== "review_retry") : [];
   if (!list.length) return "";
   return "[saved by the app: " + list.map((a) => `${a.type}${a.label ? ` "${clip(a.label, 60)}"` : ""}${a.ref ? ` ref=${a.ref}` : ""}`).join("; ") + "]";
 }

@@ -39,9 +39,11 @@ The rules the app sends to Claude are plain Markdown inside `src/knowledge/*.js`
 | `onboarding.js` | The first-run intake |
 | `comment.js` | The short coach comment on each logged session |
 
-The plan checker in `src/core.js` (`validatePlan`) enforces the parts that can be checked in code, as warnings shown on the draft: HEAVY_MISSING / HEAVY_TOO_MANY / HEAVY_SETUP, MUSCLE_STACK, CF_PART_A, COND_REPEAT, COND_TIME_DOMAIN, COND_MOVE_REPEAT, COND_SAME_AS_LAST, plus errors for equipment, session length and run load. Change a rule in the knowledge text and, when it is checkable, in `validatePlan`, then run `npm test`.
+The plan checker in `src/core.js` (`validatePlan`) enforces the parts that can be checked in code, as warnings shown on the draft: HEAVY_MISSING / HEAVY_TOO_MANY / HEAVY_SETUP, MUSCLE_STACK, CF_PART_A, COND_REPEAT, COND_TIME_DOMAIN, COND_MOVE_REPEAT, COND_SAME_AS_LAST, MEASURE, plus errors for equipment, session length and run load. Change a rule in the knowledge text and, when it is checkable, in `validatePlan`, then run `npm test`.
 
 Plan fields used by these rules: `"heavy": true` on 1-2 main compounds per gym strength workout (a **Heavy** tag in the UI); `"label": "Power" | "Skill" | "Gymnastics"` on Part A of a CrossFit workout (the block title); `"everySec"` for EMOM-style sets ("every 90 s").
+
+Measures (2026-12): each exercise is counted by its catalog unit (`catalog.measureOf`): reps; **time** (seconds per set: carries, planks, holds, hangs); **distance** (metres per set: sleds, crawls, handstand walks, sprints); calories (ergs, conditioning only). A strength item of a time / distance exercise has `"durationSec"` / `"distanceM"` and `reps: null`, and so do its logged sets. e1RM and reps PRs skip them (they get `time_at_load` / `distance_at_load` PRs); `nextTarget` adds 5-10 s (or m) up to 1.5 × the prescription, then load (sleds: load only). Old sets such as `reps: 1` on a carry show "—".
 
 ## Publish
 Publish `dist/personal-trainer.html` to the same artifact URL with capabilities

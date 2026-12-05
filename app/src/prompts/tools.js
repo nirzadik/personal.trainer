@@ -159,7 +159,7 @@ export const TOOL_SPECS = {
               // inputSchema at 8 JSON levels and strength[].sets[].properties.x made 9.
               sets: {
                 type: "array",
-                description: "one per set: {reps (required), loadKg, rir, warmup: bool}",
+                description: "one per set: {reps, loadKg, rir, warmup: bool}; carries, planks, holds: durationSec instead of reps; sleds: distanceM",
                 items: { type: "object" },
               },
               feedback: strEnum(FEEDBACK),
@@ -285,7 +285,7 @@ export const TOOL_SPECS = {
     name: "update_plan_workout",
     startLabel: "Adjusting the plan…",
     description:
-      "Change ONE remaining (not done) workout of the agreed plan: per-item sets/reps/targetRir/loadKg/restSec tweaks, swapTo another exercise id (equipment-checked), drop an item, " +
+      "Change ONE remaining (not done) workout of the agreed plan: per-item sets/reps (or durationSec/distanceM)/targetRir/loadKg/restSec tweaks, swapTo another exercise id (equipment-checked), drop an item, " +
       "shorten its conditioning or run, or move it to another rotation position. Done workouts are refused. The app validates the plan (equipment, time, run ramp) and rejects changes that add errors, " +
       "returning the issues. The owner sees each change with Undo. Use for small adjustments after feedback, readiness or a review; structural changes go through request_plan. " +
       "Returns {ok, workout} or {ok:false, issues}.",
@@ -303,6 +303,8 @@ export const TOOL_SPECS = {
               exerciseId: STR,
               sets: NUM,
               reps: { type: "string", description: "e.g. \"5\" or \"8-10\"" },
+              durationSec: { type: "number", description: "seconds per set (carries, holds), not reps" },
+              distanceM: { type: "number", description: "metres per set (sleds), not reps" },
               targetRir: NUM,
               loadKg: NUM,
               restSec: NUM,
