@@ -14,6 +14,7 @@ import {
 import { exerciseName, prettifyId } from "./ops.js";
 import { swapOptions, swappableItems } from "../swap.js";
 import { saveLoggedSession, workoutDraft, feedbackControl, actionToast } from "./quicklog.js";
+import { runPartsEditor, splitRun, garminSection, hrHint } from "./runparts.js";
 
 const STORE_KEY = "pt.liveWorkouts.v1";
 const MAX_AGE_MS = 7 * 24 * 3600 * 1000;
@@ -157,6 +158,7 @@ function newLive(ctx, plan, workout) {
       avgHr: null,
       rpe: s.run.rpe ?? null,
       target: s.run.target || null,
+      parts: (s.run.parts || []).map((p) => ({ ...p })), // v3: prefilled from the plan when it has 2+ parts
       done: false,
     } : null,
     conditioning: (s.conditioning || []).map((c, k) => ({ ...c, blockIndex: condBlocks[k] ?? null, result: { ...(c.result || {}) }, feedback: null, done: false })),
@@ -755,6 +757,12 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
     const tPace = Array.isArray(t.paceSecPerKm) && t.paceSecPerKm.length
       ? `${t.paceSecPerKm.filter(Boolean).map((p) => fmtPace(core, p).replace("/km", "")).join("–")}/km` : null;
     const rx = [t.distanceKm ? fmtKm(t.distanceKm) : null, t.durationSec ? `~${fmtClock(t.durationSec)}` : null, tPace, t.rpe ? `RPE ${t.rpe}` : null].filter(Boolean).join(" · ");
+    // v3 (Agent C): the bpm range for the run's zone (core.hrZoneBpm), or a hint to add max HR in Settings
+    const zoneBpm = t.hrZone != null ? safe(() => core.hrZoneBpm(t.hrZone, ctx.data.profile), null) : null;
+    const needHr = (workout.blocks || []).some((b) => b?.kind === "run" && safe(() => core.needsHrBasis(b, ctx.data.profile), false));
+    if (!Array.isArray(r.parts)) r.parts = [];
+    const multi = () => r.parts.length > 1;
+    const hasData = () => (multi() ? r.parts.some((p) => p.distanceKm > 0 || p.durationSec > 0) : r.distanceKm > 0 || r.durationSec > 0);
     const paceEl = h("output", { class: "ws-pace num", id: "ws-run-pace" });
     const updatePace = () => {
       const pace = r.distanceKm > 0 && r.durationSec > 0 ? core.paceSecPerKm(r.distanceKm, r.durationSec) : null;
@@ -762,17 +770,18 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
     };
     updatePace();
     const card = h("article", { class: ["ws-card", "ws-block", r.done && "is-complete"], id: "ws-run" });
-    const fill = () => replaceChildren(card,
+    const fill = (focusId) => replaceChildren(card,
       h("div", { class: "ws-block-head" },
         h("div", { class: "ws-ex-text" },
           h("p", { class: "ws-mini-label" }, "Target"),
           h("p", { class: "ws-run-rx num" }, rx || prettifyId(r.runType)),
+          zoneBpm ? h("p", { class: "ws-run-hr num" }, `Zone ${zoneBpm.zone} · HR ${zoneBpm.lo}-${zoneBpm.hi} bpm`) : null,
         ),
         blockCheck("ws-run-check", r.done, r.done ? "Run done. Tap to undo" : "Run done", () => {
           showError("");
-          if (!r.done && !(r.distanceKm > 0) && !(r.durationSec > 0)) {
-            showError("Enter the run distance or time, then tick it.");
-            focusSoon("ws-run-km");
+          if (!r.done && !hasData()) {
+            showError(multi() ? "Enter a distance or time for a part, then tick the run." : "Enter the run distance or time, then tick it.");
+            focusSoon(multi() ? "ws-run-p0-km" : "ws-run-km");
             return;
           }
           r.done = !r.done;
@@ -784,6 +793,12 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
           focusSoon("ws-run-check");
         }),
       ),
+      needHr ? hrHint(ctx, "ws-run-hr-settings") : null,
+      multi() ? runPartsEditor({ idBase: "ws-run", run: r, core, onChange: persist, onStructure: (id) => { fill(); if (id) focusSoon(id); } }) : simpleRun(),
+      stepper({ id: "ws-run-rpe", label: "RPE", value: r.rpe, step: 1, min: 1, max: 10, inputmode: "numeric", placeholder: "–", onSet: (v) => { r.rpe = v; persist(); } }),
+      garminSection(ctx, workout, "ws-run"),
+    );
+    const simpleRun = () => [
       h("div", { class: "ws-grid" },
         h("div", { class: "field" },
           h("label", { class: "field-label", for: "ws-run-km" }, "Distance", h("small", { class: "ws-unit" }, " km")),
@@ -798,8 +813,8 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
           h("input", { id: "ws-run-hr", class: "input input-num", type: "text", inputmode: "numeric", autocomplete: "off", placeholder: "bpm", value: r.avgHr ?? "", onInput: (e) => { r.avgHr = parseNum(e.target.value); persist(); } }),
         ),
       ),
-      stepper({ id: "ws-run-rpe", label: "RPE", value: r.rpe, step: 1, min: 1, max: 10, inputmode: "numeric", placeholder: "–", onSet: (v) => { r.rpe = v; persist(); } }),
-    );
+      button({ id: "ws-run-split", label: "Log in parts", icon: "plus", kind: "quiet", small: true, class: "rp-split", onClick: () => { splitRun(r); persist(); fill(); focusSoon("ws-run-p1-kind"); } }),
+    ];
     fill();
     return card;
   }

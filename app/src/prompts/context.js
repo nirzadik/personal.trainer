@@ -81,7 +81,9 @@ export function formatBlock(block) {
       const what = s.distanceM ? `${s.distanceM} m` : s.durationSec ? fmtDuration(s.durationSec) : "";
       const pace = Array.isArray(s.target?.paceSecPerKm) && s.target.paceSecPerKm.length === 2
         ? ` @ ${fmtDuration(s.target.paceSecPerKm[0])}-${fmtPace(s.target.paceSecPerKm[1])} (${Math.round(s.target.paceSecPerKm[0])}-${Math.round(s.target.paceSecPerKm[1])} s/km)` : "";
-      const effort = [s.target?.hrZone ? `Z${s.target.hrZone}` : null, s.target?.rpe ? `RPE ${s.target.rpe}` : null].filter(Boolean).join(" ");
+      const effort = [s.target?.hrZone ? `Z${s.target.hrZone}` : null,
+        Array.isArray(s.target?.bpm) ? `HR ${s.target.bpm[0]}-${s.target.bpm[1]} bpm` : s.target?.byFeel ? "by feel" : null,
+        s.target?.rpe ? `RPE ${s.target.rpe}` : null].filter(Boolean).join(" ");
       const rec = s.recoverySec ? `, ${s.recoverySec}s ${s.recoveryType || "rec"}` : "";
       return `${s.reps && s.reps > 1 ? `${s.reps}× ` : ""}${what}${pace}${effort ? ` ${effort}` : ""}${rec}`;
     }).filter(Boolean).join("; ");

@@ -1952,3 +1952,37 @@ html.kb-open .ws-sheet .ws-finish { min-height: 44px; font-size: 1.0625rem; }
   vertical-align: 1px;
 }
 .eyebrow .block-tag.is-deload { color: var(--warn); background: var(--warn-bg); border-color: transparent; }
+
+/* v3: run parts, heart rate, Garmin guide (Agent C) ------------------------------------------ */
+.seg-hr { color: var(--accent-text); font-weight: 600; white-space: nowrap; }
+.ws-run-hr { font-size: var(--fs-sm); color: var(--accent-text); font-weight: 600; }
+.rp-hr-hint { font-size: var(--fs-sm); color: var(--ink-3); }
+.link-btn { background: none; border: 0; padding: 0; font: inherit; font-weight: 600; color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; min-height: 32px; }
+.rp { display: grid; gap: 10px; }
+.rp-part { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface-2); min-width: 0; }
+.rp-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 8px; align-items: center; }
+.rp-num { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: var(--surface); color: var(--ink-2); font-size: var(--fs-xs); font-weight: 800; }
+.rp-kind { min-height: 40px; }
+.rp-label { font-size: var(--fs-sm); color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 8rem; }
+.rp-plan { font-size: var(--fs-sm); color: var(--ink-2); }
+.rp-plan-label { font-size: var(--fs-xs); font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-3); }
+.rp-total { font-weight: 700; font-size: var(--fs-sm); }
+.rp > .btn, .rp-split { justify-self: start; margin-left: -10px; }
+.rp-table td:first-child { white-space: nowrap; }
+.gm { border-top: 1px solid var(--line); margin-top: 4px; }
+.gm-summary { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; font-weight: 700; color: var(--ink); }
+.gm-sub-label { flex: 1; font-weight: 500; font-size: var(--fs-sm); color: var(--ink-3); }
+.gm-summary .icon { color: var(--ink-3); transition: transform 0.18s ease; }
+.gm[open] .gm-summary .icon { transform: rotate(180deg); }
+.gm-body { display: grid; gap: 8px; padding-bottom: 10px; font-size: var(--fs-sm); color: var(--ink-2); }
+.gm-body > .btn { justify-self: start; margin-left: -10px; }
+.gm-steps, .gm-sub { display: grid; gap: 6px; padding-left: 1.4em; }
+.gm-sub { list-style: lower-alpha; margin-top: 4px; }
+.gm-step { color: var(--ink); }
+.gm-step > span + span::before { content: " \00B7  "; color: var(--ink-3); }
+.gm-type { font-weight: 700; }
+.gm-target { color: var(--accent-text); }
+.gm-note-inline { color: var(--ink-3); }
+.gm-repeat > .gm-type::after { content: ":"; }
+.hr-input { max-width: 7rem; }
+.hr-zones { font-weight: 600; }

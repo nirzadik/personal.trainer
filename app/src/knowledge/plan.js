@@ -123,7 +123,7 @@ Sessions ≤45 min: 3-5 exercises; the heavy lift first with its full rest; then
 
 ### 4.1 Zones and targets
 hrZone · use · %HRmax · talk test · RPE: 1 recovery, 55-72, sing, 2-3 · 2 easy/long/warm-up/cool-down, 65-79, full sentences, 3-4 · 3 marathon/steady, 80-87, short sentences, 5-6 · 4 threshold/tempo ("comfortably hard", ~1-hour race pace), 88-92, a few words, 6-7 · 5 VO2max intervals (~3K-5K pace), 95-100 by rep end, none, 8-9 · R strides, 200-400 m, hill sprints (~mile pace, relaxed), rpe 8.
-- target.paceSecPerKm = [faster, slower] whole s/km; hrZone = the zone number. Never give bpm unless HRmax or LTHR is provided. Beta-blockers → hrZone null, use rpe.
+- target.paceSecPerKm = [faster, slower] whole s/km. **Always set hrZone on every run segment** (1-5 from the table; "R" for strides and sprints); the app turns it into the owner's bpm range from their max HR or LTHR, so never write bpm yourself. Beta-blockers → hrZone null, use rpe.
 - No race or time trial known: paceSecPerKm null, set rpe, talk test in notes; once they run ≥3×/week, plan a time trial (5K, or 3K) as that week's quality session.
 - Easy pace is a ceiling: slower is always fine (heat, hills, fatigue). Say it once, in the first easy run's notes.
 

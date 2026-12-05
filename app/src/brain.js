@@ -330,6 +330,14 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
   function withTargets(workout, sessionsAsc, t) {
     const w = cloneJson(workout);
     for (const b of Array.isArray(w?.blocks) ? w.blocks : []) {
+      // v3: the app's bpm range per run segment (from max HR / LTHR), so the coach quotes the same numbers
+      if (b?.kind === "run" && Array.isArray(b.segments) && typeof C.segmentHr === "function") {
+        for (const sg of b.segments) {
+          const hr = isPlainObject(sg?.target) ? attempt(() => C.segmentHr(sg, profileCache)) : null;
+          if (hr?.lo != null) sg.target.bpm = [hr.lo, hr.hi];
+          else if (hr?.byFeel) sg.target.byFeel = true;
+        }
+      }
       if (b?.kind !== "strength" || !Array.isArray(b.items)) continue;
       for (const item of b.items) {
         const target = attempt(() => C.nextTarget(sessionsAsc, item, { today: t }));
@@ -536,6 +544,14 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
     if (isPlainObject(run)) {
       if ("easyPaceSecPerKm" in run) run.easyPaceSecPerKm = toSec(run.easyPaceSecPerKm);
       if (isPlainObject(run.recentRace) && "timeSec" in run.recentRace) run.recentRace.timeSec = toSec(run.recentRace.timeSec);
+      // v3: heart-rate basis for the app's bpm ranges ("186", "186 bpm"); implausible values are refused with a note
+      const HB = C.HR_BOUNDS ?? { maxHr: [120, 230], lthr: [100, 215], restingHr: [30, 110] };
+      for (const k of ["maxHr", "lthr", "restingHr"]) {
+        if (!(k in run) || run[k] === null) continue;
+        const v = Math.round(Number(String(run[k]).replace(/\s*bpm\s*$/i, "").replace(",", ".")));
+        if (Number.isFinite(v) && v >= HB[k][0] && v <= HB[k][1]) run[k] = v;
+        else { notes.push(`experience.running.${k} "${run[k]}" ignored (${HB[k][0]}-${HB[k][1]} bpm)`); delete run[k]; }
+      }
     }
     if (isPlainObject(patch.goals?.event) && "goalTimeSec" in patch.goals.event) patch.goals.event.goalTimeSec = toSec(patch.goals.event.goalTimeSec);
     if (Array.isArray(patch.experience?.knownLifts)) {

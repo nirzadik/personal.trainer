@@ -14,6 +14,10 @@ import { swapOptions, applySwap, swappableItems } from "../swap.js";
 import { openWorkoutLog } from "./history.js";
 import { MISSED_REASONS, findLoggedSession, logAsPlanned, missingForDirectSave, skipWorkout, workoutDraft } from "./quicklog.js";
 import { LIVE_EVENT, liveDraftFor, liveElapsedText, discardLiveDraft } from "./workout.js";
+import { garminSection, hrHint } from "./runparts.js";
+
+let runSeq = 0; // unique ids for the per-run "Add to Garmin" sections (v3)
+const garminOpen = new Set(); // workouts whose "Add to Garmin" section is open (kept across re-renders)
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -474,7 +478,7 @@ export function mountPlan(el, ctx) {
   function fillBody(body, w, withTargets, footer = null, sw = null) {
     replaceChildren(body,
       w.intent ? lineClamp(w.intent, "w-intent") : null,
-      (w.blocks || []).map((b) => blockView(b, withTargets, sw)),
+      (w.blocks || []).map((b) => blockView(b, withTargets, sw, w)),
       footer,
     );
   }
@@ -809,9 +813,9 @@ export function mountPlan(el, ctx) {
     );
   }
 
-  function blockView(b, withTargets, sw = null) {
+  function blockView(b, withTargets, sw = null, w = null) {
     if (b.kind === "strength") return strengthBlock(b, withTargets, sw);
-    if (b.kind === "run") return runBlock(b);
+    if (b.kind === "run") return runBlock(b, w);
     if (b.kind === "conditioning") return condBlock(b, sw);
     const title = { warmup: "Warm-up", cooldown: "Cool-down", mobility: "Mobility" }[b.kind] || prettifyId(b.kind);
     return h("section", { class: `block block-${b.kind}` },
@@ -879,29 +883,41 @@ export function mountPlan(el, ctx) {
       const b = hi && hi !== lo ? fmtPace(ctx.core, hi).replace("/km", "") : "";
       parts.push(b ? `${a}–${b}/km` : `${a}/km`);
     }
-    if (t.hrZone) parts.push(String(t.hrZone).toUpperCase().startsWith("Z") ? String(t.hrZone).toUpperCase() : `Zone ${t.hrZone}`);
+    if (t.hrZone && !/^r$/i.test(String(t.hrZone).trim())) parts.push(String(t.hrZone).toUpperCase().startsWith("Z") ? String(t.hrZone).toUpperCase() : `Zone ${t.hrZone}`);
     if (t.rpe) parts.push(`RPE ${t.rpe}`);
     return parts.join(" · ");
   }
 
-  function runBlock(b) {
+  function runBlock(b, w = null) {
     const head = [prettifyId(b.runType || "run"), b.totalKm ? fmtKm(b.totalKm) : null].filter(Boolean).join(" · ");
+    const profile = ctx.data.profile;
+    // v3 (Agent C): bpm from the owner's max HR / LTHR (core), "by feel" for strides
+    const easyHr = safe(() => ctx.core.easyHrText(b, profile), "");
+    const hrEl = (text) => (text ? h("span", { class: "seg-hr" }, text) : null);
     const rows = [];
-    if (b.warmupMin) rows.push(h("li", { class: "seg-row" }, h("span", { class: "seg-what" }, "Warm-up"), h("span", { class: "seg-how num" }, `${b.warmupMin} min easy`)));
+    if (b.warmupMin) rows.push(h("li", { class: "seg-row" }, h("span", { class: "seg-what" }, "Warm-up"), h("span", { class: "seg-how num" }, `${b.warmupMin} min easy`, easyHr ? " · " : null, hrEl(easyHr))));
     for (const s of b.segments || []) {
       const amount = s.distanceM ? (s.distanceM >= 1000 && s.distanceM % 100 === 0 ? `${s.distanceM / 1000} km` : `${s.distanceM} m`) : s.durationSec ? fmtRest(s.durationSec).replace(" s", " s") : "";
       const what = `${s.reps && s.reps > 1 ? `${s.reps} × ` : ""}${amount}`;
-      const rec = s.recoverySec ? `${fmtRest(s.recoverySec)} ${s.recoveryType || "jog"}` : "";
+      const rec = s.recoverySec ? `${fmtRest(s.recoverySec)} ${s.recoveryType || "jog"}` : s.recoveryType === "walk" && s.reps > 1 ? "walk back" : "";
+      const hr = safe(() => ctx.core.segmentHr(s, profile), null)?.text || "";
+      const how = [paceRange(s.target), rec ? `then ${rec}` : null].filter(Boolean).join(" · ");
       rows.push(h("li", { class: "seg-row" },
         h("span", { class: "seg-what num" }, what || "Run"),
-        h("span", { class: "seg-how num" }, [paceRange(s.target), rec ? `then ${rec}` : null].filter(Boolean).join(" · ") || "easy effort"),
+        h("span", { class: "seg-how num" }, how || (hr ? null : "easy effort"), how && hr ? " · " : null, hrEl(hr)),
       ));
     }
-    if (b.cooldownMin) rows.push(h("li", { class: "seg-row" }, h("span", { class: "seg-what" }, "Cool-down"), h("span", { class: "seg-how num" }, `${b.cooldownMin} min easy`)));
+    if (b.cooldownMin) rows.push(h("li", { class: "seg-row" }, h("span", { class: "seg-what" }, "Cool-down"), h("span", { class: "seg-how num" }, `${b.cooldownMin} min easy`, easyHr ? " · " : null, hrEl(easyHr))));
+    const needHr = safe(() => ctx.core.needsHrBasis(b, profile), false);
+    runSeq += 1;
+    const slug = `${String(w?.id || "x").replace(/[^A-Za-z0-9_-]/g, "")}-${runSeq}`;
+    const lastRun = w && (w.blocks || []).filter((x) => x?.kind === "run").pop() === b;
     return h("section", { class: "block block-run" },
       h("h4", { class: "block-title" }, "Run", h("span", { class: "block-sub num" }, head)),
       rows.length ? h("ul", { class: "segments" }, rows) : null,
       b.notes ? lineClamp(b.notes, "block-note") : null,
+      needHr ? hrHint(ctx, `w${slug}-hr-settings`) : null,
+      lastRun ? garminSection(ctx, w, `w${slug}`, { open: garminOpen.has(`${w.id}|${w.title}`), onToggle: (o) => (o ? garminOpen.add(`${w.id}|${w.title}`) : garminOpen.delete(`${w.id}|${w.title}`)) }) : null,
     );
   }
 

@@ -716,7 +716,7 @@ const rftMetcon = {
 };
 
 const runSeg = (reps, distanceM, pace, rpe, recoverySec = null, recoveryType = null, durationSec = null) => ({
-  reps, distanceM, durationSec, target: { paceSecPerKm: pace, hrZone: null, rpe }, recoverySec, recoveryType,
+  reps, distanceM, durationSec, target: { paceSecPerKm: pace, hrZone: rpe >= 7 ? 4 : 2, rpe }, recoverySec, recoveryType,
 });
 
 const SEED_WEEKS = [
@@ -960,7 +960,7 @@ export function buildSeedBackup(now = new Date()) {
     },
     experience: {
       level: "intermediate", trainingAgeYears: 3,
-      running: { currentWeeklyKm: 12, longestRecentRunKm: 8, recentRace: { distanceKm: 5, timeSec: 1410, date: addDays(ws, -60) }, easyPaceSecPerKm: 370 },
+      running: { currentWeeklyKm: 12, longestRecentRunKm: 8, recentRace: { distanceKm: 5, timeSec: 1410, date: addDays(ws, -60) }, easyPaceSecPerKm: 370, maxHr: 188, lthr: 172, restingHr: 52 },
       conditioning: { experience: "some" },
       knownLifts: [
         { exerciseId: "back_squat", loadKg: 95, reps: 5, rir: 2, date: start },

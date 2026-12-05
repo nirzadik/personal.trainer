@@ -1586,11 +1586,17 @@ export function normalizeSession(input, { today, now } = {}) {
     if (pace == null && typeof r.pace === "string") pace = parseDuration(r.pace.replace(/\/km$/, ""));
     if (pace == null) pace = paceSecPerKm(distanceKm, durationSec);
     if (durationSec == null && pace && distanceKm) durationSec = Math.round(pace * distanceKm);
+    // CONTRACT-v3: a run logged in parts keeps its totals top-level (sum of the parts; pace derived; avgHr time-weighted).
+    const parts = normalizeRunParts(r.parts);
+    const tot = parts.length ? runPartsTotals(parts, { distanceKm, durationSec, avgHr: num(r.avgHr) }) : null;
     run = {
       runType: RUN_TYPES.includes(r.runType) ? r.runType : "easy",
-      distanceKm: distanceKm == null ? null : r2(distanceKm), durationSec, avgPaceSecPerKm: pace ? Math.round(pace) : null,
-      avgHr: num(r.avgHr), elevationM: num(r.elevationM), rpe: clamp(num(r.rpe), 1, 10),
+      distanceKm: tot ? tot.distanceKm : distanceKm == null ? null : r2(distanceKm),
+      durationSec: tot ? tot.durationSec : durationSec,
+      avgPaceSecPerKm: tot ? tot.avgPaceSecPerKm : pace ? Math.round(pace) : null,
+      avgHr: tot ? tot.avgHr : num(r.avgHr), elevationM: num(r.elevationM), rpe: clamp(num(r.rpe), 1, 10),
       splits: (Array.isArray(r.splits) ? r.splits : []).map((x) => (typeof x === "string" ? parseDuration(x) : num(x))).filter((x) => x != null),
+      parts,
     };
   }
   let type = SESSION_TYPES.includes(i.type) ? i.type : null;
@@ -1729,13 +1735,19 @@ export function sessionFromWorkout(workout, { sessions = [], today, planId = nul
     const segs = Array.isArray(main.segments) ? main.segments : [];
     const rpe = segs.map((x) => num(x?.target?.rpe)).find((x) => x != null) ?? null;
     const pace = segs.map((x) => x?.target?.paceSecPerKm).find((x) => Array.isArray(x) && x.length) ?? null;
+    // CONTRACT-v3: prefill the parts (warm-up / segments / strides / cool-down) when the plan has more than one.
+    const planned = runs.flatMap((b) => plannedRunParts(b, { easyPaceSecPerKm: easy, profile }));
+    const parts = planned.length > 1 ? planned : [];
+    const tot = parts.length ? runPartsTotals(parts) : null;
+    const dKm = tot?.distanceKm ?? (km > 0 ? r2(km) : null);
+    const dSec = tot?.durationSec ?? (sec > 0 ? sec : null);
     run = {
       runType: RUN_TYPES.includes(main.runType) ? main.runType : "easy",
-      distanceKm: km > 0 ? r2(km) : null,
-      durationSec: sec > 0 ? sec : null,
-      avgPaceSecPerKm: km > 0 && sec > 0 ? Math.round(sec / km) : null,
-      avgHr: null, elevationM: null, rpe: clamp(rpe, 1, 10), splits: [],
-      target: { distanceKm: km > 0 ? r2(km) : null, durationSec: sec > 0 ? sec : null, paceSecPerKm: pace, rpe, segments: segs.length },
+      distanceKm: dKm,
+      durationSec: dSec,
+      avgPaceSecPerKm: dKm > 0 && dSec > 0 ? Math.round(dSec / dKm) : null,
+      avgHr: null, elevationM: null, rpe: clamp(rpe, 1, 10), splits: [], parts,
+      target: { distanceKm: dKm, durationSec: dSec, paceSecPerKm: pace, rpe, segments: segs.length, hrZone: segs.map((x) => parseHrZone(x?.target?.hrZone)).find((z) => typeof z === "number") ?? null },
     };
   }
 
@@ -1876,15 +1888,19 @@ export function liveSessionInput(live, { now } = {}) {
     feedback: normalizeFeedback(e?.feedback),
   })).filter((e) => e.sets.length);
   const r = l.run && l.run.done ? l.run : null;
+  // CONTRACT-v3: a run logged in 2+ parts takes its totals from them.
+  const runParts = r && Array.isArray(r.parts) && r.parts.length > 1 ? normalizeRunParts(r.parts) : [];
+  const runTot = runParts.length ? runPartsTotals(runParts, { avgHr: num(r.avgHr) }) : null;
   const run = r ? {
     runType: r.runType || "easy",
-    distanceKm: num(r.distanceKm),
-    durationSec: num(r.durationSec),
-    avgPaceSecPerKm: num(r.distanceKm) && num(r.durationSec) ? paceSecPerKm(num(r.distanceKm), num(r.durationSec)) : null,
-    avgHr: num(r.avgHr),
+    distanceKm: runTot ? runTot.distanceKm : num(r.distanceKm),
+    durationSec: runTot ? runTot.durationSec : num(r.durationSec),
+    avgPaceSecPerKm: runTot ? runTot.avgPaceSecPerKm : num(r.distanceKm) && num(r.durationSec) ? paceSecPerKm(num(r.distanceKm), num(r.durationSec)) : null,
+    avgHr: runTot ? runTot.avgHr : num(r.avgHr),
     elevationM: null,
     rpe: num(r.rpe),
     splits: [],
+    parts: runParts,
   } : null;
   const conditioning = (Array.isArray(l.conditioning) ? l.conditioning : []).filter((c) => c?.done).map((c) => ({
     format: c.format ?? null,
@@ -1916,4 +1932,286 @@ export function liveSessionInput(live, { now } = {}) {
     conditioning,
     createdBy: "manual",
   };
+}
+
+// ================================================================== run parts & heart rate (CONTRACT-v3, Agent C)
+/** RunPart.kind values (CONTRACT-v3). */
+export const RUN_PART_KINDS = Object.freeze(["warmup", "run", "strides", "interval", "recovery", "cooldown", "other"]);
+/** Default label per RunPart.kind. */
+export const RUN_PART_LABELS = Object.freeze({ warmup: "Warm-up", run: "Run", strides: "Strides", interval: "Intervals", recovery: "Recovery", cooldown: "Cool-down", other: "Other" });
+const PART_KIND_SYNONYMS = [
+  [/^warm/i, "warmup"], [/^cool/i, "cooldown"], [/^stride/i, "strides"], [/^(interval|rep|repeat|hill|surge|sprint)/i, "interval"],
+  [/^(recover|rest|walk|jog|float)/i, "recovery"], [/^(run|easy|main|steady|tempo|threshold|long|continuous)/i, "run"],
+];
+
+function partKind(v) {
+  const s = String(v ?? "").trim();
+  if (RUN_PART_KINDS.includes(s)) return s;
+  return PART_KIND_SYNONYMS.find(([re]) => re.test(s))?.[1] ?? (s ? "other" : "run");
+}
+
+/**
+ * Clean a list of run parts (CONTRACT-v3 RunPart): kind synonyms ("warm-up", "stride", "easy") → RUN_PART_KINDS,
+ * default labels, distance from distanceKm / distanceM, duration from seconds or "19:52", pace (given or derived),
+ * avgHr. Parts with nothing in them are dropped.
+ * @param {unknown} parts
+ * @returns {Array<{label: string, kind: string, reps: number|null, distanceKm: number|null, durationSec: number|null,
+ *   avgPaceSecPerKm: number|null, avgHr: number|null, notes: string}>}
+ */
+export function normalizeRunParts(parts) {
+  if (!Array.isArray(parts)) return [];
+  return parts.filter((p) => p && typeof p === "object").map((p) => {
+    const kind = partKind(p.kind ?? p.label);
+    const distanceKm = num(p.distanceKm) ?? (num(p.distanceM) != null ? num(p.distanceM) / 1000 : null);
+    const durationSec = normDurationSec(p.durationSec ?? p.duration ?? p.time);
+    let pace = typeof p.avgPaceSecPerKm === "string" ? parseDuration(p.avgPaceSecPerKm.replace(/\/km$/, "")) : num(p.avgPaceSecPerKm);
+    if (pace == null) pace = paceSecPerKm(distanceKm, durationSec);
+    const reps = num(p.reps);
+    const hr = num(p.avgHr);
+    return {
+      label: String(p.label || "").trim().slice(0, 40) || RUN_PART_LABELS[kind],
+      kind,
+      reps: reps != null && reps >= 1 ? Math.round(reps) : null,
+      distanceKm: distanceKm != null && distanceKm > 0 ? r2(distanceKm) : null,
+      durationSec: durationSec != null && durationSec > 0 ? durationSec : null,
+      avgPaceSecPerKm: pace > 0 ? Math.round(pace) : null,
+      avgHr: hr != null && hr > 0 ? Math.round(hr) : null,
+      notes: String(p.notes || "").trim().slice(0, 200),
+    };
+  }).filter((p) => p.distanceKm != null || p.durationSec != null || p.reps != null || p.avgHr != null || p.notes);
+}
+
+/**
+ * Whole-run totals from its parts (CONTRACT-v3): distance and time are the sum of the parts; when a part lacks one
+ * (e.g. strides logged without a time) a larger top-level value (the watch total) is kept instead of the partial
+ * sum. Pace is derived from the totals. avgHr is the time-weighted mean of the parts with HR and time; when some
+ * timed parts have no HR, a given top-level avgHr wins over the partial mean.
+ * @param {object[]} parts normalized RunParts
+ * @param {{ distanceKm?: number|null, durationSec?: number|null, avgHr?: number|null }} [top] top-level values
+ * @returns {{ distanceKm: number|null, durationSec: number|null, avgPaceSecPerKm: number|null, avgHr: number|null }}
+ */
+export function runPartsTotals(parts, top = {}) {
+  const list = Array.isArray(parts) ? parts.filter(Boolean) : [];
+  const sum = (key) => {
+    const vals = list.map((p) => num(p[key])).filter((v) => v != null && v > 0);
+    const s = vals.reduce((a, b) => a + b, 0);
+    const topV = num(top?.[key]);
+    if (!vals.length) return topV;
+    if (vals.length < list.length && topV != null && topV > s) return topV;
+    return s;
+  };
+  const km = sum("distanceKm");
+  const sec = sum("durationSec");
+  const timed = list.filter((p) => num(p.durationSec) > 0);
+  const withHr = timed.filter((p) => num(p.avgHr) > 0);
+  let hr = num(top?.avgHr);
+  if (withHr.length && (withHr.length === timed.length || hr == null)) {
+    hr = withHr.reduce((a, p) => a + num(p.avgHr) * num(p.durationSec), 0) / withHr.reduce((a, p) => a + num(p.durationSec), 0);
+  } else if (!timed.length && hr == null) {
+    const hrs = list.map((p) => num(p.avgHr)).filter((v) => v > 0);
+    if (hrs.length) hr = hrs.reduce((a, b) => a + b, 0) / hrs.length;
+  }
+  const distanceKm = km > 0 ? r2(km) : null;
+  const durationSec = sec > 0 ? Math.round(sec) : null;
+  return { distanceKm, durationSec, avgPaceSecPerKm: paceSecPerKm(distanceKm, durationSec), avgHr: hr > 0 ? Math.round(hr) : null };
+}
+
+/**
+ * Heart-rate zone table (CONTRACT-v3). The model sets target.hrZone (1-5, "R" for strides); the app turns it into
+ * bpm. From LTHR: Friel's run zones as % of lactate-threshold HR (Z1 < 85 %, shown from 75 %; Z2 85-89; Z3 90-94;
+ * Z4 = Friel 4 + 5a, 95-102, since threshold/tempo sits at LTHR; Z5 = Friel 5b, 103-106). From max HR: the %HRmax
+ * column of knowledge/plan.js §4.1 (Z1 55-72, Z2 65-79, Z3 80-87, Z4 88-92, Z5 95-100).
+ */
+export const HR_ZONE_PCT = Object.freeze({
+  lthr: Object.freeze({ 1: [0.75, 0.84], 2: [0.85, 0.89], 3: [0.9, 0.94], 4: [0.95, 1.02], 5: [1.03, 1.06] }),
+  maxHr: Object.freeze({ 1: [0.55, 0.72], 2: [0.65, 0.79], 3: [0.8, 0.87], 4: [0.88, 0.92], 5: [0.95, 1.0] }),
+});
+/** Plausible bpm bounds for the profile HR fields; values outside are ignored. */
+export const HR_BOUNDS = Object.freeze({ maxHr: Object.freeze([120, 230]), lthr: Object.freeze([100, 215]), restingHr: Object.freeze([30, 110]) });
+const BETA_BLOCKER = /beta[\s-]?block/i;
+
+/**
+ * Parse a plan hrZone: 1-5 (numbers, "2", "Z2", "zone 2"; 5a/5b/5c → 5) or "R" (strides, sprints).
+ * @param {unknown} z
+ * @returns {1|2|3|4|5|"R"|null}
+ */
+export function parseHrZone(z) {
+  if (z == null || z === "") return null;
+  if (typeof z === "number") return Number.isInteger(z) && z >= 1 && z <= 5 ? z : null;
+  const s = String(z).trim().toLowerCase().replace(/^(zone|z)\s*/, "");
+  if (s === "r" || s === "rep" || s === "repetition") return "R";
+  const m = /^([1-5])[abc]?$/.exec(s);
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * The owner's heart-rate basis from profile.experience.running: LTHR wins over max HR (values outside HR_BOUNDS
+ * are ignored). None when the screening notes or medications mention beta-blockers (RPE only).
+ * @param {object} profile
+ * @returns {{ basis: "lthr"|"maxHr", bpm: number } | null}
+ */
+export function hrBasis(profile) {
+  const run = profile?.experience?.running;
+  const scr = profile?.screening;
+  if (BETA_BLOCKER.test(`${scr?.notes ?? ""} ${typeof scr?.answers?.medications === "string" ? scr.answers.medications : ""}`)) return null;
+  const ok = (k) => { const v = num(run?.[k]); return v != null && v >= HR_BOUNDS[k][0] && v <= HR_BOUNDS[k][1] ? Math.round(v) : null; };
+  const lthr = ok("lthr");
+  if (lthr) return { basis: "lthr", bpm: lthr };
+  const max = ok("maxHr");
+  return max ? { basis: "maxHr", bpm: max } : null;
+}
+
+/**
+ * bpm range of a heart-rate zone for this owner (HR_ZONE_PCT): from LTHR when known, else from max HR, else null.
+ * "R" (strides) and unknown zones give null: too short for HR, run them by feel.
+ * @param {unknown} zone plan hrZone (see parseHrZone)
+ * @param {object} profile
+ * @returns {{ zone: number, lo: number, hi: number, basis: "lthr"|"maxHr" } | null}
+ */
+export function hrZoneBpm(zone, profile) {
+  const z = parseHrZone(zone);
+  const b = hrBasis(profile);
+  if (typeof z !== "number" || !b) return null;
+  const [plo, phi] = HR_ZONE_PCT[b.basis][z];
+  return { zone: z, lo: Math.round(plo * b.bpm), hi: Math.round(phi * b.bpm), basis: b.basis };
+}
+
+/** A rep too short for heart rate to settle (strides, sprints: ≤ 400 m, or ≤ 60 s without a distance). */
+function shortRep(seg) {
+  const d = num(seg?.distanceM), t = num(seg?.durationSec);
+  return (d != null && d > 0 && d <= 400) || (!(d > 0) && t != null && t > 0 && t <= 60);
+}
+
+/**
+ * Heart-rate guidance for one planned run segment: bpm when the zone and the owner's HR basis are known; "by feel"
+ * for strides and short reps (zone "R", ≤ 400 m, ≤ 60 s) whatever the zone.
+ * @param {object} seg plan run Segment
+ * @param {object} profile
+ * @returns {{ zone: number|"R"|null, lo: number|null, hi: number|null, basis: string|null, byFeel: boolean, text: string } | null}
+ *   text: "HR 128-142 bpm" | "by feel" | "" (a zone but no bpm basis); null when there is no zone and no short rep
+ */
+export function segmentHr(seg, profile) {
+  const zone = parseHrZone(seg?.target?.hrZone);
+  if (zone === "R" || shortRep(seg)) return { zone, lo: null, hi: null, basis: null, byFeel: true, text: "by feel" };
+  if (zone == null) return null;
+  const b = hrZoneBpm(zone, profile);
+  return b ? { zone, lo: b.lo, hi: b.hi, basis: b.basis, byFeel: false, text: `HR ${b.lo}-${b.hi} bpm` } : { zone, lo: null, hi: null, basis: null, byFeel: false, text: "" };
+}
+
+/**
+ * Zone-2 (easy) bpm for a run block's warm-up / cool-down, only when its segments carry zones (no zones = an
+ * RPE-only plan, e.g. beta-blockers).
+ * @param {object} b plan run Block
+ * @param {object} profile
+ * @returns {{ zone: number, lo: number, hi: number, basis: string } | null}
+ */
+export function easyHrBpm(b, profile) {
+  const segs = Array.isArray(b?.segments) ? b.segments : [];
+  const zoned = segs.some((s) => typeof parseHrZone(s?.target?.hrZone) === "number");
+  return zoned ? hrZoneBpm(2, profile) : null;
+}
+
+/**
+ * HR text for a run block's warm-up / cool-down (zone 2, easy): "HR 121-147 bpm", or "" when not available.
+ * @param {object} block plan run Block
+ * @param {object} profile
+ * @returns {string}
+ */
+export function easyHrText(block, profile) {
+  const b = easyHrBpm(block, profile);
+  return b ? `HR ${b.lo}-${b.hi} bpm` : "";
+}
+
+/**
+ * Whether the plan asks for heart-rate zones somewhere in a run block but the owner has no HR basis yet (the UI
+ * then shows "Add your max HR in Settings to see bpm").
+ * @param {object} block plan run Block
+ * @param {object} profile
+ * @returns {boolean}
+ */
+export function needsHrBasis(block, profile) {
+  const segs = Array.isArray(block?.segments) ? block.segments : [];
+  return !hrBasis(profile) && segs.some((s) => typeof parseHrZone(s?.target?.hrZone) === "number");
+}
+
+function prettyRunType(t) {
+  const s = String(t || "run");
+  return `${s[0].toUpperCase()}${s.slice(1)}`;
+}
+
+/**
+ * The parts a planned run block is logged in, prefilled with the plan (CONTRACT-v3): warm-up, one part per
+ * segment (a rep segment = one part with its reps, its recoveries included), cool-down. The block's totalKm
+ * remainder (easy running the segments don't spell out) becomes an "Easy run" part when the block has only rep
+ * segments, else goes to the warm-up / cool-down, else to the last rep part (its recoveries), else to the first
+ * part. Durations are estimates (segment time, or distance × target pace, else easy pace). Each part carries a
+ * `target` { hrZone, bpm, byFeel, paceSecPerKm, rpe, text } for display (normalizeRunParts drops it).
+ * @param {object} block plan run Block
+ * @param {{ easyPaceSecPerKm?: number, profile?: object }} [opts]
+ * @returns {object[]} RunPart drafts (one part for a plain run)
+ */
+export function plannedRunParts(block, { easyPaceSecPerKm, profile = null } = {}) {
+  const b = block && typeof block === "object" ? block : {};
+  const easy = num(easyPaceSecPerKm) || num(profile?.experience?.running?.easyPaceSecPerKm) || DEFAULT_PACE;
+  const easyHr = easyHrBpm(b, profile);
+  const easyTarget = () => ({
+    hrZone: easyHr ? 2 : null, bpm: easyHr ? [easyHr.lo, easyHr.hi] : null, byFeel: false, paceSecPerKm: null, rpe: null,
+    text: easyHr ? `easy · HR ${easyHr.lo}-${easyHr.hi} bpm` : "easy",
+  });
+  const parts = [];
+  const timed = (kind, min) => ({ label: RUN_PART_LABELS[kind], kind, reps: null, distanceKm: (min * 60) / easy, durationSec: min * 60, avgHr: null, notes: "", target: easyTarget() });
+  if (num(b.warmupMin) > 0) parts.push(timed("warmup", num(b.warmupMin)));
+  const segs = (Array.isArray(b.segments) ? b.segments : []).filter((s) => s && typeof s === "object" && (num(s.distanceM) > 0 || num(s.durationSec) > 0));
+  const segParts = segs.map((s) => {
+    const n = Math.max(1, Math.round(num(s.reps) || 1));
+    const pace = paceMid(s) || easy;
+    const dist = (num(s.distanceM) || 0) / 1000;
+    const dur = num(s.durationSec) || dist * pace;
+    const rec = num(s.recoverySec) || 0;
+    const jog = (s.recoveryType ?? "jog") === "jog" ? (n * rec) / easy : 0;
+    const hr = segmentHr(s, profile);
+    const kind = n > 1 ? (b.runType === "strides" || hr?.byFeel ? "strides" : "interval") : "run";
+    const label = kind !== "run" ? RUN_PART_LABELS[kind]
+      : b.runType === "long" ? "Long run" : b.runType === "recovery" ? "Recovery run" : EASY_RUNS.has(b.runType) || !b.runType ? "Easy run" : prettyRunType(b.runType);
+    const t = s.target || {};
+    const pacePair = Array.isArray(t.paceSecPerKm) && t.paceSecPerKm.length ? t.paceSecPerKm.map(num).filter(Boolean) : null;
+    const amount = num(s.distanceM) ? (n > 1 || num(s.distanceM) < 1000 ? `${num(s.distanceM)} m` : `${r2(dist)} km`) : formatDuration(num(s.durationSec));
+    const text = [
+      `${n > 1 ? `${n} × ` : ""}${amount}`,
+      pacePair?.length ? `${pacePair.map((x) => formatPace(x).replace("/km", "")).join("-")}/km` : null,
+      typeof hr?.zone === "number" ? `Z${hr.zone}` : null,
+      hr?.text || null,
+      num(t.rpe) ? `RPE ${num(t.rpe)}` : null,
+    ].filter(Boolean).join(" · ");
+    return {
+      label, kind, reps: n > 1 ? n : null,
+      distanceKm: n * (dist || dur / pace) + jog,
+      durationSec: n * (dur + rec),
+      avgHr: null, notes: "",
+      target: { hrZone: hr?.zone ?? null, bpm: hr?.lo != null ? [hr.lo, hr.hi] : null, byFeel: Boolean(hr?.byFeel), paceSecPerKm: pacePair?.length ? pacePair : null, rpe: num(t.rpe), text },
+    };
+  });
+  parts.push(...segParts);
+  if (num(b.cooldownMin) > 0) parts.push(timed("cooldown", num(b.cooldownMin)));
+  const total = num(b.totalKm);
+  const have = parts.reduce((a, p) => a + p.distanceKm, 0);
+  const rest = total > 0 ? total - have : 0;
+  if (!parts.length && total > 0) {
+    parts.push({ label: b.runType === "long" ? "Long run" : RUN_PART_LABELS.run, kind: "run", reps: null, distanceKm: total, durationSec: total * easy, avgHr: null, notes: "", target: easyTarget() });
+  } else if (rest > 0.05) {
+    const sec = rest * easy;
+    const easyParts = parts.filter((p) => p.kind === "warmup" || p.kind === "cooldown");
+    if (segParts.length && segParts.every((p) => p.reps)) {
+      const at = parts.findIndex((p) => p.reps);
+      parts.splice(at, 0, { label: "Easy run", kind: "run", reps: null, distanceKm: rest, durationSec: sec, avgHr: null, notes: "", target: easyTarget() });
+    } else if (easyParts.length) {
+      const w = easyParts.reduce((a, p) => a + p.durationSec, 0);
+      for (const p of easyParts) { p.distanceKm += (rest * p.durationSec) / w; p.durationSec += (sec * p.durationSec) / w; }
+    } else {
+      const p = [...segParts].reverse().find((x) => x.reps) || parts[0];
+      p.distanceKm += rest;
+      p.durationSec += sec;
+    }
+  }
+  return parts.map((p) => ({ ...p, distanceKm: p.distanceKm > 0 ? r2(p.distanceKm) : null, durationSec: p.durationSec > 0 ? Math.round(p.durationSec) : null }));
 }

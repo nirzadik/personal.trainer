@@ -319,6 +319,23 @@ function buildMockPlan({ workoutCount, minutes, profile, allowedBlocks, catalogP
       const isLong = longKm && r === runDays;
       const km = isLong ? longKm : otherKm;
       const est = Math.min(len, Math.ceil((km * pace) / 60) + 5);
+      // v3 (Agent C): the first easy run is "easy + strides" with a warm-up and cool-down (run parts, bpm, Garmin guide)
+      const strides = !isLong && r === 1 && km >= 3;
+      if (strides) {
+        const easyKm = Math.max(1, Math.round((km - (15 * 60) / pace - 0.4) * 10) / 10);
+        return {
+          id, title: "Easy run + strides", type, locationId: runLoc, estMinutes: Math.min(len, Math.ceil((km * pace) / 60) + 8),
+          intent: "Easy aerobic volume, then 4 relaxed-fast strides.",
+          blocks: [{
+            kind: "run", runType: "strides", warmupMin: 10, cooldownMin: 5, totalKm: km,
+            segments: [
+              { reps: 1, distanceM: Math.round(easyKm * 1000), durationSec: null, target: { paceSecPerKm: [pace - 15, pace + 15], hrZone: 2, rpe: 3 }, recoverySec: null, recoveryType: null },
+              { reps: 4, distanceM: 100, durationSec: null, target: { paceSecPerKm: null, hrZone: "R", rpe: 8 }, recoverySec: null, recoveryType: "walk" },
+            ],
+            notes: "Strides: relaxed fast, walk back between.",
+          }],
+        };
+      }
       return {
         id, title: isLong ? "Long easy run" : "Easy run", type, locationId: runLoc, estMinutes: est,
         intent: isLong ? "Build aerobic endurance at a conversational pace." : "Easy aerobic volume; you should be able to talk.",

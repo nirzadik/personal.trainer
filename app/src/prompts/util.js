@@ -263,6 +263,14 @@ export function formatSessionCompact(session, { notesChars = 140, commentChars =
       r.durationSec ? fmtDuration(r.durationSec) : null, pace ? `(${fmtPace(pace)})` : null,
       r.avgHr ? `HR ${r.avgHr}` : null, r.rpe ? `RPE ${r.rpe}` : null,
     ].filter(Boolean).join(" "));
+    // v3: a run logged in parts, compactly: "parts: run 3.6 km 19:52 HR 145 + 4× strides 0.62 km 6:14"
+    if (Array.isArray(r.parts) && r.parts.length > 1) {
+      lines.push("  parts: " + r.parts.slice(0, 8).filter(isPlainObject).map((p) => [
+        `${p.reps ? `${p.reps}× ` : ""}${clip(p.label || p.kind || "part", 20).toLowerCase()}`,
+        p.distanceKm ? `${fmtNum(p.distanceKm)} km` : null, p.durationSec ? fmtDuration(p.durationSec) : null,
+        p.avgHr ? `HR ${p.avgHr}` : null,
+      ].filter(Boolean).join(" ")).join(" + "));
+    }
   }
   if (Array.isArray(s.conditioning) && s.conditioning.length) {
     for (const c of s.conditioning.slice(0, 3)) {

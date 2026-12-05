@@ -10,6 +10,7 @@ import { renderMarkdown, plainText } from "./markdown.js";
 import { removeSession, markDone, exerciseName, equipmentSet, prettifyId } from "./ops.js";
 import { saveLoggedSession, feedbackControl, feedbackLabel, MISSED_REASONS } from "./quicklog.js";
 import { openLiveWorkout } from "./workout.js";
+import { runPartsEditor, runPartsTable, splitRun } from "./runparts.js";
 
 const FILTER_KEY = "pt.historyFilter";
 const FILTERS = [
@@ -174,7 +175,8 @@ export function sessionMetrics(ctx, s) {
   if (s.run) {
     const r = s.run;
     const pace = r.avgPaceSecPerKm || safe(() => ctx.core.paceSecPerKm(r.distanceKm, r.durationSec), null);
-    lines.push([fmtKm(r.distanceKm), pace ? fmtPace(ctx.core, pace) : "", r.durationSec ? fmtClock(r.durationSec) : ""].filter(Boolean).join(" · "));
+    lines.push([fmtKm(r.distanceKm), pace ? fmtPace(ctx.core, pace) : "", r.durationSec ? fmtClock(r.durationSec) : "",
+      (r.parts || []).length > 1 ? r.parts.map((p) => `${p.reps ? `${p.reps} ` : ""}${String(p.label || p.kind || "").toLowerCase()}`).join(" + ") : ""].filter(Boolean).join(" · "));
   }
   if (s.strength?.length) {
     const parts = s.strength.slice(0, 3).map((ex) => `${shortName(exerciseName(ctx.catalog, ex.exerciseId, ex.name))} ${setText(topSet(ex))}`);
@@ -439,6 +441,7 @@ function detailBody(ctx, s, localComment, commentJob) {
     parts.push(h("section", { class: "detail-sec" },
       h("h3", { class: "sec-title" }, "Run"),
       h("dl", { class: "facts" }, runFacts.map(([k, v]) => h("div", { class: "fact" }, h("dt", {}, k), h("dd", { class: "num" }, v)))),
+      runPartsTable(core, r.parts),
       r.splits?.length ? h("div", { class: "table-scroll" },
         h("table", { class: "sets-table splits" },
           h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "km"), h("th", { scope: "col" }, "Pace"))),
@@ -550,6 +553,7 @@ function draftFrom(ctx, s) {
       avgHr: run.avgHr ?? "",
       rpe: run.rpe ?? "",
       target: run.target || null,
+      parts: (run.parts || []).length > 1 ? run.parts.map((p) => ({ ...p })) : [], // v3: run parts
     },
     condExtra: (s?.conditioning || []).slice(1),
     cond: {
@@ -676,6 +680,14 @@ function openForm(ctx, existing) {
           draft.title = w.title;
           const t = sheet.body.querySelector("#wf-title");
           if (t) t.value = w.title;
+        }
+        // v3: a planned run in parts (warm-up / run / strides / cool-down) prefills the parts
+        const planned = w && !isEdit && !(draft.run.parts || []).length && sectionsOf().includes("run")
+          ? safe(() => core.sessionFromWorkout(w, { today: draft.date, profile: ctx.data.profile }).run, null) : null;
+        if (planned?.parts?.length > 1) {
+          draft.run.parts = planned.parts.map((p) => ({ ...p }));
+          draft.run.runType = planned.runType || draft.run.runType;
+          render("wf-run-p0-km");
         }
       }), "Picking one marks it done in your rotation.") : null,
     );
@@ -834,9 +846,23 @@ function openForm(ctx, existing) {
       paceEl.textContent = pace ? fmtPace(core, pace) : "–";
     };
     updatePace();
+    if (!Array.isArray(r.parts)) r.parts = [];
+    const typeField = field("Run type", "wf-run-type", select("wf-run-type", r.runType, RUN_TYPES.map((t) => [t, prettifyId(t)]), (v) => { r.runType = v; }));
+    if (r.parts.length > 1) {
+      // v3 (Agent C): the run in parts; totals are their sum
+      return h("fieldset", { class: "fs" },
+        h("legend", { class: "fs-legend" }, "Run"),
+        typeField,
+        runPartsEditor({
+          idBase: "wf-run", run: r, core, onChange: () => {},
+          onStructure: (id) => { if (r.durationSec != null) r.duration = fmtClock(r.durationSec); render(id); },
+        }),
+        field("Run RPE", "wf-run-rpe", select("wf-run-rpe", r.rpe, rpeOptions, (v) => { r.rpe = v; })),
+      );
+    }
     return h("fieldset", { class: "fs" },
       h("legend", { class: "fs-legend" }, "Run"),
-      field("Run type", "wf-run-type", select("wf-run-type", r.runType, RUN_TYPES.map((t) => [t, prettifyId(t)]), (v) => { r.runType = v; })),
+      typeField,
       h("div", { class: "grid-2" },
         field("Distance (km)", "wf-run-km", textInput("wf-run-km", r.distanceKm, (v) => { r.distanceKm = v; updatePace(); }, { inputmode: "decimal", placeholder: "8.0" })),
         field("Time", "wf-run-time", textInput("wf-run-time", r.duration, (v) => { r.duration = v; updatePace(); }, { inputmode: "text", placeholder: "45:30", autocomplete: "off" })),
@@ -846,7 +872,18 @@ function openForm(ctx, existing) {
         field("Avg HR", "wf-run-hr", textInput("wf-run-hr", r.avgHr, (v) => { r.avgHr = v; }, { inputmode: "numeric", placeholder: "bpm" })),
         field("Run RPE", "wf-run-rpe", select("wf-run-rpe", r.rpe, rpeOptions, (v) => { r.rpe = v; })),
       ),
+      button({
+        id: "wf-run-split", label: "Log in parts", icon: "plus", kind: "quiet", small: true, class: "rp-split",
+        onClick: () => { r.parts = splitParts(r); render("wf-run-p1-kind"); },
+      }),
     );
+  }
+
+  /** The two parts "Log in parts" starts with (runparts.splitRun on the form's values). */
+  function splitParts(r) {
+    const tmp = { distanceKm: r.distanceKm, durationSec: parseClock(ctx, r.duration), avgHr: r.avgHr };
+    splitRun(tmp);
+    return tmp.parts;
   }
 
   // ---- conditioning ------------------------------------------------------------------------
@@ -921,14 +958,18 @@ function openForm(ctx, existing) {
     }
     if (secs.includes("run")) {
       const r = draft.run;
-      const km = num(r.distanceKm);
-      const sec = parseClock(ctx, r.duration);
+      // v3: with 2+ parts the totals are their sum (core.runPartsTotals; normalizeSession recomputes them)
+      const parts = (r.parts || []).length > 1 ? safe(() => core.normalizeRunParts(r.parts), []) : [];
+      const tot = parts.length ? safe(() => core.runPartsTotals(parts), null) : null;
+      const km = tot ? tot.distanceKm : num(r.distanceKm);
+      const sec = tot ? tot.durationSec : parseClock(ctx, r.duration);
       base.run = {
+        parts,
         runType: r.runType,
         distanceKm: km,
         durationSec: sec,
         avgPaceSecPerKm: km && sec ? safe(() => core.paceSecPerKm(km, sec), null) || Math.round(sec / km) : null,
-        avgHr: num(r.avgHr),
+        avgHr: tot ? tot.avgHr : num(r.avgHr),
         elevationM: null,
         rpe: num(r.rpe),
         splits: existing?.run?.splits || [],
@@ -954,8 +995,8 @@ function openForm(ctx, existing) {
     const secs = sectionsOf();
     if (!input.date) return "Pick a date.";
     if (secs.includes("strength") && !input.strength?.length && secs.length === 1) return "Add at least one exercise with reps.";
-    if (secs.includes("run") && !input.run?.distanceKm && !input.run?.durationSec) return "Enter a distance or a time.";
-    if (secs.includes("run") && String(draft.run.duration || "").trim() && !input.run.durationSec) return "Write the time as 45:30 or 1:02:10.";
+    if (secs.includes("run") && !input.run?.distanceKm && !input.run?.durationSec) return (draft.run.parts || []).length > 1 ? "Enter a distance or a time for the parts." : "Enter a distance or a time.";
+    if (secs.includes("run") && !((draft.run.parts || []).length > 1) && String(draft.run.duration || "").trim() && !input.run.durationSec) return "Write the time as 45:30 or 1:02:10.";
     if (secs.includes("conditioning") && !input.conditioning[0].description) return "Describe the workout.";
     return "";
   }

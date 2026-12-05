@@ -172,6 +172,7 @@ export const TOOL_SPECS = {
             runType: { type: "string", description: RUN_TYPES.join("|") },
             distanceKm: NUM, durationSec: NUM, avgHr: NUM, rpe: NUM,
             splits: { type: "array", items: NUM, description: "sec per km" },
+            parts: { type: "array", items: { type: "object" }, description: "in order {kind:run|strides|warmup|cooldown|interval|recovery|other,reps,distanceKm,durationSec,avgHr}" },
           },
         },
         conditioning: {
@@ -236,7 +237,7 @@ export const TOOL_SPECS = {
             goals: { type: "object", description: "primary, secondary[], why, success12w, targetDate, modalities{strength,running,conditioning: bool}, event{type,distanceKm,date,goalTimeSec}|null" },
             schedule: { type: "object", description: "daysPerWeek, minutesPerSession, preferredDays[], notes" },
             equipment: { type: "object", description: "defaultLocationId, locations[{id,name,items[],dumbbellMaxKg,kettlebellsKg[],notes}]" },
-            experience: { type: "object", description: "level: novice|late_novice|intermediate|advanced, trainingAgeYears, running{currentWeeklyKm,longestRecentRunKm,recentRace{distanceKm,timeSec,date},easyPaceSecPerKm}, conditioning{experience: none|some|regular}, knownLifts[{exerciseId,loadKg,reps,rir,date}]" },
+            experience: { type: "object", description: "level: novice|late_novice|intermediate|advanced, trainingAgeYears, running{currentWeeklyKm,longestRecentRunKm,recentRace{distanceKm,timeSec,date},easyPaceSecPerKm,maxHr,lthr,restingHr (bpm)}, conditioning{experience: none|some|regular}, knownLifts[{exerciseId,loadKg,reps,rir,date}]" },
             preferences: { type: "object", description: "likes[], dislikes[] (exerciseIds or text), tone, logging" },
             onboarded: BOOL,
           },
