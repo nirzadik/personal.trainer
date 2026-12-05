@@ -12,7 +12,7 @@ import {
   plural, safe, lsGet, lsSet, errorText,
 } from "./components.js";
 import { exerciseName, prettifyId } from "./ops.js";
-import { swapOptions, swappableItems } from "../swap.js";
+import { swapOptions, swappableItems, swapMeasureFields } from "../swap.js";
 import { saveLoggedSession, workoutDraft, feedbackControl, actionToast } from "./quicklog.js";
 
 const STORE_KEY = "pt.liveWorkouts.v1";
@@ -142,11 +142,12 @@ function newLive(ctx, plan, workout) {
       heavy: slots[i]?.item?.heavy === true,
       incKg: Number(slots[i]?.item?.incrementKg) > 0 ? Number(slots[i].item.incrementKg) : 2.5,
       bw: Boolean(ex.sets?.[0]?.bodyweight),
+      measure: liveMeasure(ex),
       target: ex.target || null,
       feedback: null,
       open: i === 0,
       swappedFrom: null,
-      sets: (ex.sets || []).map((st) => ({ loadKg: st.loadKg ?? null, reps: st.reps ?? null, rir: st.rir ?? null, bodyweight: Boolean(st.bodyweight), done: false, edited: false })),
+      sets: (ex.sets || []).map(liveSet),
     })),
     checks: {}, // warm-up / cool-down / mobility checklists: { [blockIndex]: [bool per item] }
     run: s.run ? {
@@ -182,6 +183,32 @@ function blockHeading(b) {
   }
   const title = { warmup: "Warm-up", cooldown: "Cool-down", mobility: "Mobility" }[b.kind] || prettifyId(b.kind);
   return [title, b.minutes ? `${b.minutes} min` : ""];
+}
+
+/**
+ * How a live exercise is counted: "time" (seconds per set: carries, planks, holds), "distance" (metres per set:
+ * sleds) or "reps" (CONTRACT-v3). Drafts saved before 2026-12 have no `measure`: their target's, else "reps".
+ */
+function liveMeasure(ex) {
+  const m = ex?.measure || ex?.target?.measure;
+  return m === "time" || m === "distance" ? m : "reps";
+}
+/** The set field the measure's stepper edits. */
+const AMOUNT_FIELD = { reps: "reps", time: "durationSec", distance: "distanceM" };
+/** A live set from a session draft set (seconds / metres kept for time / distance exercises). */
+function liveSet(st) {
+  return {
+    loadKg: st.loadKg ?? null, reps: st.reps ?? null, durationSec: st.durationSec ?? null, distanceM: st.distanceM ?? null,
+    rir: st.rir ?? null, bodyweight: Boolean(st.bodyweight), done: false, edited: false,
+  };
+}
+/** "40 s", "1:30 min", "20 m", or the reps; "—" when missing. */
+function amountText(v, measure) {
+  if (v == null || v === "") return "—";
+  if (measure === "distance") return `${v} m`;
+  if (measure !== "time") return String(v);
+  const n = Math.round(Number(v));
+  return n < 90 ? `${n} s` : n % 60 === 0 ? `${n / 60} min` : `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")} min`;
 }
 
 function parseNum(v) {
@@ -437,7 +464,9 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
   function rxText(ex) {
     const t = ex.target;
     if (!t) return "";
-    const rx = [`${t.sets} × ${t.reps || "?"}`, t.targetRir != null ? `@ RIR ${t.targetRir}` : null].filter(Boolean).join(" ");
+    const m = liveMeasure(ex);
+    const amt = m === "reps" ? t.reps || "?" : amountText(t[AMOUNT_FIELD[m]], m);
+    const rx = [`${t.sets} × ${amt}`, t.targetRir != null ? `@ RIR ${t.targetRir}` : null].filter(Boolean).join(" ");
     const load = t.loadKg != null ? `${fmtKg(t.loadKg)} kg` : ex.bw ? "bodyweight" : "pick a load";
     return `${rx} · ${load}`;
   }
@@ -447,14 +476,17 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
     return [
       h("span", { class: "ws-v-load" }, load, st.loadKg != null ? h("small", {}, "kg") : null),
       h("span", { class: "ws-v-x", "aria-hidden": "true" }, "×"),
-      h("span", { class: "ws-v-reps" }, st.reps != null ? String(st.reps) : "—"),
+      h("span", { class: "ws-v-reps" }, liveMeasure(ex) === "reps" ? (st.reps != null ? String(st.reps) : "—") : amountText(st[AMOUNT_FIELD[liveMeasure(ex)]], liveMeasure(ex))),
       st.rir != null ? h("span", { class: "ws-v-rir" }, `RIR ${fmtKg(st.rir)}`) : null,
     ];
   }
 
   function setSpeech(ex, st) {
     const load = st.loadKg != null ? `${fmtKg(st.loadKg)} kg` : ex.bw ? "bodyweight" : "no load yet";
-    return `${load} × ${st.reps != null ? `${st.reps} reps` : "no reps yet"}${st.rir != null ? `, RIR ${st.rir}` : ""}`;
+    const m = liveMeasure(ex), v = st[AMOUNT_FIELD[m]];
+    const amt = m === "time" ? (v != null ? `${v} seconds` : "no time yet") : m === "distance" ? (v != null ? `${v} metres` : "no distance yet")
+      : st.reps != null ? `${st.reps} reps` : "no reps yet";
+    return `${load} × ${amt}${st.rir != null ? `, RIR ${st.rir}` : ""}`;
   }
 
   function refreshSetRows(ei) {
@@ -534,7 +566,7 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
           editing = isEditing ? null : { ei, si };
           // Steppers first: focusing a field would pop the keyboard over the sheet on every edit. Only a value
           // that is still missing gets the field (and the keyboard) straight away.
-          const missing = st.loadKg == null && !ex.bw ? "load" : st.reps == null ? "reps" : null;
+          const missing = st.loadKg == null && !ex.bw ? "load" : st[AMOUNT_FIELD[liveMeasure(ex)]] == null ? "reps" : null;
           rerenderEx(ei, isEditing ? `ws-${ei}-${si}-val` : `ws-${ei}-${si}-${missing || "ok"}`);
         },
       }, setLabel(ex, st)),
@@ -563,7 +595,12 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
     };
     return h("div", { class: "ws-editor", id: editorId, role: "group", "aria-label": `Edit set ${si + 1}` },
       stepper({ id: `${pre}-load`, label: "Load", unit: "kg", value: st.loadKg, step: ex.incKg, min: 0, max: 1000, inputmode: "decimal", placeholder: ex.bw ? "BW" : "kg", onSet: (v) => onSet("loadKg", v) }),
-      stepper({ id: `${pre}-reps`, label: "Reps", value: st.reps, step: 1, min: 0, max: 200, inputmode: "numeric", placeholder: "0", onSet: (v) => onSet("reps", v == null ? null : Math.trunc(v)) }),
+      // the second stepper counts what the exercise measures: reps, seconds (carries, holds) or metres (sleds)
+      liveMeasure(ex) === "time"
+        ? stepper({ id: `${pre}-reps`, label: "Time", unit: "s", value: st.durationSec, step: 5, min: 0, max: 3600, inputmode: "numeric", placeholder: "s", onSet: (v) => onSet("durationSec", v == null ? null : Math.round(v)) })
+        : liveMeasure(ex) === "distance"
+          ? stepper({ id: `${pre}-reps`, label: "Distance", unit: "m", value: st.distanceM, step: 5, min: 0, max: 10000, inputmode: "numeric", placeholder: "m", onSet: (v) => onSet("distanceM", v == null ? null : Math.round(v)) })
+          : stepper({ id: `${pre}-reps`, label: "Reps", value: st.reps, step: 1, min: 0, max: 200, inputmode: "numeric", placeholder: "0", onSet: (v) => onSet("reps", v == null ? null : Math.trunc(v)) }),
       stepper({ id: `${pre}-rir`, label: "RIR", unit: "opt.", value: st.rir, step: 1, min: 0, max: 10, inputmode: "decimal", placeholder: "–", onSet: (v) => onSet("rir", v) }),
       editing?.hint ? h("p", { class: "ws-edit-hint", role: "alert" }, editing.hint) : null,
       h("div", { class: "ws-editor-actions" },
@@ -617,9 +654,11 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
       rerenderEx(ei, `ws-${ei}-${si}-check`);
       return;
     }
-    const miss = st.reps == null ? "reps" : !ex.bw && st.loadKg == null ? "load" : null;
+    const m = liveMeasure(ex);
+    const miss = st[AMOUNT_FIELD[m]] == null ? "reps" : !ex.bw && st.loadKg == null ? "load" : null;
     if (miss) {
-      editing = { ei, si, hint: miss === "reps" ? "Enter the reps you did, then tick the set." : "Enter the load you used (0 for an empty machine), then tick the set." };
+      const what = { reps: "the reps you did", time: "the seconds you held or carried", distance: "the metres you covered" }[m];
+      editing = { ei, si, hint: miss === "reps" ? `Enter ${what}, then tick the set.` : "Enter the load you used (0 for an empty machine), then tick the set." };
       rerenderEx(ei, `ws-${ei}-${si}-${miss}`);
       return;
     }
@@ -641,7 +680,11 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
   function addSet(ei) {
     const ex = live.strength[ei];
     const last = ex.sets[ex.sets.length - 1];
-    ex.sets.push({ loadKg: last?.loadKg ?? ex.target?.loadKg ?? null, reps: last?.reps ?? null, rir: last?.rir ?? null, bodyweight: ex.bw, done: false, edited: false });
+    ex.sets.push({
+      loadKg: last?.loadKg ?? ex.target?.loadKg ?? null, reps: last?.reps ?? null,
+      durationSec: last?.durationSec ?? ex.target?.durationSec ?? null, distanceM: last?.distanceM ?? ex.target?.distanceM ?? null,
+      rir: last?.rir ?? null, bodyweight: ex.bw, done: false, edited: false,
+    });
     persist();
     say(`Set ${ex.sets.length} added`);
     rerenderEx(ei, `ws-${ei}-${ex.sets.length - 1}-check`);
@@ -709,7 +752,7 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
   function applySwapToday(ei, planItem, exerciseId) {
     const ex = live.strength[ei];
     const name = exerciseName(catalog, exerciseId);
-    const one = safe(() => core.sessionFromWorkout({ id: workout.id, title: live.title, blocks: [{ kind: "strength", items: [{ ...planItem, exerciseId, name, loadKg: null, alternatives: [] }] }] }, {
+    const one = safe(() => core.sessionFromWorkout({ id: workout.id, title: live.title, blocks: [{ kind: "strength", items: [{ ...planItem, exerciseId, name, loadKg: null, alternatives: [], ...safe(() => swapMeasureFields(planItem, catalog.getExercise(exerciseId), catalog), {}) }] }] }, {
       sessions: ctx.data.sessions, today: ctx.today(), planId: plan.id, profile: ctx.data.profile,
     }).strength[0], null);
     if (!one) return;
@@ -718,7 +761,8 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
     ex.name = name;
     ex.bw = Boolean(one.sets?.[0]?.bodyweight);
     ex.target = one.target;
-    ex.sets = one.sets.map((st) => ({ loadKg: st.loadKg ?? null, reps: st.reps ?? null, rir: st.rir ?? null, bodyweight: Boolean(st.bodyweight), done: false, edited: false }));
+    ex.measure = liveMeasure(one);
+    ex.sets = one.sets.map(liveSet);
     ex.open = true;
     editing = null;
     persist();

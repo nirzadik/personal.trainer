@@ -43,7 +43,7 @@ async function ownerLike({ sample = createMockSample({ delayMs: 0, chunkMs: 0 })
   return { coach, store, sample, calls };
 }
 
-const STRENGTH_KEYS = ["exerciseId", "name", "sets", "reps", "targetRir", "loadKg", "restSec", "everySec", "heavy", "progression", "incrementKg", "tempo", "notes", "alternatives", "supersetGroup"];
+const STRENGTH_KEYS = ["exerciseId", "name", "sets", "reps", "durationSec", "distanceM", "targetRir", "loadKg", "restSec", "everySec", "heavy", "progression", "incrementKg", "tempo", "notes", "alternatives", "supersetGroup"];
 const COND_ITEM_KEYS = ["exerciseId", "name", "reps", "calories", "distanceM", "durationSec", "loadKg", "notes"];
 const COND_KEYS = ["kind", "format", "minutes", "rounds", "timeCapMin", "workSec", "restSec", "items", "targetRpe", "scaling", "notes"];
 const RUN_KEYS = ["kind", "runType", "warmupMin", "cooldownMin", "totalKm", "segments", "notes"];
@@ -77,7 +77,7 @@ test("compact output is normalized back to the full CONTRACT shape and validates
   const compact = JSON.parse(PLAN_EXAMPLE);
   assert.ok(!PLAN_EXAMPLE.includes("null") && !PLAN_EXAMPLE.includes("[]") && !PLAN_EXAMPLE.includes('""'), "the example omits nulls and empties");
   assert.ok(!PLAN_EXAMPLE.includes("\n"), "one line");
-  const names = { back_squat: "Back Squat", romanian_deadlift: "Romanian Deadlift", power_clean: "Power Clean", row_cal: "Row (calories)", toes_to_bar: "Toes-to-Bar", dumbbell_box_step_over: "Dumbbell Box Step-Over" };
+  const names = { back_squat: "Back Squat", romanian_deadlift: "Romanian Deadlift", farmer_carry: "Farmer's Carry", power_clean: "Power Clean", row_cal: "Row (calories)", toes_to_bar: "Toes-to-Bar", dumbbell_box_step_over: "Dumbbell Box Step-Over" };
   const full = expandPlan(compact, { nameOf: (id) => names[id], defaultLocationId: "gym" });
   assert.deepEqual(full, clone(PLAN_EXAMPLE_FULL));
   assertFullShape(full);
@@ -112,6 +112,12 @@ test("compact output is normalized back to the full CONTRACT shape and validates
       const out = {};
       for (const [k, v] of Object.entries(it)) {
         out[k] = v;
+        if (k === "reps") { // 2026-12 measures: timed exercises carry seconds, never reps ("30-45" → 30 s; "1" on a carry → none)
+          const timed = ["plank", "farmer_carry"].includes(it.exerciseId);
+          out.reps = timed ? null : v;
+          out.durationSec = it.exerciseId === "plank" ? 30 : it.durationSec ?? null;
+          out.distanceM = it.distanceM ?? null;
+        }
         if (k === "restSec") { out.everySec = it.everySec ?? null; out.heavy = it.heavy ?? false; }
       }
       return out;

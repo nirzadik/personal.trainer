@@ -111,6 +111,8 @@ const S = ["strength"], C = ["conditioning"], SC = ["strength", "conditioning"],
  * @param {string} equip      "all1 all2 / any1 any2": ids before "/" are all required, ids after it are alternatives (one needed)
  * @param {{m?: string[], u?: string, k?: number, js?: string, alt?: string, aka?: string}} [o]
  *   m modality, u unit, k skill 1-5, js jointStress tags, alt alternative ids, aka comma-separated aliases
+ *   u: load_reps | reps | time (seconds per set: carries, planks, holds, hangs) | distance (metres per set: sleds,
+ *   crawls, handstand walks, sprints) | calories. A set is never counted in reps for time / distance (measureOf).
  */
 function ex(id, name, pattern, primary, secondary, equip, o = {}) {
   const [all = "", any = ""] = equip.split("/");
@@ -166,7 +168,7 @@ export const EXERCISES = deepFreeze([
   ex("thruster", "Barbell Thruster", "squat", "quads glutes front_delts", "triceps upper_back abs", "barbell", { m: SC, k: 3, js: `overhead ${KFD} wrist_extension`, alt: "dumbbell_thruster kettlebell_thruster wall_ball front_squat", aka: "thruster, bb thruster" }),
   ex("dumbbell_thruster", "Dumbbell Thruster", "squat", "quads glutes front_delts", "triceps abs", "dumbbells", { m: SC, js: `overhead ${KFD}`, alt: "thruster kettlebell_thruster wall_ball", aka: "db thruster" }),
   ex("kettlebell_thruster", "Kettlebell Thruster", "squat", "quads glutes front_delts", "triceps abs", "kettlebell", { m: SC, js: `overhead ${KFD}`, alt: "dumbbell_thruster thruster wall_ball", aka: "kb thruster" }),
-  ex("wall_ball", "Wall Ball Shot", "squat", "quads glutes front_delts", "triceps abs", "/ wall_ball medicine_ball", { m: C, js: `overhead ${KFD}`, alt: "thruster dumbbell_thruster med_ball_clean", aka: "wall ball, wall balls, wb, wall ball shots" }),
+  ex("wall_ball", "Wall Ball Shot", "squat", "quads glutes front_delts", "triceps abs", "/ wall_ball medicine_ball", { m: C, u: "load_reps", js: `overhead ${KFD}`, alt: "thruster dumbbell_thruster med_ball_clean", aka: "wall ball, wall balls, wb, wall ball shots" }),
   // ---------------------------------------------------------------- hinge
   ex("deadlift", "Deadlift", "hinge", "glutes hamstrings lower_back", "quads upper_back forearms", "barbell", { m: SC, k: 3, js: "spinal_axial hinge_loaded grip", alt: "trap_bar_deadlift romanian_deadlift sumo_deadlift dumbbell_deadlift kettlebell_deadlift", aka: "conventional deadlift, barbell deadlift, bb deadlift, dl" }),
   ex("sumo_deadlift", "Sumo Deadlift", "hinge", "glutes adductors", "quads hamstrings lower_back", "barbell", { k: 3, js: "spinal_axial hinge_loaded grip hip_flexion_deep", alt: "deadlift trap_bar_deadlift", aka: "sumo dl" }),
@@ -185,27 +187,28 @@ export const EXERCISES = deepFreeze([
   ex("glute_bridge", "Glute Bridge", "hinge", "glutes", "hamstrings", "", { k: 1, alt: "hip_thrust single_leg_glute_bridge", aka: "bridge, hip bridge" }),
   ex("single_leg_glute_bridge", "Single-Leg Glute Bridge", "hinge", "glutes", "hamstrings", "", { k: 1, alt: "glute_bridge hip_thrust", aka: "single leg bridge, sl glute bridge" }),
   ex("kettlebell_swing", "Kettlebell Swing", "hinge", "glutes hamstrings", "lower_back", "kettlebell", { m: SC, js: "hinge_loaded grip", alt: "american_kettlebell_swing kettlebell_deadlift cable_pull_through", aka: "kb swing, russian kettlebell swing, russian swing, kbs, swing" }),
-  ex("american_kettlebell_swing", "American Kettlebell Swing", "hinge", "glutes hamstrings", "lower_back front_delts", "kettlebell", { m: C, js: "overhead hinge_loaded grip", alt: "kettlebell_swing dumbbell_snatch", aka: "american swing, american kb swing, overhead kettlebell swing" }),
-  ex("back_extension", "Back Extension", "hinge", "lower_back glutes", "hamstrings", "/ hyperextension_bench ghd", { k: 1, alt: "good_morning romanian_deadlift hip_thrust bird_dog", aka: "hyperextension, 45 degree back extension, roman chair back extension, back raise" }),
+  ex("american_kettlebell_swing", "American Kettlebell Swing", "hinge", "glutes hamstrings", "lower_back front_delts", "kettlebell", { m: C, u: "load_reps", js: "overhead hinge_loaded grip", alt: "kettlebell_swing dumbbell_snatch", aka: "american swing, american kb swing, overhead kettlebell swing" }),
+  ex("back_extension", "Back Extension", "hinge", "lower_back glutes", "hamstrings", "/ hyperextension_bench ghd", { k: 1, alt: "good_morning romanian_deadlift hip_thrust bird_dog", aka: "hyperextension, 45 degree back extension, roman chair back extension, back raise, ghd hip extension, hip extension, ghd back extension" }),
   ex("cable_pull_through", "Cable Pull-Through", "hinge", "glutes hamstrings", "", "cable_machine", { k: 1, alt: "kettlebell_swing romanian_deadlift band_pull_through", aka: "pull through, cable pull through" }),
   ex("band_pull_through", "Band Pull-Through", "hinge", "glutes hamstrings", "", "bands", { k: 1, u: "reps", alt: "cable_pull_through glute_bridge" }),
   ex("sandbag_over_shoulder", "Sandbag Over Shoulder", "hinge", "glutes hamstrings lower_back", "upper_back quads", "sandbag", { m: SC, k: 3, js: "hinge_loaded spinal_flexion grip", alt: "sandbag_clean deadlift kettlebell_swing", aka: "sandbag to shoulder, sandbag ground to shoulder, d ball over shoulder, stone to shoulder" }),
-  ex("sumo_deadlift_high_pull", "Sumo Deadlift High Pull", "hinge", "glutes hamstrings upper_back", "side_delts quads", "/ barbell kettlebell", { m: C, js: "hinge_loaded", alt: "kettlebell_swing hang_power_clean", aka: "sdhp, sumo high pull" }),
+  ex("sumo_deadlift_high_pull", "Sumo Deadlift High Pull", "hinge", "glutes hamstrings upper_back", "side_delts quads", "/ barbell kettlebell", { m: C, u: "load_reps", js: "hinge_loaded", alt: "kettlebell_swing hang_power_clean", aka: "sdhp, sumo high pull" }),
   // ---------------------------------------------------------------- lunge / single leg
   ex("bulgarian_split_squat", "Bulgarian Split Squat", "lunge", "quads glutes", "adductors", "", { u: "load_reps", js: KFD, alt: "split_squat reverse_lunge step_up single_leg_press", aka: "rear foot elevated split squat, rfess, bss, db bulgarian split squat, dumbbell bulgarian split squat, bulgarian squat" }),
   ex("split_squat", "Split Squat", "lunge", "quads glutes", "adductors", "", { u: "load_reps", k: 1, js: KFD, alt: "bulgarian_split_squat reverse_lunge step_up", aka: "static lunge, db split squat, dumbbell split squat" }),
   ex("reverse_lunge", "Reverse Lunge", "lunge", "quads glutes", "adductors", "", { u: "load_reps", k: 1, js: KFD, alt: "split_squat walking_lunge step_up", aka: "db reverse lunge, dumbbell reverse lunge" }),
   ex("lunge", "Forward Lunge", "lunge", "quads glutes", "adductors", "", { u: "load_reps", k: 1, js: KFD, alt: "reverse_lunge walking_lunge split_squat", aka: "lunge, front lunge" }),
   ex("walking_lunge", "Walking Lunge", "lunge", "quads glutes", "adductors", "", { m: SC, u: "load_reps", k: 1, js: KFD, alt: "reverse_lunge dumbbell_walking_lunge split_squat", aka: "lunge walk" }),
-  ex("dumbbell_walking_lunge", "Dumbbell Walking Lunge", "lunge", "quads glutes", "adductors forearms", "dumbbells", { m: SC, js: `${KFD} grip`, alt: "walking_lunge reverse_lunge barbell_reverse_lunge", aka: "db walking lunge, db lunge, dumbbell lunge" }),
+  ex("barbell_walking_lunge", "Barbell Walking Lunge", "lunge", "quads glutes", "adductors abs upper_back", "barbell", { m: SC, k: 3, js: `${KFD} spinal_axial`, alt: "dumbbell_walking_lunge barbell_reverse_lunge overhead_walking_lunge", aka: "front rack walking lunge, barbell front rack walking lunge, back rack walking lunge, back rack lunge" }),
+  ex("dumbbell_walking_lunge", "Dumbbell Walking Lunge", "lunge", "quads glutes", "adductors forearms", "dumbbells", { m: SC, js: `${KFD} grip`, alt: "walking_lunge reverse_lunge barbell_reverse_lunge", aka: "db walking lunge, db lunge, dumbbell lunge, dumbbell front rack walking lunge, dumbbell goblet hold walking lunge, single dumbbell walking lunge" }),
   ex("barbell_reverse_lunge", "Barbell Reverse Lunge", "lunge", "quads glutes", "adductors", "barbell squat_rack", { k: 3, js: `${KFD} spinal_axial`, alt: "reverse_lunge bulgarian_split_squat", aka: "barbell lunge, front rack lunge" }),
-  ex("overhead_walking_lunge", "Overhead Walking Lunge", "lunge", "quads glutes", "side_delts upper_back abs", "/ plates dumbbells barbell kettlebell", { m: C, k: 3, js: `overhead ${KFD}`, alt: "walking_lunge dumbbell_walking_lunge", aka: "overhead lunge, plate overhead lunge, ohl" }),
-  ex("step_up", "Step-Up", "lunge", "quads glutes", "", "", { u: "load_reps", k: 1, alt: "dumbbell_step_up reverse_lunge split_squat", aka: "box step up, bench step up" }),
+  ex("overhead_walking_lunge", "Overhead Walking Lunge", "lunge", "quads glutes", "side_delts upper_back abs", "/ plates dumbbells barbell kettlebell", { m: C, u: "load_reps", k: 3, js: `overhead ${KFD}`, alt: "walking_lunge dumbbell_walking_lunge", aka: "overhead lunge, plate overhead lunge, ohl" }),
+  ex("step_up", "Step-Up", "lunge", "quads glutes", "", "", { u: "load_reps", k: 1, alt: "dumbbell_step_up reverse_lunge split_squat", aka: "box step up, bench step up, ruck step up, weight vest step up" }),
   ex("dumbbell_step_up", "Dumbbell Step-Up", "lunge", "quads glutes", "forearms", "dumbbells / plyo_box bench", { k: 1, alt: "step_up bulgarian_split_squat", aka: "db step up, weighted step up" }),
-  ex("dumbbell_box_step_over", "Dumbbell Box Step-Over", "lunge", "quads glutes", "forearms", "dumbbells plyo_box", { m: C, alt: "step_up box_jump_over dumbbell_step_up", aka: "db box step over, box step over" }),
+  ex("dumbbell_box_step_over", "Dumbbell Box Step-Over", "lunge", "quads glutes", "forearms", "dumbbells plyo_box", { m: C, u: "load_reps", alt: "step_up box_jump_over dumbbell_step_up", aka: "db box step over, box step over, medicine ball box step over" }),
   ex("lateral_lunge", "Lateral Lunge", "lunge", "adductors quads glutes", "", "", { u: "load_reps", k: 1, alt: "cossack_squat reverse_lunge", aka: "side lunge" }),
   ex("cossack_squat", "Cossack Squat", "lunge", "adductors quads", "glutes", "", { k: 3, js: `${KFD} hip_flexion_deep`, alt: "lateral_lunge goblet_squat" }),
-  ex("pistol_squat", "Pistol Squat", "lunge", "quads glutes", "abs", "", { m: SC, k: 4, js: KFD, alt: "skater_squat bulgarian_split_squat step_up", aka: "pistol, single leg squat" }),
+  ex("pistol_squat", "Pistol Squat", "lunge", "quads glutes", "abs", "", { m: SC, k: 4, js: KFD, alt: "skater_squat bulgarian_split_squat step_up", aka: "pistol, single leg squat, single leg squat to a box, box pistol" }),
   ex("skater_squat", "Skater Squat", "lunge", "quads glutes", "", "", { k: 3, js: KFD, alt: "pistol_squat bulgarian_split_squat" }),
   ex("single_leg_press", "Single-Leg Leg Press", "lunge", "quads glutes", "adductors", "leg_press", { k: 1, alt: "bulgarian_split_squat step_up leg_press", aka: "single leg press, one leg press" }),
   // ---------------------------------------------------------------- horizontal push
@@ -218,17 +221,17 @@ export const EXERCISES = deepFreeze([
   ex("incline_dumbbell_press", "Incline Dumbbell Press", "h_push", "chest front_delts", "triceps", "dumbbells adjustable_bench", { alt: "incline_bench_press dumbbell_bench_press machine_chest_press", aka: "incline db press, incline dumbbell bench press, db incline press" }),
   ex("machine_chest_press", "Machine Chest Press", "h_push", "chest", "triceps front_delts", "chest_press_machine", { k: 1, alt: "dumbbell_bench_press bench_press push_up", aka: "chest press, seated chest press, chest press machine" }),
   ex("smith_bench_press", "Smith Machine Bench Press", "h_push", "chest", "triceps front_delts", "smith_machine bench", { k: 1, alt: "bench_press dumbbell_bench_press machine_chest_press", aka: "smith bench, smith bench press" }),
-  ex("push_up", "Push-Up", "h_push", "chest", "triceps front_delts abs", "", { m: SC, k: 1, js: "wrist_extension", alt: "incline_push_up dumbbell_bench_press machine_chest_press ring_push_up", aka: "pushup, press up, weighted push up" }),
+  ex("push_up", "Push-Up", "h_push", "chest", "triceps front_delts abs", "", { m: SC, k: 1, js: "wrist_extension", alt: "incline_push_up dumbbell_bench_press machine_chest_press ring_push_up", aka: "pushup, press up, weighted push up, knee push up, push ups from the knees" }),
   ex("incline_push_up", "Incline Push-Up", "h_push", "chest", "triceps front_delts", "", { m: SC, k: 1, js: "wrist_extension", alt: "push_up dumbbell_bench_press", aka: "elevated push up, hands elevated push up" }),
   ex("hand_release_push_up", "Hand-Release Push-Up", "h_push", "chest", "triceps front_delts abs", "", { m: C, js: "wrist_extension", alt: "push_up burpee", aka: "hrpu, hand release push up" }),
   ex("diamond_push_up", "Diamond Push-Up", "h_push", "triceps chest", "front_delts", "", { js: "wrist_extension elbow", alt: "close_grip_bench_press bench_dip triceps_pushdown", aka: "close grip push up, triangle push up" }),
   ex("deficit_push_up", "Deficit Push-Up", "h_push", "chest", "triceps front_delts", "", { js: "wrist_extension shoulder_extension", alt: "push_up dumbbell_bench_press" }),
-  ex("ring_push_up", "Ring Push-Up", "h_push", "chest", "triceps front_delts abs", "/ rings trx", { k: 3, alt: "push_up dumbbell_bench_press", aka: "trx push up, suspension push up" }),
+  ex("ring_push_up", "Ring Push-Up", "h_push", "chest", "triceps front_delts abs", "/ rings trx", { u: "reps", k: 3, alt: "push_up dumbbell_bench_press", aka: "trx push up, suspension push up" }),
   ex("dip", "Dip", "h_push", "chest triceps", "front_delts", "dip_bars", { m: SC, js: "shoulder_extension", alt: "bench_dip close_grip_bench_press ring_dip dumbbell_bench_press", aka: "dips, parallel bar dip, chest dip, bar dip, weighted dip" }),
-  ex("ring_dip", "Ring Dip", "h_push", "chest triceps", "front_delts", "rings", { m: SC, k: 4, js: "shoulder_extension", alt: "dip bench_dip", aka: "ring dips" }),
+  ex("ring_dip", "Ring Dip", "h_push", "chest triceps", "front_delts", "rings", { m: SC, k: 4, js: "shoulder_extension", alt: "dip bench_dip", aka: "ring dips, assisted ring dip, foot assisted ring dip" }),
   ex("bench_dip", "Bench Dip", "h_push", "triceps", "chest front_delts", "", { k: 1, js: "shoulder_extension", alt: "dip triceps_pushdown diamond_push_up", aka: "chair dip, tricep dip, triceps dip" }),
   // ---------------------------------------------------------------- vertical push
-  ex("overhead_press", "Overhead Press", "v_push", "front_delts", "triceps side_delts", "barbell squat_rack", { m: SC, k: 3, js: "overhead spinal_axial", alt: "dumbbell_shoulder_press machine_shoulder_press landmine_press push_press", aka: "ohp, military press, strict press, barbell overhead press, standing press, shoulder press, barbell shoulder press" }),
+  ex("overhead_press", "Overhead Press", "v_push", "front_delts", "triceps side_delts", "barbell squat_rack", { m: SC, k: 3, js: "overhead spinal_axial", alt: "dumbbell_shoulder_press machine_shoulder_press landmine_press push_press", aka: "ohp, military press, strict press, barbell overhead press, standing press, shoulder press, barbell shoulder press, press" }),
   ex("push_press", "Push Press", "v_push", "front_delts triceps", "quads side_delts", "barbell squat_rack", { m: SC, k: 3, js: "overhead spinal_axial", alt: "overhead_press dumbbell_push_press push_jerk", aka: "barbell push press" }),
   ex("dumbbell_shoulder_press", "Dumbbell Shoulder Press", "v_push", "front_delts", "triceps side_delts", "dumbbells", { js: "overhead", alt: "overhead_press machine_shoulder_press landmine_press arnold_press kettlebell_press", aka: "db shoulder press, db ohp, dumbbell overhead press, seated dumbbell press, seated db press" }),
   ex("arnold_press", "Arnold Press", "v_push", "front_delts", "side_delts triceps", "dumbbells", { js: "overhead", alt: "dumbbell_shoulder_press machine_shoulder_press" }),
@@ -237,7 +240,7 @@ export const EXERCISES = deepFreeze([
   ex("landmine_press", "Landmine Press", "v_push", "front_delts chest", "triceps", "landmine", { alt: "dumbbell_shoulder_press incline_bench_press", aka: "half kneeling landmine press, single arm landmine press" }),
   ex("dumbbell_push_press", "Dumbbell Push Press", "v_push", "front_delts triceps", "quads side_delts", "dumbbells", { m: SC, js: "overhead", alt: "push_press dumbbell_shoulder_press dumbbell_thruster", aka: "db push press" }),
   ex("pike_push_up", "Pike Push-Up", "v_push", "front_delts", "triceps upper_back", "", { m: SC, js: "overhead wrist_extension", alt: "dumbbell_shoulder_press handstand_push_up", aka: "pike pushup, elevated pike push up" }),
-  ex("box_pike_push_up", "Box Pike Push-Up", "v_push", "front_delts triceps", "upper_back", "/ plyo_box bench", { m: SC, k: 3, js: "overhead wrist_extension", alt: "pike_push_up handstand_push_up dumbbell_push_press", aka: "feet elevated pike push up, box pike, pike push up on box, hspu progression" }),
+  ex("box_pike_push_up", "Box Pike Push-Up", "v_push", "front_delts triceps", "upper_back", "/ plyo_box bench", { u: "reps", m: SC, k: 3, js: "overhead wrist_extension", alt: "pike_push_up handstand_push_up dumbbell_push_press", aka: "feet elevated pike push up, box pike, pike push up on box, hspu progression" }),
   ex("handstand_push_up", "Handstand Push-Up", "v_push", "front_delts triceps", "upper_back", "", { m: SC, k: 4, js: "overhead wrist_extension spinal_axial", alt: "pike_push_up dumbbell_shoulder_press overhead_press", aka: "hspu, strict handstand push up, kipping handstand push up, wall handstand push up" }),
   // ---------------------------------------------------------------- horizontal pull
   ex("barbell_row", "Barbell Row", "h_pull", "upper_back lats", "biceps rear_delts lower_back", "barbell", { js: "hinge_loaded grip", alt: "dumbbell_row chest_supported_row seated_cable_row pendlay_row t_bar_row", aka: "bent over row, bent over barbell row, bb row, barbell bent over row" }),
@@ -247,8 +250,8 @@ export const EXERCISES = deepFreeze([
   ex("seated_cable_row", "Seated Cable Row", "h_pull", "upper_back lats", "biceps rear_delts", "/ seated_row cable_machine", { k: 1, alt: "chest_supported_row dumbbell_row machine_row barbell_row", aka: "cable row, seated row, low row" }),
   ex("machine_row", "Machine Row", "h_pull", "upper_back lats", "biceps rear_delts", "seated_row", { k: 1, alt: "seated_cable_row chest_supported_row", aka: "chest supported machine row, hammer strength row, plate loaded row" }),
   ex("t_bar_row", "T-Bar Row", "h_pull", "upper_back lats", "biceps rear_delts lower_back", "landmine", { js: "hinge_loaded grip", alt: "barbell_row chest_supported_row", aka: "landmine row" }),
-  ex("inverted_row", "Inverted Row", "h_pull", "upper_back lats", "biceps rear_delts", "/ squat_rack smith_machine rings trx", { m: SC, k: 1, alt: "ring_row dumbbell_row seated_cable_row", aka: "bodyweight row, australian pull up, body row" }),
-  ex("ring_row", "Ring Row", "h_pull", "upper_back lats", "biceps rear_delts", "/ rings trx", { m: SC, k: 1, alt: "inverted_row dumbbell_row band_row", aka: "trx row, suspension row" }),
+  ex("inverted_row", "Inverted Row", "h_pull", "upper_back lats", "biceps rear_delts", "/ squat_rack smith_machine rings trx", { u: "reps", m: SC, k: 1, alt: "ring_row dumbbell_row seated_cable_row", aka: "bodyweight row, australian pull up, body row" }),
+  ex("ring_row", "Ring Row", "h_pull", "upper_back lats", "biceps rear_delts", "/ rings trx", { u: "reps", m: SC, k: 1, alt: "inverted_row dumbbell_row band_row", aka: "trx row, suspension row" }),
   ex("renegade_row", "Renegade Row", "h_pull", "lats upper_back", "abs chest triceps", "dumbbells", { m: SC, js: "wrist_extension", alt: "dumbbell_row plank" }),
   ex("band_row", "Band Row", "h_pull", "upper_back lats", "biceps rear_delts", "bands", { k: 1, u: "reps", alt: "ring_row seated_cable_row", aka: "banded row, resistance band row" }),
   // ---------------------------------------------------------------- vertical pull
@@ -257,31 +260,34 @@ export const EXERCISES = deepFreeze([
   ex("kipping_pull_up", "Kipping Pull-Up", "v_pull", "lats", "biceps upper_back abs", "pullup_bar", { m: C, k: 3, js: "grip kipping", alt: "pull_up jumping_pull_up ring_row", aka: "kip pull up, kipping pullup" }),
   ex("butterfly_pull_up", "Butterfly Pull-Up", "v_pull", "lats", "biceps upper_back abs", "pullup_bar", { m: C, k: 4, js: "grip kipping", alt: "kipping_pull_up pull_up", aka: "butterfly, butterfly pullup" }),
   ex("chest_to_bar_pull_up", "Chest-to-Bar Pull-Up", "v_pull", "lats upper_back", "biceps", "pullup_bar", { m: C, k: 4, js: "grip kipping", alt: "kipping_pull_up pull_up", aka: "chest to bar, c2b, ctb" }),
-  ex("jumping_pull_up", "Jumping Pull-Up", "v_pull", "lats", "biceps upper_back quads", "pullup_bar", { m: C, k: 1, js: "grip", alt: "band_assisted_pull_up ring_row" }),
-  ex("band_assisted_pull_up", "Band-Assisted Pull-Up", "v_pull", "lats", "biceps upper_back", "pullup_bar bands", { m: SC, alt: "pull_up lat_pulldown negative_pull_up", aka: "banded pull up" }),
-  ex("negative_pull_up", "Negative Pull-Up", "v_pull", "lats", "biceps upper_back", "pullup_bar", { alt: "band_assisted_pull_up lat_pulldown", aka: "pull up negative, eccentric pull up" }),
+  ex("jumping_pull_up", "Jumping Pull-Up", "v_pull", "lats", "biceps upper_back quads", "pullup_bar", { m: C, k: 1, js: "grip", alt: "band_assisted_pull_up ring_row", aka: "jumping chest to bar pull up, jumping c2b" }),
+  ex("band_assisted_pull_up", "Band-Assisted Pull-Up", "v_pull", "lats", "biceps upper_back", "pullup_bar bands", { u: "reps", m: SC, alt: "pull_up lat_pulldown negative_pull_up", aka: "banded pull up" }),
+  ex("negative_pull_up", "Negative Pull-Up", "v_pull", "lats", "biceps upper_back", "pullup_bar", { u: "reps", alt: "band_assisted_pull_up lat_pulldown", aka: "pull up negative, eccentric pull up" }),
   ex("assisted_pull_up", "Assisted Pull-Up Machine", "v_pull", "lats", "biceps upper_back", "assisted_pullup_machine", { k: 1, alt: "lat_pulldown band_assisted_pull_up", aka: "assisted pull up, assisted chin up, machine assisted pull up" }),
   ex("lat_pulldown", "Lat Pulldown", "v_pull", "lats", "biceps upper_back", "/ lat_pulldown cable_machine", { k: 1, alt: "pull_up assisted_pull_up band_pulldown straight_arm_pulldown", aka: "pulldown, wide grip pulldown, cable pulldown, close grip pulldown" }),
   ex("band_pulldown", "Band Pulldown", "v_pull", "lats", "biceps", "bands", { k: 1, u: "reps", alt: "lat_pulldown band_assisted_pull_up" }),
   ex("dumbbell_pullover", "Dumbbell Pullover", "v_pull", "lats chest", "triceps", "dumbbells bench", { js: "overhead shoulder_extension", alt: "straight_arm_pulldown lat_pulldown", aka: "pullover, db pullover" }),
   ex("rope_climb", "Rope Climb", "gymnastics", "lats biceps forearms", "upper_back abs", "climbing_rope", { m: C, js: "grip", alt: "pull_up chin_up dead_hang", aka: "legless rope climb" }),
-  ex("bar_muscle_up", "Bar Muscle-Up", "gymnastics", "lats triceps", "chest biceps upper_back abs", "pullup_bar", { m: C, k: 5, js: "kipping grip shoulder_extension", alt: "chest_to_bar_pull_up dip pull_up", aka: "bmu, muscle up" }),
-  ex("ring_muscle_up", "Ring Muscle-Up", "gymnastics", "lats triceps", "chest biceps upper_back abs", "rings", { m: C, k: 5, js: "kipping grip shoulder_extension", alt: "bar_muscle_up ring_dip pull_up", aka: "rmu" }),
+  ex("pull_to_stand", "Rope Pull-to-Stand", "v_pull", "lats biceps forearms", "abs", "climbing_rope", { m: C, k: 1, js: "grip", alt: "rope_climb ring_row jumping_pull_up", aka: "pull to stand, rope pull to stand, lying rope pull up" }),
+  ex("bar_muscle_up", "Bar Muscle-Up", "gymnastics", "lats triceps", "chest biceps upper_back abs", "pullup_bar", { m: C, k: 5, js: "kipping grip shoulder_extension", alt: "chest_to_bar_pull_up dip pull_up", aka: "bmu" }),
+  ex("ring_muscle_up", "Ring Muscle-Up", "gymnastics", "lats triceps", "chest biceps upper_back abs", "rings", { m: C, k: 5, js: "kipping grip shoulder_extension", alt: "bar_muscle_up ring_dip pull_up", aka: "rmu, l sit muscle up, strict muscle up, muscle up" }),
+  ex("muscle_up_transition", "Muscle-Up Transition", "gymnastics", "lats triceps", "chest biceps", "/ rings pullup_bar", { m: C, k: 3, js: "shoulder_extension grip", alt: "ring_muscle_up bar_muscle_up ring_dip", aka: "low ring muscle up transition, low ring transition, jumping muscle up, jumping ring muscle up, jumping bar muscle up, banded muscle up transition" }),
   // ---------------------------------------------------------------- carry / sled
-  ex("farmer_carry", "Farmer's Carry", "carry", "forearms upper_back", "abs", "/ dumbbells kettlebell trap_bar", { m: SC, u: "distance", k: 1, js: "grip", alt: "suitcase_carry front_rack_carry sandbag_carry", aka: "farmers walk, farmer walk, farmers carry, trap bar carry" }),
-  ex("suitcase_carry", "Suitcase Carry", "carry", "abs forearms", "", "/ dumbbells kettlebell", { m: SC, u: "distance", k: 1, js: "grip", alt: "farmer_carry side_plank" }),
-  ex("front_rack_carry", "Front Rack Carry", "carry", "abs upper_back", "forearms", "/ kettlebell dumbbells", { m: SC, u: "distance", k: 1, alt: "farmer_carry sandbag_carry", aka: "kettlebell front rack carry, front rack walk" }),
-  ex("overhead_carry", "Overhead Carry", "carry", "front_delts abs", "side_delts upper_back triceps", "/ dumbbells kettlebell plates", { m: SC, u: "distance", js: "overhead", alt: "farmer_carry front_rack_carry", aka: "overhead walk, waiter walk" }),
-  ex("sandbag_carry", "Sandbag Carry", "carry", "upper_back abs", "biceps forearms quads", "sandbag", { m: SC, u: "distance", k: 1, alt: "farmer_carry front_rack_carry", aka: "bear hug carry, sandbag bear hug carry" }),
+  ex("farmer_carry", "Farmer's Carry", "carry", "forearms upper_back", "abs", "/ dumbbells kettlebell trap_bar", { m: SC, u: "time", k: 1, js: "grip", alt: "suitcase_carry front_rack_carry sandbag_carry", aka: "farmers walk, farmer walk, farmers carry, trap bar carry" }),
+  ex("suitcase_carry", "Suitcase Carry", "carry", "abs forearms", "", "/ dumbbells kettlebell", { m: SC, u: "time", k: 1, js: "grip", alt: "farmer_carry side_plank" }),
+  ex("front_rack_carry", "Front Rack Carry", "carry", "abs upper_back", "forearms", "/ kettlebell dumbbells", { m: SC, u: "time", k: 1, alt: "farmer_carry sandbag_carry", aka: "kettlebell front rack carry, front rack walk" }),
+  ex("overhead_carry", "Overhead Carry", "carry", "front_delts abs", "side_delts upper_back triceps", "/ dumbbells kettlebell plates", { m: SC, u: "time", js: "overhead", alt: "farmer_carry front_rack_carry", aka: "overhead walk, waiter walk" }),
+  ex("sandbag_carry", "Sandbag Carry", "carry", "upper_back abs", "biceps forearms quads", "sandbag", { m: SC, u: "time", k: 1, alt: "farmer_carry front_rack_carry", aka: "bear hug carry, sandbag bear hug carry" }),
+  ex("medicine_ball_carry", "Medicine-Ball Carry", "carry", "upper_back abs", "biceps forearms", "medicine_ball", { m: SC, u: "time", k: 1, alt: "sandbag_carry front_rack_carry farmer_carry", aka: "med ball carry, medicine ball bear hug carry, med ball bear hug carry" }),
   ex("sled_push", "Sled Push", "carry", "quads glutes", "calves", "sled", { m: SC, u: "distance", k: 1, alt: "sled_drag walking_lunge", aka: "prowler push, prowler" }),
   ex("sled_drag", "Sled Drag", "carry", "quads glutes hamstrings", "calves upper_back", "sled", { m: SC, u: "distance", k: 1, alt: "sled_push walking_lunge", aka: "sled pull, backward sled drag, reverse sled drag" }),
   // ---------------------------------------------------------------- core
-  ex("plank", "Plank", "core", "abs", "", "", { u: "time", alt: "dead_bug ab_wheel_rollout hollow_hold side_plank", aka: "front plank, forearm plank" }),
+  ex("plank", "Plank", "core", "abs", "", "", { u: "time", alt: "dead_bug ab_wheel_rollout hollow_hold side_plank", aka: "front plank, forearm plank, plank hold" }),
   ex("side_plank", "Side Plank", "core", "abs", "", "", { u: "time", alt: "suitcase_carry plank pallof_press" }),
   ex("copenhagen_plank", "Copenhagen Plank", "core", "adductors", "abs", "", { u: "time", k: 2, alt: "adductor_machine side_plank", aka: "copenhagen, copenhagen adductor" }),
   ex("ab_wheel_rollout", "Ab Wheel Rollout", "core", "abs", "lats", "ab_wheel", { u: "reps", k: 2, alt: "plank hollow_hold dead_bug", aka: "ab wheel, ab rollout, rollout, ab roller" }),
   ex("hanging_leg_raise", "Hanging Leg Raise", "core", "abs", "forearms", "pullup_bar", { u: "reps", k: 2, js: "grip", alt: "hanging_knee_raise toes_to_bar v_up", aka: "leg raise" }),
-  ex("hanging_knee_raise", "Hanging Knee Raise", "core", "abs", "forearms", "pullup_bar", { m: SC, u: "reps", js: "grip", alt: "hanging_leg_raise sit_up lying_leg_raise", aka: "knee raise, hanging knee tuck, knee tuck" }),
+  ex("hanging_knee_raise", "Hanging Knee Raise", "core", "abs", "forearms", "pullup_bar", { m: SC, u: "reps", js: "grip", alt: "hanging_leg_raise sit_up lying_leg_raise", aka: "knee raise, hanging knee tuck, knee tuck, knees to chest, hanging knees to chest" }),
   ex("toes_to_bar", "Toes-to-Bar", "core", "abs", "lats forearms", "pullup_bar", { m: C, k: 3, js: "grip kipping", alt: "knees_to_elbows hanging_knee_raise v_up ghd_sit_up", aka: "t2b, ttb" }),
   ex("knees_to_elbows", "Knees-to-Elbows", "core", "abs", "lats forearms", "pullup_bar", { m: C, k: 2, js: "grip kipping", alt: "toes_to_bar hanging_knee_raise", aka: "k2e" }),
   ex("cable_crunch", "Cable Crunch", "core", "abs", "", "cable_machine", { js: "spinal_flexion", alt: "crunch ab_wheel_rollout", aka: "kneeling cable crunch, rope crunch" }),
@@ -290,18 +296,20 @@ export const EXERCISES = deepFreeze([
   ex("sit_up", "Sit-Up", "core", "abs", "", "", { m: SC, js: "spinal_flexion", alt: "crunch v_up ghd_sit_up", aka: "situp, abmat sit up" }),
   ex("ghd_sit_up", "GHD Sit-Up", "core", "abs", "quads", "ghd", { m: C, k: 3, js: "spinal_flexion", alt: "sit_up v_up", aka: "ghd situp" }),
   ex("v_up", "V-Up", "core", "abs", "", "", { m: SC, k: 2, js: "spinal_flexion", alt: "sit_up hollow_rock", aka: "v sit" }),
-  ex("lying_leg_raise", "Lying Leg Raise", "core", "abs", "", "", { alt: "hanging_knee_raise dead_bug", aka: "floor leg raise" }),
+  ex("lying_leg_raise", "Lying Leg Raise", "core", "abs", "", "", { alt: "hanging_knee_raise dead_bug", aka: "floor leg raise, seated leg raise" }),
   ex("dead_bug", "Dead Bug", "core", "abs", "", "", { alt: "bird_dog plank", aka: "deadbug" }),
   ex("bird_dog", "Bird Dog", "core", "abs lower_back", "glutes", "", { alt: "dead_bug plank back_extension" }),
   ex("hollow_hold", "Hollow Hold", "core", "abs", "", "", { u: "time", k: 2, alt: "plank dead_bug hollow_rock", aka: "hollow body hold, hollow" }),
+  ex("superman_hold", "Superman Hold", "core", "lower_back glutes", "upper_back", "", { u: "time", alt: "back_extension bird_dog hollow_hold", aka: "superman, superman hold on the ghd" }),
   ex("hollow_rock", "Hollow Rock", "core", "abs", "", "", { m: SC, k: 2, alt: "hollow_hold v_up" }),
   ex("pallof_press", "Pallof Press", "core", "abs", "", "/ cable_machine bands", { alt: "side_plank suitcase_carry dead_bug", aka: "band pallof press, anti rotation press" }),
   ex("russian_twist", "Russian Twist", "core", "abs", "", "", { js: "spinal_flexion", alt: "pallof_press cable_woodchop", aka: "med ball russian twist" }),
   ex("cable_woodchop", "Cable Woodchop", "core", "abs", "front_delts", "/ cable_machine bands", { alt: "pallof_press russian_twist landmine_rotation", aka: "woodchop, wood chop, cable wood chop" }),
   ex("landmine_rotation", "Landmine Rotation", "core", "abs", "front_delts", "landmine", { k: 2, alt: "cable_woodchop russian_twist", aka: "landmine twist, landmine rainbow" }),
-  ex("l_sit", "L-Sit", "core", "abs", "triceps quads", "", { u: "time", k: 3, alt: "hollow_hold hanging_knee_raise", aka: "l sit hold, lsit" }),
+  ex("l_sit", "L-Sit", "core", "abs", "triceps quads", "", { u: "time", k: 3, alt: "hollow_hold hanging_knee_raise", aka: "l sit hold, lsit, seated leg raise hold" }),
   ex("mountain_climber", "Mountain Climber", "core", "abs", "front_delts quads", "", { m: C, js: "wrist_extension", alt: "plank burpee high_knees" }),
   ex("bear_crawl", "Bear Crawl", "core", "abs front_delts", "quads", "", { m: C, u: "distance", js: "wrist_extension", alt: "mountain_climber plank" }),
+  ex("inchworm", "Inchworm", "core", "abs front_delts", "hamstrings chest", "", { m: C, js: "wrist_extension", alt: "bear_crawl wall_walk plank", aka: "walkout, hand walkout, inchworm push up" }),
   ex("turkish_get_up", "Turkish Get-Up", "core", "abs front_delts", "glutes upper_back triceps", "kettlebell", { u: "load_reps", k: 4, js: "overhead", alt: "overhead_carry side_plank", aka: "tgu, get up, kettlebell get up" }),
   // ---------------------------------------------------------------- isolation
   ex("lateral_raise", "Dumbbell Lateral Raise", "isolation", "side_delts", "", "dumbbells", { alt: "cable_lateral_raise band_lateral_raise", aka: "lateral raise, side raise, db lateral raise, side lateral raise, lat raise" }),
@@ -350,9 +358,9 @@ export const EXERCISES = deepFreeze([
   ex("dead_hang", "Dead Hang", "isolation", "forearms", "lats", "pullup_bar", { u: "time", js: "grip", alt: "farmer_carry", aka: "bar hang" }),
   // ---------------------------------------------------------------- plyometrics / HIIT bodyweight
   ex("jump_squat", "Jump Squat", "plyo", "quads glutes", "calves", "", { m: SC, js: "impact", alt: "air_squat box_jump broad_jump", aka: "squat jump, jumping squat" }),
-  ex("box_jump", "Box Jump", "plyo", "quads glutes", "calves", "plyo_box", { m: SC, js: "impact", alt: "jump_squat broad_jump step_up" }),
+  ex("box_jump", "Box Jump", "plyo", "quads glutes", "calves", "plyo_box", { u: "reps", m: SC, js: "impact", alt: "jump_squat broad_jump step_up" }),
   ex("box_jump_over", "Box Jump-Over", "plyo", "quads glutes", "calves", "plyo_box", { m: C, js: "impact", alt: "box_jump dumbbell_box_step_over burpee", aka: "bjo" }),
-  ex("burpee", "Burpee", "plyo", "quads chest", "glutes triceps front_delts abs", "", { m: C, k: 1, js: "impact wrist_extension", alt: "mountain_climber jump_squat push_up", aka: "chest to floor burpee" }),
+  ex("burpee", "Burpee", "plyo", "quads chest", "glutes triceps front_delts abs", "", { m: C, k: 1, js: "impact wrist_extension", alt: "mountain_climber jump_squat push_up", aka: "chest to floor burpee, burpee to a target, target burpee" }),
   ex("step_back_burpee", "Step-Back Burpee", "plyo", "quads chest", "glutes triceps abs", "", { m: C, k: 1, js: "wrist_extension", alt: "burpee push_up mountain_climber", aka: "no jump burpee, step out burpee, scaled burpee" }),
   ex("burpee_broad_jump", "Burpee Broad Jump", "plyo", "quads glutes chest", "hamstrings calves triceps", "", { m: C, k: 2, js: "impact wrist_extension", alt: "burpee broad_jump", aka: "burpee long jump" }),
   ex("lateral_burpee_over_dumbbell", "Lateral Burpee Over Dumbbell", "plyo", "quads chest", "glutes triceps calves", "dumbbells", { m: C, k: 1, js: "impact wrist_extension", alt: "burpee bar_facing_burpee", aka: "burpee over dumbbell, burpee over db, lateral burpee" }),
@@ -367,15 +375,15 @@ export const EXERCISES = deepFreeze([
   ex("high_knees", "High Knees", "plyo", "quads", "calves abs", "", { m: C, u: "time", k: 1, js: "impact", alt: "jumping_jack mountain_climber" }),
   ex("single_under", "Single-Under", "cardio", "calves", "quads front_delts forearms", "jump_rope", { m: C, js: "impact", alt: "jumping_jack double_under", aka: "single unders, jump rope, skipping, su, rope skipping" }),
   ex("double_under", "Double-Under", "cardio", "calves", "quads front_delts forearms", "jump_rope", { m: C, k: 3, js: "impact", alt: "single_under jumping_jack", aka: "du, dubs" }),
-  ex("med_ball_slam", "Ball Slam", "plyo", "lats abs", "front_delts triceps glutes", "slam_ball", { m: C, k: 1, js: "spinal_flexion", alt: "kettlebell_swing burpee", aka: "slam ball, med ball slam, medicine ball slam, slams" }),
-  ex("med_ball_clean", "Medicine Ball Clean", "olympic", "glutes quads", "upper_back", "/ medicine_ball slam_ball", { m: C, k: 2, js: KFD, alt: "wall_ball sandbag_clean kettlebell_swing", aka: "med ball clean, mb clean" }),
+  ex("med_ball_slam", "Ball Slam", "plyo", "lats abs", "front_delts triceps glutes", "slam_ball", { m: C, u: "load_reps", k: 1, js: "spinal_flexion", alt: "kettlebell_swing burpee", aka: "slam ball, med ball slam, medicine ball slam, slams" }),
+  ex("med_ball_clean", "Medicine Ball Clean", "olympic", "glutes quads", "upper_back", "/ medicine_ball slam_ball", { m: C, u: "load_reps", k: 2, js: KFD, alt: "wall_ball sandbag_clean kettlebell_swing", aka: "med ball clean, mb clean" }),
   ex("rotational_med_ball_throw", "Rotational Medicine Ball Throw", "plyo", "abs", "glutes front_delts", "medicine_ball", { m: SC, alt: "cable_woodchop russian_twist", aka: "med ball rotational throw, med ball side throw" }),
-  ex("devil_press", "Devil Press", "olympic", "glutes hamstrings front_delts", "chest triceps upper_back quads", "dumbbells", { m: C, k: 3, js: "overhead hinge_loaded impact wrist_extension", alt: "dumbbell_snatch burpee dumbbell_thruster", aka: "devils press" }),
-  ex("dumbbell_man_maker", "Dumbbell Man Maker", "olympic", "glutes quads front_delts chest", "triceps upper_back hamstrings abs", "dumbbells", { m: C, k: 3, js: "overhead hinge_loaded wrist_extension", alt: "devil_press dumbbell_thruster renegade_row", aka: "man maker, db man maker" }),
+  ex("devil_press", "Devil Press", "olympic", "glutes hamstrings front_delts", "chest triceps upper_back quads", "dumbbells", { m: C, u: "load_reps", k: 3, js: "overhead hinge_loaded impact wrist_extension", alt: "dumbbell_snatch burpee dumbbell_thruster", aka: "devils press" }),
+  ex("dumbbell_man_maker", "Dumbbell Man Maker", "olympic", "glutes quads front_delts chest", "triceps upper_back hamstrings abs", "dumbbells", { m: C, u: "load_reps", k: 3, js: "overhead hinge_loaded wrist_extension", alt: "devil_press dumbbell_thruster renegade_row", aka: "man maker, db man maker" }),
   ex("battle_rope", "Battle Rope Waves", "cardio", "front_delts", "forearms abs", "battle_rope", { m: C, u: "time", js: "grip", alt: "assault_bike_cal ski_cal", aka: "battle ropes, rope waves, battle rope slam" }),
   ex("shuttle_run", "Shuttle Run", "cardio", "quads hamstrings", "glutes calves", "", { m: C, u: "distance", js: "impact", alt: "sprint high_knees row_cal", aka: "shuttle sprint, suicides, beep test" }),
   ex("sprint", "Sprint", "cardio", "hamstrings glutes", "quads calves", "/ outdoor_route track treadmill", { m: C, u: "distance", k: 2, js: "impact", alt: "hill_sprint assault_bike_cal row_cal shuttle_run", aka: "sprint interval, 100m sprint, 200m sprint" }),
-  ex("hill_sprint", "Hill Sprint", "cardio", "glutes hamstrings", "quads calves", "outdoor_route", { m: C, u: "distance", k: 2, js: "impact", alt: "sprint sled_push", aka: "hill repeat" }),
+  ex("hill_sprint", "Hill Sprint", "cardio", "glutes hamstrings", "quads calves", "outdoor_route", { m: C, u: "time", k: 2, js: "impact", alt: "sprint sled_push", aka: "hill repeat" }),
   // ---------------------------------------------------------------- olympic lifting + implements
   ex("power_clean", "Power Clean", "olympic", "glutes hamstrings quads", "upper_back lower_back", "barbell", { m: SC, js: "wrist_extension hinge_loaded grip", alt: "hang_power_clean dumbbell_hang_clean kettlebell_clean", aka: "barbell power clean" }),
   ex("hang_power_clean", "Hang Power Clean", "olympic", "glutes hamstrings", "upper_back quads", "barbell", { m: SC, k: 3, js: "wrist_extension grip", alt: "power_clean dumbbell_hang_clean kettlebell_clean", aka: "hpc, hang clean" }),
@@ -383,29 +391,30 @@ export const EXERCISES = deepFreeze([
   ex("hang_squat_clean", "Hang Squat Clean", "olympic", "quads glutes", "upper_back hamstrings", "barbell", { m: SC, js: `${KFD} wrist_extension`, alt: "hang_power_clean squat_clean" }),
   ex("power_snatch", "Power Snatch", "olympic", "glutes hamstrings upper_back", "quads side_delts lower_back", "barbell", { m: SC, k: 5, js: "overhead wrist_extension hinge_loaded", alt: "hang_power_snatch dumbbell_snatch kettlebell_snatch" }),
   ex("hang_power_snatch", "Hang Power Snatch", "olympic", "glutes hamstrings upper_back", "side_delts quads", "barbell", { m: SC, js: "overhead wrist_extension", alt: "power_snatch dumbbell_snatch", aka: "hang snatch, hps" }),
-  ex("squat_snatch", "Squat Snatch", "olympic", "quads glutes upper_back", "hamstrings side_delts abs", "barbell", { m: SC, k: 5, js: `overhead ${KFD} wrist_extension`, alt: "power_snatch overhead_squat", aka: "snatch, full snatch" }),
-  ex("clean_and_jerk", "Clean and Jerk", "olympic", "quads glutes front_delts", "hamstrings upper_back triceps", "barbell", { m: SC, k: 5, js: `overhead wrist_extension ${KFD}`, alt: "power_clean push_jerk dumbbell_clean_and_jerk", aka: "c&j, cj, clean & jerk, ground to overhead, gto" }),
+  ex("squat_snatch", "Squat Snatch", "olympic", "quads glutes upper_back", "hamstrings side_delts abs", "barbell", { m: SC, k: 5, js: `overhead ${KFD} wrist_extension`, alt: "power_snatch overhead_squat", aka: "snatch, full snatch, hang squat snatch" }),
+  ex("clean_and_jerk", "Clean and Jerk", "olympic", "quads glutes front_delts", "hamstrings upper_back triceps", "barbell", { m: SC, k: 5, js: `overhead wrist_extension ${KFD}`, alt: "power_clean push_jerk dumbbell_clean_and_jerk", aka: "c&j, cj, clean & jerk, ground to overhead, gto, power clean and jerk" }),
   ex("push_jerk", "Push Jerk", "olympic", "front_delts triceps", "quads glutes", "barbell squat_rack", { m: SC, js: "overhead spinal_axial", alt: "push_press split_jerk", aka: "jerk" }),
   ex("split_jerk", "Split Jerk", "olympic", "front_delts triceps", "quads glutes", "barbell squat_rack", { m: SC, k: 5, js: "overhead spinal_axial", alt: "push_jerk push_press" }),
-  ex("cluster", "Cluster", "olympic", "quads glutes front_delts", "hamstrings triceps upper_back", "barbell", { m: C, k: 5, js: `overhead ${KFD} wrist_extension`, alt: "thruster squat_clean", aka: "squat clean thruster" }),
+  ex("cluster", "Cluster", "olympic", "quads glutes front_delts", "hamstrings triceps upper_back", "barbell", { m: C, u: "load_reps", k: 5, js: `overhead ${KFD} wrist_extension`, alt: "thruster squat_clean", aka: "squat clean thruster" }),
   ex("dumbbell_snatch", "Dumbbell Snatch", "olympic", "glutes hamstrings", "front_delts side_delts upper_back", "dumbbells", { m: SC, k: 2, js: "overhead", alt: "kettlebell_snatch power_snatch american_kettlebell_swing", aka: "db snatch, alternating dumbbell snatch, single arm db snatch" }),
   ex("dumbbell_hang_clean", "Dumbbell Hang Clean", "olympic", "glutes hamstrings", "upper_back quads biceps", "dumbbells", { m: SC, k: 2, alt: "hang_power_clean kettlebell_clean", aka: "db hang clean, db power clean, dumbbell power clean" }),
-  ex("dumbbell_clean_and_jerk", "Dumbbell Clean and Jerk", "olympic", "glutes quads front_delts", "hamstrings triceps", "dumbbells", { m: C, k: 3, js: "overhead", alt: "clean_and_jerk dumbbell_hang_clean dumbbell_push_press", aka: "db clean and jerk, db c&j, dumbbell ground to overhead" }),
+  ex("dumbbell_clean_and_jerk", "Dumbbell Clean and Jerk", "olympic", "glutes quads front_delts", "hamstrings triceps", "dumbbells", { m: C, u: "load_reps", k: 3, js: "overhead", alt: "clean_and_jerk dumbbell_hang_clean dumbbell_push_press", aka: "db clean and jerk, db c&j, dumbbell ground to overhead" }),
   ex("kettlebell_snatch", "Kettlebell Snatch", "olympic", "glutes hamstrings", "front_delts upper_back", "kettlebell", { m: SC, k: 3, js: "overhead grip", alt: "dumbbell_snatch american_kettlebell_swing", aka: "kb snatch" }),
   ex("kettlebell_clean", "Kettlebell Clean", "olympic", "glutes hamstrings", "upper_back biceps", "kettlebell", { m: SC, k: 2, alt: "dumbbell_hang_clean kettlebell_swing", aka: "kb clean" }),
   ex("kettlebell_clean_and_press", "Kettlebell Clean and Press", "olympic", "glutes front_delts", "hamstrings triceps", "kettlebell", { m: SC, k: 2, js: "overhead", alt: "dumbbell_clean_and_jerk kettlebell_press", aka: "kb clean and press" }),
-  ex("sandbag_clean", "Sandbag Clean", "olympic", "glutes hamstrings", "upper_back quads biceps", "sandbag", { m: C, k: 2, js: "hinge_loaded", alt: "sandbag_over_shoulder power_clean kettlebell_clean" }),
+  ex("sandbag_clean", "Sandbag Clean", "olympic", "glutes hamstrings", "upper_back quads biceps", "sandbag", { m: C, u: "load_reps", k: 2, js: "hinge_loaded", alt: "sandbag_over_shoulder power_clean kettlebell_clean" }),
   // ---------------------------------------------------------------- gymnastics
   ex("handstand_walk", "Handstand Walk", "gymnastics", "front_delts", "triceps abs upper_back", "", { m: C, u: "distance", k: 5, js: "overhead wrist_extension", alt: "wall_walk bear_crawl handstand_hold", aka: "handstand walking, hs walk" }),
   ex("handstand_hold", "Handstand Hold", "gymnastics", "front_delts", "triceps abs", "", { u: "time", k: 3, js: "overhead wrist_extension", alt: "pike_push_up wall_walk", aka: "wall handstand, handstand" }),
+  ex("handstand_shoulder_tap", "Handstand Shoulder Tap", "gymnastics", "front_delts", "triceps abs upper_back", "", { m: C, k: 4, js: "overhead wrist_extension", alt: "handstand_hold wall_walk bear_crawl", aka: "handstand shoulder taps, wall facing shoulder tap, hs shoulder tap" }),
   ex("wall_walk", "Wall Walk", "gymnastics", "front_delts", "triceps abs upper_back", "", { m: C, k: 3, js: "overhead wrist_extension", alt: "handstand_hold pike_push_up bear_crawl", aka: "wall climb" }),
   // ---------------------------------------------------------------- cardio: running + machines
   ex("run", "Run", "cardio", "quads hamstrings calves", "glutes", "/ outdoor_route track treadmill", { m: CARDIO, js: "impact", alt: "treadmill_run bike_erg rower elliptical", aka: "running, jog, jogging, easy run, outdoor run, road run" }),
   ex("treadmill_run", "Treadmill Run", "cardio", "quads hamstrings calves", "glutes", "treadmill", { m: CARDIO, js: "impact", alt: "run incline_walk elliptical", aka: "treadmill, treadmill running" }),
   ex("incline_walk", "Incline Treadmill Walk", "cardio", "calves glutes", "hamstrings quads", "treadmill", { m: CARDIO, u: "time", alt: "walk stair_climber", aka: "incline walk, treadmill walk" }),
-  ex("walk", "Walk", "cardio", "calves", "quads glutes", "", { m: CARDIO, alt: "incline_walk bike_erg", aka: "walking, brisk walk, hike, hiking" }),
+  ex("walk", "Walk", "cardio", "calves", "quads glutes", "", { m: CARDIO, alt: "incline_walk bike_erg", aka: "walking, brisk walk, hike, hiking, recovery walk" }),
   ex("rower", "Rowing Machine", "cardio", "upper_back lats quads", "hamstrings glutes biceps", "rower", { m: CARDIO, k: 2, alt: "ski_erg bike_erg assault_bike", aka: "row, rowing, rower, erg, row erg, concept 2 row, indoor rowing, row meters" }),
-  ex("row_cal", "Row (calories)", "cardio", "upper_back lats quads", "hamstrings glutes", "rower", { m: C, u: "calories", k: 2, alt: "ski_cal assault_bike_cal bike_cal", aka: "row calories, calorie row, cal row, row for calories" }),
+  ex("row_cal", "Row (calories)", "cardio", "upper_back lats quads", "hamstrings glutes", "rower", { m: C, u: "calories", k: 2, alt: "ski_cal assault_bike_cal bike_cal", aka: "row calories, calorie row, cal row, row for calories, rowing calories" }),
   ex("ski_erg", "SkiErg", "cardio", "lats triceps", "abs upper_back", "ski_erg", { m: CARDIO, k: 2, alt: "rower assault_bike", aka: "ski erg, ski, skiing, ski meters" }),
   ex("ski_cal", "Ski (calories)", "cardio", "lats triceps", "abs", "ski_erg", { m: C, u: "calories", k: 2, alt: "row_cal assault_bike_cal", aka: "ski calories, calorie ski, cal ski, ski erg calories" }),
   ex("assault_bike", "Air Bike", "cardio", "quads", "front_delts hamstrings glutes", "assault_bike", { m: CARDIO, u: "time", alt: "bike_erg rower ski_erg", aka: "assault bike, echo bike, airdyne, fan bike" }),
@@ -439,7 +448,7 @@ const SPLIT = {
   vup: "v up", rollout: "roll out", pullthrough: "pull through",
 };
 const JOIN = { "dead lift": "deadlift", "dumb bell": "dumbbell", "kettle bell": "kettlebell", "bar bell": "barbell" };
-const STOP = new Set(["and", "the", "a", "an", "of", "with", "to", "on", "for", "in", "x", "kg", "lb", "km", "min", "sec"]);
+const STOP = new Set(["and", "the", "a", "an", "of", "with", "to", "on", "for", "in", "x", "kg", "lb", "km", "min", "sec", "meter", "metre"]);
 
 function singular(t) {
   if (t === "calves") return "calf";
@@ -635,6 +644,139 @@ export function searchExercises(query, { equipment = null, modality = null, limi
   results.sort((a, b) => b.s - a.s || a.i - b.i);
   const n = !limit || limit === Infinity ? results.length : limit;
   return results.slice(0, n).map((r) => r.e);
+}
+
+// ------------------------------------------------------------------ measures (CONTRACT-v3, Agent A)
+/**
+ * How a set is counted. Exercise.unit maps onto it: load_reps / reps → "reps", time → "time" (seconds per set),
+ * distance → "distance" (metres per set), calories → "calories".
+ */
+export const MEASURES = Object.freeze(["reps", "time", "distance", "calories"]);
+const UNIT_MEASURE = Object.freeze({ load_reps: "reps", reps: "reps", time: "time", distance: "distance", calories: "calories" });
+/** Equipment that is itself the load (an exercise using it is loaded even without free weights or machines). */
+const LOAD_TOOLS = new Set(["sandbag", "sled", "medicine_ball", "wall_ball", "slam_ball"]);
+const posNum = (x) => {
+  const n = typeof x === "number" ? x : x == null || x === "" ? NaN : Number(x);
+  return Number.isFinite(n) && n > 0 ? n : null;
+};
+const resolveExercise = (x) => (x && typeof x === "object" ? x : typeof x === "string" ? getExercise(x) || findExercise(x) : null);
+
+/**
+ * Default measure of an exercise: "reps" | "time" | "distance" | "calories" (unknown exercises: "reps").
+ * Carries, planks, holds and hangs are "time"; sled work, crawls, handstand walks and sprints "distance".
+ * @param {object|string|null|undefined} exerciseOrId Exercise, id or free-text name
+ * @returns {"reps"|"time"|"distance"|"calories"}
+ */
+export function measureOf(exerciseOrId) {
+  return UNIT_MEASURE[resolveExercise(exerciseOrId)?.unit] ?? "reps";
+}
+
+/**
+ * Measure of one plan item (StrengthItem / CondItem) or logged set. The field it carries wins, so a plan may give
+ * a carry in metres or a sled push in seconds: a time exercise uses durationSec, else distanceM; a distance
+ * exercise distanceM, else durationSec; a reps exercise keeps "reps" when reps is set, else durationSec /
+ * distanceM / calories. Without any field the exercise's default (measureOf) applies.
+ * @param {object|null|undefined} item { exerciseId?, name?, reps?, durationSec?, distanceM?, calories? }
+ * @param {object|string} [exerciseOrId] overrides item.exerciseId / item.name for the lookup
+ * @returns {"reps"|"time"|"distance"|"calories"}
+ */
+export function itemMeasure(item, exerciseOrId) {
+  const def = measureOf(exerciseOrId ?? item?.exerciseId ?? item?.name);
+  const sec = posNum(item?.durationSec) != null, m = posNum(item?.distanceM) != null, cal = posNum(item?.calories) != null;
+  const reps = item?.reps != null && String(item.reps).trim() !== "";
+  if (def === "time") return sec || !m ? "time" : "distance";
+  if (def === "distance") return m || !sec ? "distance" : "time";
+  if (def === "calories" && cal) return "calories";
+  if (reps) return "reps";
+  return sec ? "time" : m ? "distance" : cal ? "calories" : def;
+}
+
+/**
+ * The per-set amount an item or set carries for a measure: reps, durationSec, distanceM or calories (null when absent).
+ * @param {object|null|undefined} obj
+ * @param {"reps"|"time"|"distance"|"calories"} measure
+ * @returns {number|string|null}
+ */
+export function amountOf(obj, measure) {
+  const key = { time: "durationSec", distance: "distanceM", calories: "calories" }[measure] || "reps";
+  const v = obj?.[key];
+  return v == null || v === "" ? null : v;
+}
+
+/**
+ * Display an amount in its measure: 40 → "40 s", 90 → "1:30 min", 120 → "2 min"; 20 → "20 m", 1200 → "1.2 km";
+ * 12 → "12 cal"; reps as given ("8-12"). null / empty → "—".
+ * @param {number|string|null|undefined} value
+ * @param {"reps"|"time"|"distance"|"calories"} measure
+ * @returns {string}
+ */
+export function formatAmount(value, measure) {
+  if (value == null || value === "") return "—";
+  if (measure === "reps") return String(value);
+  const n = Number(value);
+  if (!Number.isFinite(n)) return String(value);
+  if (measure === "time") {
+    const s = Math.round(n);
+    if (s < 90) return `${s} s`;
+    return s % 60 === 0 ? `${s / 60} min` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} min`;
+  }
+  if (measure === "distance") return n >= 1000 ? `${Math.round(n / 100) / 10} km` : `${Math.round(n)} m`;
+  if (measure === "calories") return `${Math.round(n)} cal`;
+  return String(value);
+}
+
+const AMOUNT_RE = /^\s*(\d+(?:\.\d+)?)(?:\s*(?:-|–|to)\s*(\d+(?:\.\d+)?))?\s*(s|sec|secs|seconds?|min|mins|minutes?|m|metres?|meters?)?\s*$/i;
+/**
+ * Read an amount written in a reps field: "40s", "30-45 s", "1 min", "20 m" (any exercise), or a bare number
+ * ≥ 10 ("30-45", "40") when `measure` is "time" / "distance" (older plans and logs put seconds there). A bare small
+ * number ("1" on a carry) is not an amount. Ranges keep their low end as `value` (minutes → seconds).
+ * @param {unknown} text
+ * @param {string} [measure] the item's measure, for unit-less numbers
+ * @returns {{ measure: "time"|"distance", value: number, hi: number|null }|null}
+ */
+export function parseAmount(text, measure) {
+  const m = AMOUNT_RE.exec(String(text ?? ""));
+  if (!m) return null;
+  const unit = (m[3] || "").toLowerCase();
+  const lo = Number(m[1]), hi = m[2] != null ? Number(m[2]) : null;
+  if (!unit) return (measure === "time" || measure === "distance") && lo >= 10 ? { measure, value: lo, hi } : null;
+  if (/^m(et(re|er)s?)?$/.test(unit)) return { measure: "distance", value: Math.round(lo), hi: hi == null ? null : Math.round(hi) };
+  const k = unit.startsWith("min") ? 60 : 1;
+  return { measure: "time", value: Math.round(lo * k), hi: hi == null ? null : Math.round(hi * k) };
+}
+
+/**
+ * What one plan item (or logged set) prescribes per set, for display: its measure, the amount (reps string or
+ * number, seconds, metres, calories) and the text ("8-12", "40 s", "30-45 s", "20 m", "—"). A time / distance item
+ * without durationSec / distanceM falls back to an amount written in reps (parseAmount), else "—" (never reps).
+ * @param {object|null|undefined} item
+ * @param {object|string} [exerciseOrId]
+ * @returns {{ measure: "reps"|"time"|"distance"|"calories", value: number|string|null, text: string }}
+ */
+export function itemAmount(item, exerciseOrId) {
+  const measure = itemMeasure(item, exerciseOrId);
+  let value = amountOf(item, measure);
+  if (value == null && (measure === "time" || measure === "distance")) {
+    const p = parseAmount(item?.reps, measure);
+    if (p && p.measure === measure) {
+      const unit = measure === "time" ? "s" : "m";
+      return { measure, value: p.value, text: p.hi != null && p.hi !== p.value ? `${p.value}-${p.hi} ${unit}` : formatAmount(p.value, measure) };
+    }
+  }
+  return { measure, value, text: formatAmount(value, measure) };
+}
+
+/**
+ * True when the exercise moves an external load (free weights, machines, sandbag, sled, medicine / wall / slam ball),
+ * so a set needs a kg value; false for bodyweight-only movements (pull-up, plank, push-up) and unknown exercises.
+ * @param {object|string|null|undefined} exerciseOrId
+ * @returns {boolean}
+ */
+export function usesExternalLoad(exerciseOrId) {
+  const ex = resolveExercise(exerciseOrId);
+  if (!ex) return false;
+  const ids = [...(ex.equipment?.all || []), ...(ex.equipment?.any || [])];
+  return ids.some((id) => LOAD_TOOLS.has(id) || ["free_weights", "machines"].includes(EQUIPMENT[id]?.group));
 }
 
 function deepFreeze(o) {

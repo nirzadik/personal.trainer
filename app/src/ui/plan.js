@@ -520,7 +520,7 @@ export function mountPlan(el, ctx) {
   }
 
   function prescription(it, kind) {
-    if (kind === "strength") return [`${it.sets} × ${it.reps}`, it.targetRir != null ? `@ RIR ${it.targetRir}` : null].filter(Boolean).join(" ");
+    if (kind === "strength") return [`${it.sets} × ${safe(() => ctx.catalog.itemAmount(it).text, null) ?? it.reps}`, it.targetRir != null ? `@ RIR ${it.targetRir}` : null].filter(Boolean).join(" ");
     return [it.reps ? `${it.reps} reps` : null, it.calories ? `${it.calories} cal` : null, it.distanceM ? `${it.distanceM} m` : null, it.durationSec ? `${it.durationSec} s` : null].filter(Boolean).join(" · ");
   }
 
@@ -833,11 +833,16 @@ export function mountPlan(el, ctx) {
           groupCounts[it.supersetGroup] = (groupCounts[it.supersetGroup] || 0) + 1;
           tag = `${it.supersetGroup}${groupCounts[it.supersetGroup]}`;
         }
-        const rx = [`${it.sets} × ${it.reps}`, it.targetRir != null ? `@ RIR ${it.targetRir}` : null].filter(Boolean).join(" ");
+        // time / distance exercises (carries, holds, sleds): "3 × 40 s" / "3 × 20 m", never reps (CONTRACT-v3)
+        const amount = safe(() => ctx.catalog.itemAmount(it), null);
+        const timed = amount?.measure === "time" || amount?.measure === "distance";
+        const rx = [`${it.sets} × ${timed ? amount.text : it.reps}`, it.targetRir != null ? `@ RIR ${it.targetRir}` : null].filter(Boolean).join(" ");
         const extra = [it.everySec ? `every ${fmtRest(it.everySec)}` : it.restSec ? `rest ${fmtRest(it.restSec)}` : null, it.tempo ? `tempo ${it.tempo}` : null].filter(Boolean).join(" · ");
         const target = withTargets ? safe(() => ctx.core.nextTarget(ctx.data.sessions, it, { today: ctx.today() }), null) : null;
         const tLoad = target?.loadKg ?? it.loadKg ?? null;
-        const tReps = target?.reps ?? null;
+        const tAmt = target?.durationSec != null ? ctx.catalog.formatAmount(target.durationSec, "time")
+          : target?.distanceM != null ? ctx.catalog.formatAmount(target.distanceM, "distance") : null;
+        const tReps = timed ? tAmt ?? (amount.value != null ? amount.text : null) : target?.reps ?? null;
         const alts = (it.alternatives || []).map((id) => exerciseName(ctx.catalog, id)).filter(Boolean);
         const swapBtn = swapControl(sw, it);
         const bw = tLoad == null && isBodyweight(it.exerciseId);
@@ -853,7 +858,7 @@ export function mountPlan(el, ctx) {
             withTargets || tLoad != null ? h("div", { class: "lift-target", title: target?.reason || "" },
               h("span", { class: "target-label" }, "Target"),
               h("span", { class: "target-val num" }, tLoad != null ? `${fmtKg(tLoad)}` : bw ? "BW" : "—", tLoad != null ? h("span", { class: "target-unit" }, "kg") : null),
-              tReps != null ? h("span", { class: "target-reps num" }, `× ${tReps}`) : h("span", { class: "target-reps num" }, tLoad == null && !bw ? "pick a load" : `× ${it.reps}`),
+              tReps != null ? h("span", { class: "target-reps num" }, `× ${tReps}`) : h("span", { class: "target-reps num" }, tLoad == null && !bw ? "pick a load" : `× ${timed ? amount.text : it.reps}`),
             ) : null,
             swapBtn,
           ) : null,
@@ -862,10 +867,11 @@ export function mountPlan(el, ctx) {
     );
   }
 
-  /** No barbell, dumbbell, kettlebell or machine in its equipment: the target is bodyweight, not "pick a load". */
+  /** No barbell, dumbbell, kettlebell, machine or load tool (sandbag, sled, med ball) in its equipment: the target is bodyweight, not "pick a load". */
   function isBodyweight(exerciseId) {
     const ex = safe(() => ctx.catalog.getExercise(exerciseId), null);
     if (!ex) return false;
+    if (typeof ctx.catalog.usesExternalLoad === "function") return !safe(() => ctx.catalog.usesExternalLoad(ex), true);
     const ids = [...(ex.equipment?.all || []), ...(ex.equipment?.any || [])];
     return !ids.some((id) => ["free_weights", "machines"].includes(ctx.catalog.EQUIPMENT?.[id]?.group));
   }

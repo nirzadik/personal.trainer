@@ -116,6 +116,7 @@ export function workoutDraft(ctx, plan, workout) {
 
 /**
  * What a draft is missing before it can be saved without the form (loads for loaded lifts, reps for AMRAP sets,
+ * seconds / metres for timed or distance exercises,
  * a run without distance and time). Empty when "Done as planned" can save it directly.
  * @param {any} draft
  * @returns {string[]}
@@ -123,7 +124,11 @@ export function workoutDraft(ctx, plan, workout) {
 export function missingForDirectSave(draft) {
   const out = [];
   for (const ex of draft?.strength || []) {
-    if ((ex.sets || []).some((st) => st.reps == null)) out.push(`reps for ${ex.name}`);
+    // time / distance exercises (carries, holds, sleds) need seconds / metres, never reps
+    const measure = ex.target?.measure;
+    if (measure === "time" && (ex.sets || []).some((st) => st.durationSec == null)) out.push(`the time for ${ex.name}`);
+    else if (measure === "distance" && (ex.sets || []).some((st) => st.distanceM == null)) out.push(`the distance for ${ex.name}`);
+    else if (measure !== "time" && measure !== "distance" && (ex.sets || []).some((st) => st.reps == null)) out.push(`reps for ${ex.name}`);
     else if ((ex.sets || []).some((st) => !st.bodyweight && st.loadKg == null)) out.push(`a load for ${ex.name}`);
   }
   if (draft?.run && !draft.run.distanceKm && !draft.run.durationSec) out.push("the run distance");

@@ -17,6 +17,7 @@ import { checkToolSpec } from "./prompts/tools.js";
 import { ALLOWED_HEADING, PLAN_PROMPT_MARKER, PROFILE_HEADING, REPAIR_PROMPT_MARKER, RUN_CAPS_HEADING, compactPlan } from "./prompts/plan.js";
 import { SUMMARY_PROMPT_MARKER } from "./prompts/summary.js";
 import { COMMENT_PROMPT_MARKER } from "./prompts/comment.js";
+import { measureOf } from "./catalog.js";
 
 /**
  * Exercise ids the mock falls back to when neither the prompt nor the catalog lists any.
@@ -250,8 +251,11 @@ function pickFrom(byPattern, pattern, variant, used) {
 
 function strengthItem(id, byPattern, pattern, main, heavy = false) {
   const alternatives = (byPattern[pattern] ?? []).filter((x) => x !== id).slice(0, 2);
+  const measure = measureOf(id); // planks, carries, holds: seconds; sleds: metres (CONTRACT-v3), never reps
+  const timed = measure === "time" || measure === "distance";
   return {
-    exerciseId: id, name: titleCase(id), sets: heavy ? 4 : 3, reps: main ? "5" : "8-12", targetRir: 2, loadKg: null,
+    exerciseId: id, name: titleCase(id), sets: heavy ? 4 : 3, reps: timed ? null : main ? "5" : "8-12",
+    durationSec: measure === "time" ? 30 : null, distanceM: measure === "distance" ? 20 : null, targetRir: 2, loadKg: null,
     restSec: heavy ? 210 : main ? 150 : 75, heavy, progression: main ? "linear" : "double", incrementKg: main ? 2.5 : 2, tempo: null,
     notes: heavy ? "ramp: bar×8, 50%×5, 70%×3, 85%×1" : "", alternatives, supersetGroup: null,
   };

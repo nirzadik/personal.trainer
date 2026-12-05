@@ -15,6 +15,7 @@ import {
 } from "./prompts/chat.js";
 import { PLAN_BUDGETS, buildPlanPrompt, buildRepairPrompt, expandPlan, formatPaces, normalizePlanBlock } from "./prompts/plan.js";
 import { progressionDigest } from "./progress.js";
+import { swapMeasureFields } from "./swap.js";
 import { SUMMARY_STALE_AFTER, buildSummaryPrompt, composeSummary, parseSummary } from "./prompts/summary.js";
 import { buildCommentPrompt, clampWords } from "./prompts/comment.js";
 
@@ -334,10 +335,17 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       if (b?.kind !== "strength" || !Array.isArray(b.items)) continue;
       for (const item of b.items) {
         const target = attempt(() => C.nextTarget(sessionsAsc, item, { today: t }));
-        if (isPlainObject(target)) item.target = { loadKg: target.loadKg ?? null, reps: target.reps ?? null, note: target.note ?? target.reason ?? "" };
+        if (isPlainObject(target)) item.target = { loadKg: target.loadKg ?? null, reps: target.reps ?? null, ...timedTarget(target), note: target.note ?? target.reason ?? "" };
       }
     }
     return w;
+  }
+  /** durationSec / distanceM of a time / distance target (carries, holds, sleds), only when set (CONTRACT-v3). */
+  function timedTarget(target) {
+    return {
+      ...(target.durationSec != null ? { durationSec: target.durationSec } : {}),
+      ...(target.distanceM != null ? { distanceM: target.distanceM } : {}),
+    };
   }
   function strengthItems(plan) {
     const map = new Map();
@@ -356,7 +364,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
     for (const item of items) {
       if (out.length >= max) break;
       const target = attempt(() => C.nextTarget(sessionsAsc, item, { today: t }));
-      if (isPlainObject(target)) out.push({ exerciseId: item.exerciseId, loadKg: target.loadKg ?? null, reps: target.reps ?? null, note: clip(target.note ?? "", 90) });
+      if (isPlainObject(target)) out.push({ exerciseId: item.exerciseId, loadKg: target.loadKg ?? null, reps: target.reps ?? null, ...timedTarget(target), note: clip(target.note ?? "", 90) });
     }
     return out;
   }
@@ -631,7 +639,8 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
             throw new Error(`${ex.id} isn't possible with the equipment at ${w.locationId || "this location"}${Array.isArray(subs) && subs.length ? `; allowed swaps: ${subs.join(", ")}` : ""}`);
           }
           const old = item.exerciseId;
-          item.alternatives = [old, ...(Array.isArray(item.alternatives) ? item.alternatives : [])].filter((x, i, a) => x && x !== ex.id && a.indexOf(x) === i).slice(0, 4);
+          if (isStrength) Object.assign(item, attempt(() => swapMeasureFields(item, ex, cat), {}) ?? {}); // reps ↔ seconds / metres
+          item.alternatives =[old, ...(Array.isArray(item.alternatives) ? item.alternatives : [])].filter((x, i, a) => x && x !== ex.id && a.indexOf(x) === i).slice(0, 4);
           item.exerciseId = ex.id;
           item.name = ex.name;
           if (isStrength && numOr(ch.loadKg) === undefined) item.loadKg = null; // recalibrate on the new exercise
@@ -651,6 +660,14 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
           const v = clampInt(ch.reps, 1, 500, item.reps);
           if (v !== item.reps) { parts.push(`${nameOf(item)} ${item.reps ?? "?"}→${v} reps`); item.reps = v; }
         }
+      }
+      // seconds / metres per set for timed exercises (carries, holds, sleds; CONTRACT-v3): the amount replaces reps
+      for (const [key, unit, max] of [["durationSec", "s", 3600], ["distanceM", "m", 10000]]) {
+        const amt = numOr(ch[key]);
+        if (amt === undefined || !(amt > 0)) continue;
+        const v = clampInt(amt, 1, max, item[key]);
+        if (v !== item[key]) { parts.push(`${nameOf(item)} ${item[key] ?? "?"}→${v} ${unit}`); item[key] = v; }
+        if (isStrength) item.reps = null;
       }
       const rir = numOr(ch.targetRir);
       if (rir !== undefined && isStrength) {
@@ -975,7 +992,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         const stats = attempt(() => C.exerciseStats(sortSessionsAsc(all), id));
         return {
           label: `Read ${ex?.name ?? id} history`,
-          result: { exerciseId: id, count: matching.length, sessions: matching.slice(0, limit).map(line), stats: compactStats(stats) },
+          result: { exerciseId: id, count: matching.length, sessions: matching.slice(0, limit).map(line), stats: compactStats(stats, attempt(() => cat.measureOf?.(id)) ?? "reps") },
         };
       }
       const list = ((await store.sessions.list({ ...query, limit })) ?? []).filter(inRange).slice(0, limit);
@@ -1918,7 +1935,7 @@ export function sameSessionContent(a, b) {
   if (!isPlainObject(a) || !isPlainObject(b)) return false;
   if (a.date !== b.date || a.type !== b.type || (a.status ?? "done") !== (b.status ?? "done")) return false;
   const key = (s) => JSON.stringify({
-    st: (s.strength ?? []).map((e) => [e?.exerciseId ?? e?.name ?? null, (e?.sets ?? []).map((x) => [x?.type ?? "work", x?.loadKg ?? null, x?.reps ?? null, x?.rir ?? null])]),
+    st: (s.strength ?? []).map((e) => [e?.exerciseId ?? e?.name ?? null, (e?.sets ?? []).map((x) => [x?.type ?? "work", x?.loadKg ?? null, x?.reps ?? null, x?.rir ?? null, x?.durationSec ?? null, x?.distanceM ?? null])]),
     run: s.run ? [s.run.runType ?? null, s.run.distanceKm ?? null, s.run.durationSec ?? null] : null,
     cond: (s.conditioning ?? []).map((c) => [c?.format ?? null, c?.description ?? "", c?.result?.rounds ?? null, c?.result?.reps ?? null, c?.result?.timeSec ?? null, c?.result?.calories ?? null]),
   });
@@ -1939,9 +1956,9 @@ function sessionLabel(s) {
   return `Logged · ${clip(s.title, 30)}${detail ? ` · ${detail}` : ""}`;
 }
 
-function compactStats(stats) {
+function compactStats(stats, measure = "reps") {
   if (!isPlainObject(stats)) return null;
-  const last = isPlainObject(stats.last) ? `${stats.last.date ?? ""} ${fmtSets(stats.last.sets)}`.trim() : stats.last ?? null;
+  const last = isPlainObject(stats.last) ? `${stats.last.date ?? ""} ${fmtSets(stats.last.sets, measure)}`.trim() : stats.last ?? null;
   return {
     exposures: Array.isArray(stats.exposures) ? stats.exposures.length : stats.exposures ?? null,
     last,

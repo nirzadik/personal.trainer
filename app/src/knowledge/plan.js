@@ -72,7 +72,7 @@ Gym and CrossFit warnings: HEAVY_MISSING (a strength workout without a heavy lif
 ### 3.1 Dose
 - **Hard sets per muscle per week** (fractional: 1 prime mover, 0.5 synergist; ≤4 RIR; warm-ups don't count): novice 6-10, intermediate 10-20, minimum effective 4-6; priority muscles up to ~20; maintenance 4-6 when running or conditioning is the priority. Add sets only to priority muscles.
 - **Per session:** 4-7 exercises, 2-4 hard sets each (heavy lifts 3-5). Each muscle ≥2×/week once there are ≥2 strength sessions.
-- **Reps:** heavy lifts 3-6 (§3.2); other compounds 6-12; isolations 10-20; single-leg, core and carries 8-15. **Novices:** compounds 5-10, never below 5; stable, simple variants; the same A/B exercises every week.
+- **Reps:** heavy lifts 3-6 (§3.2); other compounds 6-12; isolations 10-20; single-leg and core 8-15. **Timed and distance exercises are never dosed in reps:** carries, planks, holds and hangs get "durationSec" per set (carries 30-60 s, planks 20-60 s); sleds, crawls and handstand walks get "distanceM" (sled 10-30 m). **Novices:** compounds 5-10, never below 5; stable, simple variants; the same A/B exercises every week.
 - **RIR:** most sets 1-3; heavy lifts ~2; the last isolation set 0-1; novices 2-3; never 0 RIR on squats, deadlifts or rows.
 - **Rest:** heavy lifts 180-300 s; other compounds 120-180 s; isolations 60-90 s; superset pairs 60-90 s on each exercise.
 - Full ROM, emphasizing the stretched position (RDL, deep squat, incline curl, overhead triceps).
@@ -107,7 +107,7 @@ Mark 1-2 main compounds per strength workout "heavy": true. They build strength;
 
 ### 3.6 Loads and progression
 - **Use each lift's provided next target as given** (progression, effort, feedback and the layoff discount are already applied). Without one: logged loads for the same exercise, else known lifts, else loadKg null + targetRir 3 + a calibration note. A new or substituted exercise is re-calibrated.
-- **progression:** "linear" for novice heavy lifts (fixed reps, load up each exposure); "double" for others and accessories (reps up to the top of the range, then load); "rpe" for intermediate+ heavy lifts; "none" for mobility and carries.
+- **progression:** "linear" for novice heavy lifts (fixed reps, load up each exposure); "double" for others and accessories (reps up to the top of the range, then load); "rpe" for intermediate+ heavy lifts; "none" for mobility. Carries and holds use "double" on time (seconds up in 5-10 s steps, then load; the app's target gives both).
 - **incrementKg:** barbell lower 2.5-5, barbell upper 1-2.5, dumbbells the next available step (usually 2-2.5), machines the stack step, bodyweight 0 (progress reps or tempo).
 - **Stall flag** (no e1RM gain over 3-4 exposures, adherence ≥80%), in order: (1) sleep, deficit, stress, technique: hold; (2) fatigued → deload; (3) fresh → +1 set or one more exposure; (4) change the rep scheme (5s → 3s, or heavy/medium/light); (5) after 2+ stalled blocks → a close variant.
 - **Hybrid volume:** at ≥3 runs or ≥30 km/week, or ≥2 conditioning sessions/week, keep lower-body hard sets at ~6-12 per muscle (2-3 sets per exercise, 3-8 reps at RIR 2-3). Upper body stays normal.

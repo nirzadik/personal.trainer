@@ -28,6 +28,14 @@ Roughly most to least loadable. Mark options in the profile **YES**, **SUB** (su
 | **Carry / core** | farmer's/trap-bar carry, cable crunch, hanging leg raise, ab wheel, Pallof | suitcase/front-rack carry, weighted dead bug | plank, side plank, dead bug, hollow, bird dog, band Pallof |
 | **Isolation** | leg extension, cable fly, cable lateral raise, pushdown, calf machines | DB lateral raise, fly, curls, overhead extension, single-leg calf | band lateral raise/curl/pushdown, calf raise off a step |
 
+**How each exercise is counted** (prescribe, log and progress in this unit, never as reps):
+- **Time (seconds per set):** carries (farmer's, suitcase, front-rack, overhead, sandbag, med-ball), planks and side planks, hollow / superman / L-sit / wall-sit / handstand holds, dead hangs, hill sprints. Prescribe "3 × 40 s @ 24 kg"; log `24x40s`.
+- **Distance (metres per set):** sled push / drag (fixed distance, progress load), bear crawls, handstand walks, shuttle runs and sprints. Prescribe "4 × 20 m @ 100 kg"; log `100x20m`.
+- **Calories:** erg pieces programmed for calories (row, ski, air bike). Rower and ski erg otherwise by distance, bikes and stair climbers by time.
+- **Reps:** everything else, including bodyweight moves (push-ups, pull-ups, box jumps) and loaded CrossFit moves (wall balls, KB swings, thrusters).
+
+Time / distance progression: add 5 s or m per set (10 once past 30) up to ~1.5 × the starting dose, then add load and return to the start.
+
 **Home gym priorities:** adjustable dumbbells (heavy enough to row for ~10), adjustable bench, doorway pull-up bar, bands. Usual gaps: knee flexion (sliders/Nordics) and quad isolation.
 
 ## 2. Picking exercises for a plan

@@ -116,7 +116,7 @@ Reply in the user's language; exercise names in English in files (the tracker's 
 |---|---|
 | `init` | Create the data folder (never overwrites) |
 | `status` | Date, recent sessions, check-in due |
-| `log "Bench Press" 80x8@2 80x8@2 [--date] [--session W2-D1] [--warmup 40x10]` | Append sets (`LOADxREPS@RIR`, `*N`, `bw`, `bw+10`) |
+| `log "Bench Press" 80x8@2 80x8@2 [--date] [--session W2-D1] [--warmup 40x10]` | Append sets (`LOADxREPS@RIR`, `*N`, `bw`, `bw+10`; carries / holds in seconds `24x40s`, sleds in metres `100x20m`) |
 | `session --status done --readiness 4 --srpe 8 --duration 60 --notes "..."` | Session row (`missed` + `--reason`) |
 | `body 81.4 [--waist 84]` | Bodyweight |
 | `e1rm 100 5 --rir 2` | Estimated 1RM |

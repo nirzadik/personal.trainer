@@ -5,6 +5,7 @@ import {
   clip, compactJson, compactValue, fmtDuration, fmtNum, fmtPace, formatSessionCompact,
   isPlainObject, joinSections, selectNotes, truncateBytes, utf8Bytes,
 } from "./util.js";
+import { itemAmount } from "../catalog.js";
 
 /** Byte budgets of the snapshot sections (the total is capped separately). */
 export const CONTEXT_BUDGETS = Object.freeze({
@@ -19,15 +20,19 @@ export const CONTEXT_BUDGETS = Object.freeze({
 
 /**
  * Text lines for one strength item, e.g.
- * "- back_squat (Back squat): 3×5 @RIR 2, rest 180s → target 102.5 kg × 5 (+2.5 kg) | alt front_squat".
+ * "- back_squat (Back squat): 3×5 @RIR 2, rest 180s → target 102.5 kg × 5 (+2.5 kg) | alt front_squat";
+ * a time / distance item: "- farmer_carry: 3×40s @RIR 2 → target 24 kg × 50s".
  * @param {object} item StrengthItem (optionally with `target` = core.nextTarget result)
  * @returns {string}
  */
 export function formatStrengthItem(item) {
   if (!isPlainObject(item)) return "";
   const name = item.name && item.name.toLowerCase() !== String(item.exerciseId).replace(/_/g, " ") ? ` (${clip(item.name, 40)})` : "";
+  // time / distance exercises (carries, holds, sleds) are dosed in seconds / metres per set, never reps (CONTRACT-v3)
+  const amount = itemAmount(item);
+  const timed = amount.measure === "time" || amount.measure === "distance";
   const dose = [
-    `${item.sets ?? "?"}×${item.reps ?? "?"}`,
+    `${item.sets ?? "?"}×${timed ? amount.text.replace(/ (s|m|min)$/, "$1") : item.reps ?? "?"}`,
     item.targetRir !== null && item.targetRir !== undefined ? `@RIR ${item.targetRir}` : null,
     item.loadKg ? `${fmtNum(item.loadKg)} kg planned` : null,
   ].filter(Boolean).join(" ");
@@ -40,7 +45,10 @@ export function formatStrengthItem(item) {
   const t = item.target;
   if (isPlainObject(t) && (t.loadKg !== undefined || t.reps !== undefined || t.note)) {
     const hasLoad = t.loadKg !== null && t.loadKg !== undefined;
-    const tl = hasLoad ? `${fmtNum(t.loadKg)} kg${t.reps ? ` × ${t.reps}` : ""}` : `${t.reps ? `${t.reps} reps, ` : ""}no load yet`;
+    const tAmt = t.durationSec ? `${t.durationSec}s` : t.distanceM ? `${t.distanceM}m` : null;
+    const tl = tAmt
+      ? `${hasLoad ? `${fmtNum(t.loadKg)} kg` : "no load yet"} × ${tAmt}`
+      : hasLoad ? `${fmtNum(t.loadKg)} kg${t.reps ? ` × ${t.reps}` : ""}` : `${t.reps ? `${t.reps} reps, ` : ""}no load yet`;
     line += ` → target ${tl}${t.note ? ` (${clip(t.note, 90)})` : ""}`;
   }
   if (item.notes) line += ` — ${clip(item.notes, 80)}`;
