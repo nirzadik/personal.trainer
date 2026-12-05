@@ -289,6 +289,58 @@ export function buildContextSnapshot(data, { maxBytes = 26000 } = {}) {
   return joinSections(sections, maxBytes);
 }
 
+/** Notes that mention a distance, a time or strides ("3.6 km easy + 4 strides", "20 min"). */
+const NOTE_NUMBERS_RE = /\b\d+(?:[.,]\d+)?\s*(?:km|k|mi|m|min|mins|minutes|sec|s)\b|\b\d+\s*(?:x\s*)?strides?\b/i;
+
+/**
+ * What the post-workout review may ask about (v3 §B): data that is missing or ambiguous in a logged session, in
+ * plain words, so the coach asks only about real gaps. Pure; never invents values. At most 5 lines.
+ * - a run without time or without distance, or without any effort measure (RPE or average HR);
+ * - run numbers that are only in the notes (e.g. a 3.6 km part next to strides) when the run has no parts;
+ * - strength work sets with reps but no RIR, or a loaded exercise without a load;
+ * - a metcon without a result; a partial session whose notes don't say what was left out.
+ * @param {object} session
+ * @param {{ plannedWorkout?: object|null }} [opts]
+ * @returns {string[]}
+ */
+export function reviewGaps(session, { plannedWorkout = null } = {}) {
+  if (!isPlainObject(session) || session.status === "missed") return [];
+  const out = [];
+  const notes = String(session.notes ?? "").trim();
+  const r = isPlainObject(session.run) ? session.run : null;
+  if (r) {
+    if (r.distanceKm && !r.durationSec) out.push("run: no time, so no pace");
+    if (r.durationSec && !r.distanceKm) out.push("run: no distance");
+    if (!r.rpe && !r.avgHr && !session.sessionRpe) out.push("run: no effort measure (RPE or average HR)");
+    const hasParts = Array.isArray(r.parts) && r.parts.length > 0;
+    const m = notes.match(NOTE_NUMBERS_RE);
+    if (!hasParts && m) out.push(`run: the notes mention "${clip(m[0], 20)}", which is not in the run data (maybe a part of the run, e.g. easy km before strides)`);
+  }
+  const plannedRir = new Map();
+  for (const b of Array.isArray(plannedWorkout?.blocks) ? plannedWorkout.blocks : []) {
+    for (const it of Array.isArray(b?.items) ? b.items : []) if (it?.exerciseId) plannedRir.set(it.exerciseId, it.targetRir ?? null);
+  }
+  const noRir = [];
+  const noLoad = [];
+  for (const ex of Array.isArray(session.strength) ? session.strength.filter(isPlainObject) : []) {
+    const work = (Array.isArray(ex.sets) ? ex.sets : []).filter((st) => isPlainObject(st) && st.type !== "warmup");
+    const name = clip(ex.name || ex.exerciseId || "an exercise", 30);
+    if (work.length && work.some((st) => st.reps != null) && work.every((st) => st.rir == null || st.rir === "")
+      && (plannedRir.get(ex.exerciseId) != null || !plannedWorkout)) noRir.push(name);
+    if (work.length && work.every((st) => st.reps != null && st.loadKg == null && !st.bodyweight)) noLoad.push(name);
+  }
+  if (noRir.length) out.push(`no RIR on ${noRir.slice(0, 2).join(", ")}${noRir.length > 2 ? ` (+${noRir.length - 2} more)` : ""}`);
+  if (noLoad.length) out.push(`no load on ${noLoad.slice(0, 2).join(", ")}${noLoad.length > 2 ? ` (+${noLoad.length - 2} more)` : ""}`);
+  for (const c of Array.isArray(session.conditioning) ? session.conditioning.filter(isPlainObject).slice(0, 2) : []) {
+    const res = isPlainObject(c.result) ? c.result : {};
+    if (![res.rounds, res.reps, res.timeSec, res.calories].some((v) => v != null && v !== "") && !res.completed) {
+      out.push(`metcon (${c.format || "conditioning"}): no result (rounds, reps or time)`);
+    }
+  }
+  if (session.status === "partial" && !notes) out.push("saved as partial, and the notes don't say what was left out or why");
+  return out.slice(0, 5);
+}
+
 /**
  * Context snapshot for the post-workout review (coach.reviewWorkout): the session just logged with its feedback,
  * app-computed next targets, the agreed plan's remaining (changeable) and done (locked) workouts, the progression
@@ -309,6 +361,7 @@ export function buildContextSnapshot(data, { maxBytes = 26000 } = {}) {
  * @param {object[]} [data.wellness]
  * @param {object} [data.trainingSummary]
  * @param {string} [data.pacesText]
+ * @param {string[]} [data.gaps] reviewGaps(session) (computed here when omitted)
  * @param {{ maxBytes?: number }} [opts]
  * @returns {string}
  */
@@ -330,6 +383,7 @@ export function buildReviewSnapshot(data, { maxBytes = 26000 } = {}) {
   const remaining = Array.isArray(d.remaining) ? d.remaining.filter(isPlainObject) : [];
   const done = Array.isArray(d.doneWorkouts) ? d.doneWorkouts.filter(isPlainObject) : [];
   const plan = isPlainObject(d.plan) ? d.plan : null;
+  const gaps = Array.isArray(d.gaps) ? d.gaps.filter((g) => typeof g === "string" && g.trim()) : reviewGaps(s, { plannedWorkout: d.plannedWorkout });
   const sections = [
     { title: "Today", body: `${d.today ?? "?"} (${d.weekday ?? ""})` },
     { title: "Owner profile (JSON)", body: truncateBytes(profileForPrompt(d.profile, "chat"), B.profile) },
@@ -338,9 +392,14 @@ export function buildReviewSnapshot(data, { maxBytes = 26000 } = {}) {
     { title: "Workout just logged", body: formatSessionCompact(s, { notesChars: 300, commentChars: 0 }), maxBytes: 3000 },
     { title: "Planned version of it", body: isPlainObject(d.plannedWorkout) ? formatWorkout(d.plannedWorkout) : "", maxBytes: 3000 },
     { title: "Owner feedback (how each part felt)", body: fbLines.length ? fbLines.join("\n") : "None given." },
+    {
+      title: "Possible logging gaps (found by the app; ask about at most 2, only where the answer changes the log)",
+      body: gaps.length ? gaps.map((g) => `- ${clip(g, 200)}`).join("\n") : "None found.",
+      maxBytes: 1200,
+    },
     { title: "Next targets (computed by the app after this session, feedback included; quote as given)", body: targetLines.join("\n"), maxBytes: 2500 },
     {
-      title: `Remaining workouts of plan ${plan?.id ?? ""} (not done: the only ones update_plan_workout may change)`,
+      title: `Remaining workouts of plan ${plan?.id ?? ""} (not done: the only ones update_plan_workout may change; rotation order, the first is up next)`,
       body: plan ? (remaining.length ? remaining.map(formatWorkout).join("\n\n") : "None: this was the last workout of the week.") : "No agreed plan.",
       maxBytes: 9000,
     },

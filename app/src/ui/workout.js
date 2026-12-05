@@ -959,7 +959,7 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
     saving = true;
     actionsEl.querySelectorAll("button").forEach((b) => { b.disabled = true; });
     try {
-      await saveLoggedSession(ctx, input, { view: true, review: true });
+      await saveLoggedSession(ctx, input, { view: true, review: true, source: "workout" });
       finished = true;
       discardLiveDraft(live.planId, live.workoutId);
       sheet.close();
