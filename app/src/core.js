@@ -1,7 +1,7 @@
 // Pure training logic (owner: Agent A). See CONTRACT.md §5.2.
 // No DOM, no platform calls. Strength progression / e1RM / stall rules are a faithful port of
 // .claude/skills/personal-trainer/scripts/trainer.py (proved by tests/core.test.mjs).
-import { EXERCISES, EQUIPMENT, getExercise, findExercise, expandEquipment, equipmentCheck } from "./catalog.js";
+import { EXERCISES, EQUIPMENT, getExercise, findExercise, expandEquipment, equipmentCheck, measureOf, itemMeasure, usesExternalLoad } from "./catalog.js";
 
 // ================================================================== numbers & dates
 const num = (x) => (typeof x === "number" ? (Number.isFinite(x) ? x : null) : x == null || x === "" ? null : Number.isFinite(Number(x)) ? Number(x) : null);
@@ -318,6 +318,8 @@ function painNote(session) {
  *   rpe_increase | rpe_hold | rpe_reduce | no_progression | feedback_hold | feedback_reduce | pain_protocol.
  *   reps is a string ("8", "9/9/8", "AMRAP").
  *   flags may contain "effort_overshoot", "pain", "layoff", "feedback_easy", "feedback_fine", "feedback_hard".
+ *   Time / distance items (catalog.itemMeasure: carries, planks, holds, sled work) return `reps: null` plus
+ *   `durationSec` / `distanceM` (the other one null), see timedNextTarget; extra reasons add_time | add_distance.
  */
 export function nextTarget(sessions, item, { today } = {}) {
   const day = today || todayISO();
@@ -332,6 +334,9 @@ export function nextTarget(sessions, item, { today } = {}) {
   const result = (loadKg, reps, reason, notes) => ({ loadKg: loadKg == null ? null : clean(loadKg), reps: String(reps), note: notes.filter(Boolean).join(" "), reason, flags });
 
   const ex = exposuresDetailed(sessions, id);
+  // carries, holds, sled work…: counted in seconds or metres per set, never reps (CONTRACT-v3)
+  const measure = itemMeasure(item, id || undefined);
+  if (measure === "time" || measure === "distance") return timedNextTarget(ex, item, { id, measure, day, inc, model, targetRir });
   if (!ex.length) {
     return result(num(item?.loadKg), prescribed, "no_history",
       [`No history yet. Calibrate: work up to a load that leaves ~3 RIR at ${lo ?? "the prescribed"} reps; log it and progress from there.`]);
@@ -476,13 +481,122 @@ export function nextTarget(sessions, item, { today } = {}) {
   }
 }
 
+/** Sled work is progressed by load at a fixed lane length (no distance steps). */
+const FIXED_DISTANCE = new Set(["sled_push", "sled_drag"]);
+/** Step for time (s) / distance (m) progression: 5 below 30, else 10. */
+const timedStep = (v) => (v < 30 ? 5 : 10);
+/** Ceiling before load goes up: 1.5 × the prescribed amount (rounded to the step); sleds stay at the prescribed distance. */
+function timedCap(measure, target, id) {
+  if (measure === "distance" && FIXED_DISTANCE.has(id)) return target;
+  const step = timedStep(target);
+  return Math.max(target, Math.round((target * 1.5) / step) * step);
+}
+const timedValue = (s, measure) => num(measure === "time" ? s?.durationSec : s?.distanceM);
+
+/**
+ * nextTarget for a time / distance item (carry, plank, hold, hang, sled): double progression on the amount, then
+ * load. All sets at the prescribed amount → +5-10 s (or m) per set up to 1.5 × the prescription, then +incrementKg
+ * and back to the prescription (sleds: load only, the distance stays). Below the prescription → repeat; twice at the
+ * same load → −~7 % load. Bodyweight holds at the ceiling → a harder variation or added load. Layoff discount,
+ * effort overshoot, pain and owner feedback apply as for reps. An old set without seconds / metres (e.g. `reps: 1`
+ * on a carry) is never read as an amount: the target repeats the prescription and asks to log the time.
+ * @returns {{ loadKg: number|null, reps: null, durationSec: number|null, distanceM: number|null, note: string, reason: string, flags: string[] }}
+ */
+function timedNextTarget(ex, item, { id, measure, day, inc, model, targetRir }) {
+  const flags = [];
+  const unit = measure === "time" ? "s" : "m";
+  const per = measure === "time" ? "time" : "distance";
+  const fmtV = (v) => (v == null ? "the planned " + per : `${fmtN(v)} ${unit}`);
+  const out = (loadKg, value, reason, notes) => ({
+    loadKg: loadKg == null ? null : clean(loadKg), reps: null,
+    durationSec: measure === "time" ? (value == null ? null : Math.round(value)) : null,
+    distanceM: measure === "distance" ? (value == null ? null : Math.round(value)) : null,
+    note: notes.filter(Boolean).join(" "), reason, flags,
+  });
+  let target = num(measure === "time" ? item?.durationSec : item?.distanceM);
+  const planned = num(item?.loadKg);
+  if (!ex.length) {
+    return out(planned, target, "no_history", [`No history yet. Pick a load you can ${measure === "time" ? "hold" : "move"} for ${fmtV(target)} per set with good posture (~2 RIR); log the ${measure === "time" ? "seconds" : "metres"} and progress from there.`]);
+  }
+  if (model === "none") return out(planned, target, "no_progression", [`No progression rule: use the prescribed load and ${per}.`]);
+  const last = ex[ex.length - 1];
+  const loaded = last.sets.filter((s) => !s.bodyweight && num(s.loadKg) > 0);
+  const topLoad = loaded.length ? Math.max(...loaded.map((s) => num(s.loadKg))) : null;
+  const added = Math.max(0, ...last.sets.map((s) => num(s.loadKg) || 0));
+  const vals = last.sets.map((s) => timedValue(s, measure)).filter((v) => v != null && v > 0);
+  const rirs = last.sets.map((s) => num(s.rir)).filter((x) => x != null);
+  const minRir = rirs.length ? Math.min(...rirs) : null;
+  const daysAgo = daysBetween(last.date, day) ?? 0;
+  const pain = painNote(last.session);
+  const notes = [];
+  const load = topLoad ?? (added || null);
+  if (!vals.length) {
+    return out(load ?? planned, target, "repeat", [`Last time's ${measure === "time" ? "seconds" : "metres"} weren't logged: repeat ${load != null ? `${fmtN(load)} kg` : "it"} for ${fmtV(target)} per set and log the ${per}.`]);
+  }
+  if (target == null) target = Math.max(...vals);
+  const step = timedStep(target);
+  const cap = timedCap(measure, target, id);
+  const minV = Math.min(...vals);
+  if (daysAgo >= 21) {
+    flags.push("layoff");
+    const factor = daysAgo < 42 ? 0.85 : 0.75;
+    const next = topLoad != null ? roundTo(topLoad * factor, inc) : load;
+    return out(next, target, "layoff", [`Layoff of ${daysAgo} days: ${topLoad != null ? `restart at ~${fmtN(next)} kg (${Math.round(factor * 100)}%)` : "ease back in"} for ${fmtV(target)}, ~3 RIR, fewer sets.`]);
+  }
+  const overshoot = minRir != null && minRir < targetRir - 1;
+  if (overshoot) { flags.push("effort_overshoot"); notes.push(`Effort note: a set reached RIR ${fmtN(minRir)} vs target ${fmtN(targetRir)}. Hold before adding.`); }
+  if (pain) { flags.push("pain"); notes.push(`Pain was noted (${pain}): the pain protocol (traffic light) overrides this progression suggestion.`); }
+  const fb = last.feedback ?? null;
+  const prevFb = ex.length >= 2 ? ex[ex.length - 2].feedback ?? null : null;
+  if (fb) flags.push(`feedback_${fb}`);
+  if (fb === "hard" && pain) return out(load, minV, "pain_protocol", [`Felt hard and pain was noted (${pain}): follow the pain protocol: no progression; less load, ${per} or a variation.`]);
+  if (fb === "hard" && prevFb === "hard") {
+    if (topLoad != null) {
+      let next = roundTo(topLoad * 0.925, inc);
+      if (!(next < topLoad)) next = clean(topLoad - inc);
+      return out(Math.max(0, next), target, "feedback_reduce", [`Felt hard twice in a row at ${fmtN(topLoad)} kg: drop ~5-10% to ${fmtN(next)} kg for ${fmtV(target)}.`, ...notes]);
+    }
+    const shorter = Math.max(step, minV - step);
+    return out(load, shorter, "feedback_reduce", [`Felt hard twice in a row: shorten to ${fmtV(shorter)} per set and rebuild.`, ...notes]);
+  }
+  if (fb === "hard") return out(load, minV, "feedback_hold", [`Felt hard last time: hold ${load != null ? `${fmtN(load)} kg for ` : ""}${fmtV(minV)} before progressing.`, ...notes]);
+  if (overshoot) return out(load, Math.min(minV, cap), "effort_hold", notes);
+  const easy = fb === "easy" && !pain;
+  if (minV >= cap || (easy && minV >= target && minV >= cap - step)) {
+    if (topLoad != null) {
+      const next = inc ? roundTo(topLoad + inc, inc) : topLoad;
+      return out(next, target, "add_load", [`All sets reached ${fmtV(minV)}: ${fmtN(next)} kg (+${fmtN(inc)}) and back to ${fmtV(target)}.`, ...notes]);
+    }
+    return out(load, cap, "add_load", [`All sets reached ${fmtV(minV)}: add load (vest or plate) or a harder variation, then go back to ${fmtV(target)}.`, ...notes]);
+  }
+  if (minV >= target || (easy && minV >= target - step)) {
+    const next = Math.min(cap, Math.max(target, minV) + step);
+    return out(load, next, measure === "time" ? "add_time" : "add_distance", [`${load != null ? `Stay at ${fmtN(load)} kg, ` : ""}${fmtV(next)} per set (+${step} ${unit}; at ${fmtV(cap)} add load).`, ...notes]);
+  }
+  if (ex.length >= 2 && topLoad != null) {
+    const p = ex[ex.length - 2].sets;
+    const pLoad = Math.max(...p.map((s) => (s.bodyweight ? 0 : num(s.loadKg) || 0)));
+    const pVals = p.map((s) => timedValue(s, measure)).filter((v) => v != null && v > 0);
+    if (pLoad === topLoad && pVals.length && Math.min(...pVals) < target) {
+      const next = roundTo(topLoad * 0.93, inc);
+      return out(next, target, "reduce", [`Short of ${fmtV(target)} twice at ${fmtN(topLoad)} kg: drop to ~${fmtN(next)} kg and rebuild.`, ...notes]);
+    }
+  }
+  return out(load, target, "repeat", [`Repeat ${load != null ? `${fmtN(load)} kg ` : ""}and aim for ${fmtV(target)} on every set.`, ...notes]);
+}
+
 /** trainer.py fmt_sets with ×: "100×5,5,4@1 / 90×8" */
-function fmtSets(sets) {
+function fmtSets(sets, measure = "reps") {
   const out = [];
   let cur, reps = [];
+  const timed = measure === "time" || measure === "distance";
   for (const s of sets) {
     const load = s.bodyweight ? (num(s.loadKg) ? `BW${num(s.loadKg) > 0 ? "+" : ""}${num(s.loadKg)}` : "BW") : String(num(s.loadKg) ?? "-");
-    const rep = `${s.reps}${hasRir(s) ? `@${num(s.rir)}` : ""}`;
+    // time / distance sets: "24×40s,40s" / "60×20m"; an old reps-only set of a timed exercise shows "—" (never reps)
+    const sec = num(s.durationSec), dist = num(s.distanceM);
+    const amt = measure === "reps" && s.reps != null ? `${s.reps}` : measure === "distance" && dist != null ? `${dist}m`
+      : sec != null ? `${sec}s` : dist != null ? `${dist}m` : timed ? "—" : `${s.reps}`;
+    const rep = `${amt}${hasRir(s) ? `@${num(s.rir)}` : ""}`;
     if (load === cur) reps.push(rep);
     else { if (cur !== undefined) out.push(`${cur}×${reps.join(",")}`); cur = load; reps = [rep]; }
   }
@@ -529,19 +643,23 @@ function stallFatigue(series) {
  * @returns {{ exposures: number, last: {date: string, sessionId: string|null, sets: object[], display: string}|null,
  *   bestE1rm: number|null, trend: Array<{date: string, e1rm: number|null, reliability: string}>,
  *   flag: null|"stall"|"fatigue", flags: string[] }} bestE1rm uses reliable estimates only; flag is "fatigue"
- *   when both stall and fatigue apply (flags lists both).
+ *   when both stall and fatigue apply (flags lists both). Time / distance exercises (catalog.measureOf) have no
+ *   e1RM: bestE1rm null, trend e1rm null, no flags; display shows seconds / metres ("24×40s,40s").
  */
 export function exerciseStats(sessions, exerciseId) {
   const ex = exposuresDetailed(sessions, exerciseId);
+  // Time / distance exercises (carries, holds, sleds) have no e1RM: an old `reps: 1` carry set is not a 1RM.
+  const measure = measureOf(exerciseId);
+  const timed = measure === "time" || measure === "distance";
   // Trend and stall/fatigue flags compare like with like: a rep test (a last set taken to "max reps, 1 in reserve")
   // is judged on its regular sets, or the normal sessions after it would read as fatigue. bestE1rm keeps the test.
-  const series = ex.map((x) => sessionE1rmRaw(withoutRepTest(x.sets)));
-  const reliable = ex.map((x) => sessionE1rmRaw(x.sets)).filter((p) => !unreliable(p.tag)).map((p) => p.value);
+  const series = ex.map((x) => (timed ? { value: 0, tag: "none" } : sessionE1rmRaw(withoutRepTest(x.sets))));
+  const reliable = timed ? [] : ex.map((x) => sessionE1rmRaw(x.sets)).filter((p) => !unreliable(p.tag)).map((p) => p.value);
   const flags = stallFatigue(series);
   const last = ex.length ? ex[ex.length - 1] : null;
   return {
     exposures: ex.length,
-    last: last ? { date: last.date, sessionId: last.sessionId, sets: last.sets, display: fmtSets(last.sets) } : null,
+    last: last ? { date: last.date, sessionId: last.sessionId, sets: last.sets, display: fmtSets(last.sets, measure) } : null,
     bestE1rm: reliable.length ? r1(Math.max(...reliable)) : null,
     trend: ex.map((x, i) => ({ date: x.date, e1rm: series[i].tag === "none" ? null : r1(series[i].value), reliability: series[i].tag })),
     flag: flags.includes("fatigue") ? "fatigue" : flags.includes("stall") ? "stall" : null,
@@ -555,9 +673,11 @@ const NON_CONTINUOUS = new Set(["intervals", "strides", "hills", "fartlek"]);
  * PRs set by a session versus prior sessions: strength e1RM (reliable estimates only, never on a first
  * exposure, as trainer.py `log`), reps-at-load (when no e1RM PR for that lift; bodyweight sets count by
  * added load), run distance, and run pace (continuous runs vs prior runs of 90-115 % of the distance).
+ * Time / distance exercises (carries, holds, sleds) never give e1RM or reps PRs; instead "time_at_load" /
+ * "distance_at_load" (more seconds / metres than ever at the same load; value in s / m, loadKg set).
  * @param {object} session Session
  * @param {object[]} priorSessions Session[] (the session itself is skipped by id)
- * @returns {Array<{exerciseId: string|null, kind: "e1rm"|"reps_at_load"|"distance"|"pace", value: number, previous: number, loadKg?: number}>}
+ * @returns {Array<{exerciseId: string|null, kind: "e1rm"|"reps_at_load"|"time_at_load"|"distance_at_load"|"distance"|"pace", value: number, previous: number, loadKg?: number}>}
  */
 export function detectPrs(session, priorSessions) {
   if (!session || session.status === "missed") return [];
@@ -570,8 +690,21 @@ export function detectPrs(session, priorSessions) {
     byEx.set(id, [...(byEx.get(id) || []), ...(entry.sets || []).filter((s) => !isWarmup(s))]);
   }
   for (const [id, sets] of byEx) {
-    const cur = sessionE1rmRaw(sets);
     const hist = exposuresDetailed(prior, id);
+    const measure = measureOf(id);
+    if (measure === "time" || measure === "distance") {
+      const key = (s) => `${s.bodyweight ? "bw" : ""}${num(s.loadKg) ?? 0}`;
+      const best = new Map();
+      for (const x of hist) for (const s of x.sets) { const v = timedValue(s, measure); if (v > 0) best.set(key(s), Math.max(best.get(key(s)) ?? 0, v)); }
+      let cand = null;
+      for (const s of sets) {
+        const prev = best.get(key(s)), v = timedValue(s, measure);
+        if (prev && v > prev && (!cand || (num(s.loadKg) ?? 0) > cand.loadKg)) cand = { exerciseId: id, kind: measure === "time" ? "time_at_load" : "distance_at_load", value: v, previous: prev, loadKg: num(s.loadKg) ?? 0 };
+      }
+      if (cand) prs.push(cand);
+      continue;
+    }
+    const cur = sessionE1rmRaw(sets);
     let hadE1rmPr = false;
     if (!unreliable(cur.tag)) {
       const prev = Math.max(0, ...hist.map((x) => sessionE1rmRaw(x.sets)).filter((p) => !unreliable(p.tag)).map((p) => p.value));
@@ -1184,10 +1317,11 @@ const muscleLabel = (m) => String(m).replace(/_/g, " ");
 
 /**
  * Validate a Plan against the schema, catalog, owner profile and recent history.
- * errors: SCHEMA, UNKNOWN_EXERCISE, EQUIPMENT_MISSING, DISLIKED_EXERCISE, WORKOUT_COUNT, TOO_LONG,
+ * errors: SCHEMA (incl. a time / distance strength item without durationSec / distanceM), UNKNOWN_EXERCISE,
+ *   EQUIPMENT_MISSING, DISLIKED_EXERCISE, WORKOUT_COUNT, TOO_LONG,
  *   RUN_RAMP (planned km > max(base × 1.1, base + 3), base = max(4-week average, last week's km)),
  *   LONG_RUN_SPIKE as an error for gross spikes (a run > 30-day longest × 1.3 and > +3 km).
- * warnings: LONG_RUN_SPIKE (a run > 30-day longest × 1.1 and > +1 km), VOLUME_LOW (< 6 sets, major muscles), VOLUME_HIGH (> 22), INJURY_CONFLICT,
+ * warnings: MEASURE (a time / distance item that also has reps), LONG_RUN_SPIKE (a run > 30-day longest × 1.1 and > +1 km), VOLUME_LOW (< 6 sets, major muscles), VOLUME_HIGH (> 22), INJURY_CONFLICT,
  *   HARD_DAYS_ADJACENT (also last → first of a rotation of ≥ 4 workouts, unless the last one is the long run: 3-day
  *   rotations run on non-consecutive days), PATTERN_FREQUENCY (with ≥ 2 strength workouts, a main pattern group
  *   (legs = squat/lunge/hinge, push, pull; with ≥ 4 also squat and hinge apart) in only one of them; skipped when
@@ -1334,7 +1468,13 @@ export function validatePlan(plan, { profile = null, sessions = [], today, previ
           if (!it || typeof it !== "object") { err("SCHEMA", w.id, ip, "Item must be an object."); return; }
           if (!it.exerciseId && !it.name) err("SCHEMA", w.id, `${ip}.exerciseId`, "exerciseId is required.");
           if (!Number.isInteger(num(it.sets)) || num(it.sets) < 1) err("SCHEMA", w.id, `${ip}.sets`, "sets must be a positive integer.");
-          if (it.reps == null || String(it.reps).trim() === "") err("SCHEMA", w.id, `${ip}.reps`, "reps is required (e.g. \"8-12\", \"5\", \"AMRAP\").");
+          const measure = itemMeasure(it);
+          if (measure === "time" || measure === "distance") {
+            // carries, holds, sleds: seconds or metres per set, never reps (CONTRACT-v3)
+            const field = measure === "time" ? "durationSec" : "distanceM";
+            if (!(num(it[field]) > 0)) err("SCHEMA", w.id, `${ip}.${field}`, `${getExercise(it.exerciseId)?.name || it.name || "This exercise"} is counted in ${measure === "time" ? "seconds" : "metres"}: set ${field} per set (not reps).`);
+            else if (it.reps != null && String(it.reps).trim() !== "") warn("MEASURE", w.id, `${ip}.reps`, `${getExercise(it.exerciseId)?.name || it.name || "This exercise"} is counted in ${measure === "time" ? "seconds" : "metres"}: drop reps.`);
+          } else if (it.reps == null || String(it.reps).trim() === "") err("SCHEMA", w.id, `${ip}.reps`, "reps is required (e.g. \"8-12\", \"5\", \"AMRAP\").");
           if (it.targetRir != null && num(it.targetRir) == null && typeof it.targetRir !== "string") err("SCHEMA", w.id, `${ip}.targetRir`, "targetRir must be a number.");
           if (it.loadKg != null && num(it.loadKg) == null) err("SCHEMA", w.id, `${ip}.loadKg`, "loadKg must be a number or null.");
           if (it.progression != null && !PROGRESSIONS.includes(it.progression)) err("SCHEMA", w.id, `${ip}.progression`, `Invalid progression "${it.progression}".`);
@@ -1506,17 +1646,48 @@ export function validatePlan(plan, { profile = null, sessions = [], today, previ
 
 // ================================================================== session normalization
 const SET_TOKEN = /^(bw(?:[+-]\d+(?:\.\d+)?)?|\d+(?:\.\d+)?)\s*[x×]\s*(\d+)(?:\s*@\s*(\d+(?:\.\d+)?))?(?:\s*\*\s*(\d+))?$/i;
+/** Time / distance set token: "24x40s", "bwx60s", "60s", "100x20m", "32x1:30", "45s@2*3" (s/sec seconds, min minutes, m metres). */
+const TIMED_TOKEN = /^(?:(bw(?:[+-]\d+(?:\.\d+)?)?|\d+(?:\.\d+)?)\s*[x×]\s*)?(\d+(?::\d{2})?(?:\.\d+)?)\s*(s|sec|secs|min|m)?(?:\s*@\s*(\d+(?:\.\d+)?))?(?:\s*\*\s*(\d+))?$/i;
 const MISSED_REASONS = ["travel", "time", "sick", "pain", "motivation", "other"];
 const SESSION_TYPES = [...WORKOUT_TYPES, "other"];
 const clamp = (x, lo, hi) => (x == null ? null : Math.min(hi, Math.max(lo, x)));
+/** Seconds of one set: a number or a numeric string is seconds ("40", "40s"), "1:30" is m:ss, "2 min" minutes. */
+function setSec(v) {
+  if (v == null || v === "") return null;
+  if (typeof v === "number") return Number.isFinite(v) && v > 0 ? Math.round(v) : null;
+  const t = String(v).trim().toLowerCase();
+  const m = /^(\d+(?:\.\d+)?)\s*(s|sec|secs|seconds?)?$/.exec(t);
+  if (m) return Number(m[1]) > 0 ? Math.round(Number(m[1])) : null;
+  const sec = parseDuration(t);
+  return sec > 0 ? sec : null;
+}
+function tokenLoad(raw) {
+  const load = raw.toLowerCase();
+  const bw = load.startsWith("bw");
+  return { loadKg: bw ? (load.length > 2 ? Number(load.slice(2)) : null) : Number(load), bodyweight: bw };
+}
 
-function normSet(s, defaults = {}) {
+/**
+ * One logged set (several for "…*3") from a string token or a loose object. `measure` is the exercise's default
+ * (catalog.measureOf): a time / distance exercise keeps sets as { reps: null, durationSec, distanceM } (an object set
+ * with only a load still counts; "24x1" on a carry is not read as reps); a reps exercise needs reps, or keeps
+ * durationSec / distanceM when that is all it has.
+ */
+function normSet(s, defaults = {}, measure = "reps") {
+  const timed = measure === "time" || measure === "distance";
   if (typeof s === "string") {
     const m = SET_TOKEN.exec(s.trim());
+    const t = !m || timed ? TIMED_TOKEN.exec(s.trim()) : null;
+    if (t && (t[3] || timed)) {
+      const unit = (t[3] || (measure === "distance" ? "m" : "s")).toLowerCase();
+      let amount = unit === "m" ? Math.round(Number(t[2])) : unit === "min" ? Math.round(Number(t[2]) * 60) : setSec(t[2]);
+      if (!t[3] && !(amount >= 5)) amount = null; // "22.5x1" on a carry: a load, not 1 second
+      const one = { type: defaults.type || "work", ...(t[1] ? tokenLoad(t[1]) : { loadKg: null, bodyweight: Boolean(defaults.bodyweight) }), reps: null,
+        durationSec: unit === "m" ? null : amount, distanceM: unit === "m" ? amount : null, rir: t[4] != null ? Number(t[4]) : null };
+      return Array.from({ length: Number(t[5] || 1) }, () => ({ ...one }));
+    }
     if (!m) return [];
-    const load = m[1].toLowerCase();
-    const bw = load.startsWith("bw");
-    const one = { type: defaults.type || "work", loadKg: bw ? (load.length > 2 ? Number(load.slice(2)) : null) : Number(load), bodyweight: bw, reps: Number(m[2]), rir: m[3] != null ? Number(m[3]) : null };
+    const one = { type: defaults.type || "work", ...tokenLoad(m[1]), reps: Number(m[2]), rir: m[3] != null ? Number(m[3]) : null };
     return Array.from({ length: Number(m[4] || 1) }, () => ({ ...one }));
   }
   if (!s || typeof s !== "object") return [];
@@ -1525,25 +1696,36 @@ function normSet(s, defaults = {}) {
   let rir = num(s.rir ?? defaults.rir);
   if (rir == null && num(s.rpe) != null) rir = Math.max(0, 10 - num(s.rpe));
   const reps = num(s.reps ?? defaults.reps);
-  if (reps == null) return [];
-  return [{
+  const durationSec = setSec(s.durationSec ?? s.duration ?? s.timeSec ?? s.seconds ?? defaults.durationSec);
+  const dm = num(s.distanceM ?? s.meters ?? s.metres ?? defaults.distanceM);
+  const distanceM = dm != null && dm > 0 ? Math.round(dm) : null;
+  const base = {
     type: isWarmup(s) ? "warmup" : "work",
     loadKg: bwLoad ? num(loadRaw.trim().slice(2)) : num(loadRaw),
     bodyweight: Boolean(s.bodyweight ?? defaults.bodyweight) || bwLoad,
-    reps: Math.round(reps),
-    rir,
-  }];
+  };
+  if (timed) {
+    if (durationSec == null && distanceM == null && base.loadKg == null && !base.bodyweight && reps == null) return [];
+    return [{ ...base, reps: null, durationSec, distanceM, rir }];
+  }
+  if (reps == null) return durationSec != null || distanceM != null ? [{ ...base, reps: null, durationSec, distanceM, rir }] : [];
+  return [{ ...base, reps: Math.round(reps), rir }];
 }
 function normStrength(entry) {
   if (!entry || typeof entry !== "object") return null;
   const ex = (entry.exerciseId && getExercise(entry.exerciseId)) || findExercise(entry.exerciseId || entry.name, { modality: "strength" });
+  const measure = measureOf(ex);
   let sets = [];
-  if (Array.isArray(entry.sets)) sets = entry.sets.flatMap((s) => normSet(s));
-  else if (typeof entry.sets === "string") sets = entry.sets.split(/[\s,]+/).flatMap((t) => normSet(t));
+  if (Array.isArray(entry.sets)) sets = entry.sets.flatMap((s) => normSet(s, {}, measure));
+  else if (typeof entry.sets === "string") sets = entry.sets.split(/[\s,]+/).flatMap((t) => normSet(t, { bodyweight: Boolean(ex) && !usesExternalLoad(ex) }, measure));
   else {
-    const count = num(entry.sets) || (Array.isArray(entry.reps) ? entry.reps.length : 1);
-    const reps = Array.isArray(entry.reps) ? entry.reps : Array.from({ length: count }, () => entry.reps);
-    sets = reps.flatMap((r) => normSet({ reps: r }, entry));
+    // per-set lists: reps [8, 8, 7], durationSec [40, 40, 35] or distanceM [20, 20]; else `sets` copies of the entry
+    const key = ["reps", "durationSec", "distanceM"].find((k) => Array.isArray(entry[k]));
+    const list = key ? entry[key] : null;
+    const count = num(entry.sets) || 1;
+    const defaults = Object.fromEntries(Object.entries(entry).filter(([k, v]) => !Array.isArray(v) && k !== "sets"));
+    sets = Array.from({ length: list ? list.length : count }, (_, i) => (list ? { [key]: list[i] } : { reps: entry.reps }))
+      .flatMap((one) => normSet(one, defaults, measure));
   }
   return { exerciseId: ex?.id ?? (entry.exerciseId || null), name: String(entry.name || ex?.name || entry.exerciseId || ""), sets, feedback: normalizeFeedback(entry.feedback) };
 }
@@ -1637,12 +1819,13 @@ export function normalizeSession(input, { today, now } = {}) {
 }
 
 // ================================================================== logging a planned workout
-const LOADING_GROUPS = new Set(["free_weights", "machines"]);
-/** True when an exercise needs no external load (pull-up, push-up, dip…): no free-weight or machine equipment. */
+/**
+ * True when an exercise needs no external load (pull-up, push-up, dip, plank…): no free-weight, machine or load-tool
+ * (sandbag, sled, medicine / wall / slam ball) equipment (catalog.usesExternalLoad).
+ */
 function isBodyweightExercise(ex) {
   if (!ex) return false;
-  const ids = [...(ex.equipment?.all || []), ...(ex.equipment?.any || [])];
-  return !ids.some((id) => LOADING_GROUPS.has(EQUIPMENT[id]?.group));
+  return !usesExternalLoad(ex);
 }
 /** Per-set rep prefill from a target ("9/9/8", "8", "8-12" → bottom, "AMRAP" → null). */
 function repsPerSet(targetReps, prescribed, n) {
@@ -1685,7 +1868,8 @@ function condDescription(b) {
 /**
  * Prefilled Session draft for logging a planned Workout (the Plan tab's "Mark as done").
  * Strength items become exercises with `sets` work sets at the nextTarget load (else the planned loadKg) and
- * reps (per set for "9/9/8", the bottom of a range, null for AMRAP) @ targetRir; run blocks become one `run`
+ * reps (per set for "9/9/8", the bottom of a range, null for AMRAP) @ targetRir; time / distance items (carries,
+ * holds, sleds) get `reps: null` and `durationSec` / `distanceM` per set instead, and `target.measure`; run blocks become one `run`
  * (summed distance incl. warm-up / cool-down / jog recoveries at easy pace, estimated duration, the main block's
  * runType and target rpe); conditioning blocks become
  * entries with a generated description, an empty result and rpe = targetRpe. Warm-up / cool-down / mobility
@@ -1711,6 +1895,19 @@ export function sessionFromWorkout(workout, { sessions = [], today, planId = nul
       const loadKg = num(t?.loadKg) ?? num(it.loadKg);
       const rir = it.targetRir == null || it.targetRir === "" ? null : parseTargetRir(it.targetRir);
       const bodyweight = isBodyweightExercise(ex);
+      const measure = itemMeasure(it, ex || undefined);
+      if (measure === "time" || measure === "distance") {
+        // seconds / metres per set (carries, holds, sled work), never reps; the target's amount, else the plan's
+        const durationSec = measure === "time" ? num(t?.durationSec) ?? num(it.durationSec) : null;
+        const distanceM = measure === "distance" ? num(t?.distanceM) ?? num(it.distanceM) : null;
+        strength.push({
+          exerciseId: ex?.id ?? it.exerciseId ?? null,
+          name: String(it.name || ex?.name || it.exerciseId || ""),
+          sets: Array.from({ length: n }, () => ({ type: "work", loadKg, bodyweight, reps: null, durationSec, distanceM, rir })),
+          target: { sets: n, reps: "", measure, durationSec, distanceM, targetRir: rir, loadKg, nextReps: null, note: t?.note || "", reason: t?.reason || null, restSec: num(it.restSec), everySec: num(it.everySec), heavy: it.heavy === true },
+        });
+        continue;
+      }
       strength.push({
         exerciseId: ex?.id ?? it.exerciseId ?? null,
         name: String(it.name || ex?.name || it.exerciseId || ""),
@@ -1853,7 +2050,8 @@ export function liveProgress(live) {
 }
 
 /**
- * Session input (normalizeSession shape) from a live workout draft. Only ticked work is logged: done sets,
+ * Session input (normalizeSession shape) from a live workout draft. Only ticked work is logged: done sets (with reps,
+ * or durationSec / distanceM for a live exercise whose `measure` is "time" / "distance": then reps is null),
  * and the run / conditioning blocks marked done. Status is "done" when everything was ticked, else "partial".
  * Duration: the explicit `durationMin`, else the elapsed time since `startedAt` (when 5-300 min), else the
  * planned estimate.
@@ -1869,9 +2067,14 @@ export function liveSessionInput(live, { now } = {}) {
   const strength = (Array.isArray(l.strength) ? l.strength : []).map((e) => ({
     exerciseId: e?.exerciseId ?? null,
     name: String(e?.name || ""),
-    sets: (Array.isArray(e?.sets) ? e.sets : []).filter((s) => s?.done && num(s.reps) != null).map((s) => {
+    sets: (Array.isArray(e?.sets) ? e.sets : []).filter((s) => s?.done && (num(s.reps) != null || num(s.durationSec) != null || num(s.distanceM) != null)).map((s) => {
       const loadKg = num(s.loadKg);
-      return { type: "work", loadKg, bodyweight: loadKg == null || Boolean(s.bodyweight), reps: Math.trunc(num(s.reps)), rir: num(s.rir) };
+      const base = { type: "work", loadKg, bodyweight: loadKg == null || Boolean(s.bodyweight) };
+      // time / distance sets (carries, holds, sleds): seconds or metres, reps null
+      if (num(s.reps) == null || ["time", "distance"].includes(e?.measure)) {
+        return { ...base, reps: null, durationSec: num(s.durationSec), distanceM: num(s.distanceM), rir: num(s.rir) };
+      }
+      return { ...base, reps: Math.trunc(num(s.reps)), rir: num(s.rir) };
     }),
     feedback: normalizeFeedback(e?.feedback),
   })).filter((e) => e.sets.length);

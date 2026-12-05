@@ -266,8 +266,9 @@ function strengthSection({ sessionsAsc, plan, profile, today, weeks, weekCtx }) 
       ...(fb.some((f) => f.fb) ? { fb: fb.slice(-2).map((f) => f.fb) } : {}),
       ...(st?.trend?.length ? { e1rm: st.trend.slice(-4).map((t) => t.e1rm) } : {}),
       ...(st?.flag ? { flag: st.flag } : {}),
-      ...(planned ? { plan: `${planned.sets ?? "?"}×${planned.reps ?? "?"}@${planned.targetRir ?? "?"} ${planned.progression ?? ""}`.trim() } : {}),
-      ...(tgt ? { next: { kg: tgt.loadKg ?? null, reps: tgt.reps ?? null, reason: tgt.reason ?? null } } : {}),
+      ...(planned ? { plan: `${planned.sets ?? "?"}×${planned.durationSec ? `${planned.durationSec}s` : planned.distanceM ? `${planned.distanceM}m` : planned.reps ?? "?"}@${planned.targetRir ?? "?"} ${planned.progression ?? ""}`.trim() } : {}),
+      // time / distance exercises (carries, holds, sleds): seconds / metres per set instead of reps (CONTRACT-v3)
+      ...(tgt ? { next: { kg: tgt.loadKg ?? null, reps: tgt.reps ?? null, ...(tgt.durationSec != null ? { sec: tgt.durationSec } : {}), ...(tgt.distanceM != null ? { m: tgt.distanceM } : {}), reason: tgt.reason ?? null } } : {}),
     };
     const trainedLastWeek = ex.some((x) => x.date >= weekCtx.from && x.date <= weekCtx.to);
     row._decision = strengthDecision({ row, tgt, fb, planned, trainedLastWeek, known: known.get(id), weekCtx, today, ex });
@@ -303,7 +304,7 @@ function strengthDecision({ row, tgt, fb, planned, trainedLastWeek, known, weekC
   }
   if (planned && !trainedLastWeek && weekCtx.planned && !weekCtx.inProgress) return { act: "repeat", kg, why: "not trained last week: repeat its target" };
   if (reason === "effort_hold" || flags.includes("effort_overshoot")) return { act: "hold", kg, why: "effort overshot target RIR: consolidate" };
-  if (["add_load", "add_reps", "rpe_increase"].includes(reason)) return { act: "progress", kg, why: reason === "add_reps" ? "add reps at this load" : "targets hit: add load" };
+  if (["add_load", "add_reps", "rpe_increase", "add_time", "add_distance"].includes(reason)) return { act: "progress", kg, why: reason === "add_reps" ? "add reps at this load" : reason === "add_time" ? "add seconds at this load" : reason === "add_distance" ? "add metres at this load" : "targets hit: add load" };
   if (reason === "repeat" || reason === "rpe_hold") {
     if (last?.fb === "easy") return { act: "progress", kg, why: "felt easy: progress as planned" };
     return { act: "hold", kg, why: "repeat the load, beat the reps" };

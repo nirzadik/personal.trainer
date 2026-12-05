@@ -118,7 +118,7 @@ test("findExercise fuzzy matching", () => {
     "shuttle runs": "shuttle_run", "echo bike cals": "assault_bike_cal", "assault bike": "assault_bike", burpees: "burpee",
     "box jumps": "box_jump", thrusters: "thruster", "db thrusters": "dumbbell_thruster", "lat pull down": "lat_pulldown",
     "skull crushers": "skull_crusher", "farmers walk": "farmer_carry", "incline db press": "incline_dumbbell_press", "ski erg": "ski_erg",
-    "row 500m": "rower", "kipping pullups": "kipping_pull_up", "muscle-ups": "bar_muscle_up", OHP: "overhead_press",
+    "row 500m": "rower", "kipping pullups": "kipping_pull_up", "muscle-ups": "ring_muscle_up", OHP: "overhead_press",
     "bicep curls": "dumbbell_curl", "leg curls": "seated_leg_curl", "calf raises": "standing_calf_raise", "devils press": "devil_press",
     "Bench Press": "bench_press", "Incline Dumbbell Press": "incline_dumbbell_press", "back-squat": "back_squat", wall_ball: "wall_ball",
   };

@@ -28,7 +28,9 @@ date,session,exercise,set,type,load,unit,reps,rir,notes
 2026-11-02,W3-D1,Bench Press,2,work,82.5,kg,8,2,
 2026-11-02,W3-D1,Bench Press,3,work,82.5,kg,8,1,
 2026-11-02,W3-D1,Pull Up,1,work,bw+10,kg,6,2,
-2026-11-02,W3-D1,Plank,1,work,bw,kg,45,,reps column = seconds for holds
+2026-11-02,W3-D1,Plank,1,work,bw,kg,45s,,
+2026-11-02,W3-D1,Farmer Carry,1,work,24,kg,40s,2,
+2026-11-02,W3-D1,Sled Push,1,work,100,kg,20m,,
 ```
 
 | Field | Meaning |
@@ -37,9 +39,10 @@ date,session,exercise,set,type,load,unit,reps,rir,notes
 | `exercise` | A consistent display name; trends group by name (case- and punctuation-insensitive), so keep names stable |
 | `type` | `warmup` (excluded from volume and e1RM), `work`, `top`, `backoff`, `amrap`, `drop` |
 | `load` | A number, or `bw` / `bw+10` / `bw-20` (assisted). e1RM is computed only for numeric loads |
+| `reps` | Reps, or the amount for exercises that are not counted in reps: seconds with an `s` suffix (`40s`) for carries, planks, holds and hangs; metres with an `m` suffix (`20m`) for sleds, crawls, handstand walks and sprints. Suffixed sets never get an e1RM but still count as hard sets. A bare number on a hold (older logs) is read as reps |
 | `rir` | Reps in reserve, 0-5. RPE ≈ 10 − RIR. Leave empty if unknown |
 
-`trainer.py log` syntax: `LOADxREPS[@RIR][*N]`, for example `100x5@2*3` (3 sets), `bw+10x6@1`, or `60x12`.
+`trainer.py log` syntax: `LOADxREPS[@RIR][*N]`, for example `100x5@2*3` (3 sets), `bw+10x6@1`, or `60x12`. Timed and distance sets put the unit on the amount: `24x40s*3` (farmer carry, 40 s per set), `bwx45s` (plank), `100x20m*4` (sled push, 20 m per set). `trainer.py next` progresses these by +5 s/m (under 30) or +10, up to 1.5 × the starting value (or `--range 30-60` in seconds / metres), then adds load and goes back; sleds keep their distance and progress load only.
 
 ## sessions.csv: one row per session (or missed session)
 ```
