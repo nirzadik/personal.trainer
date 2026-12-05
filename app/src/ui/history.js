@@ -996,7 +996,7 @@ function openForm(ctx, existing) {
         sheet.close();
         toast({ text: "Changes saved" });
       } else {
-        await saveLoggedSession(ctx, input, { toastText: session.prs?.length ? `Saved · ${plural(session.prs.length, "PR")}` : "Workout saved" });
+        await saveLoggedSession(ctx, input, { toastText: session.prs?.length ? `Saved · ${plural(session.prs.length, "PR")}` : "Workout saved", review: true, source: "history" });
         sheet.close();
       }
     } catch (err) {

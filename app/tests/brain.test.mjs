@@ -1241,7 +1241,7 @@ test("reviewWorkout: one default-tier call with review tools, plan change with u
   assert.equal(store._data.plans[0].workouts[1].blocks[0].items[0].sets, 3);
 });
 
-test("reviewWorkout: errors and Stop resolve with a code; nothing persisted without changes; unknown session", async () => {
+test("reviewWorkout: errors and Stop resolve with a code and are stored with Review now (v3); unknown session", async () => {
   const store = reviewStore();
   const ctl = new AbortController();
   const sample = scriptedSample(async () => { throw { code: "cancelled", message: "stopped" }; });
@@ -1249,8 +1249,9 @@ test("reviewWorkout: errors and Stop resolve with a code; nothing persisted with
   const before = store._data.chat.length;
   const res = await coach.reviewWorkout("2026-11-07-aaa", { signal: ctl.signal });
   assert.equal(res.error, "cancelled");
-  assert.equal(store._data.chat.filter((m) => m.role === "assistant").length, 0);
-  assert.equal(store._data.chat.length, before + 1, "only the event line");
+  assert.equal(store._data.chat.length, before + 2, "the event line and the stopped review (v3: never silent)");
+  const failed = store._data.chat.at(-1);
+  assert.deepEqual([failed.role, failed.error, failed.actions.map((a) => a.type)], ["assistant", "cancelled", ["review_retry"]]);
   assert.equal(store._data.sessions[0].reviewedAt, undefined);
   assert.equal((await coach.reviewWorkout("nope")).error, "not_found");
   const off = coachWith({ sample: null, store }).coach;

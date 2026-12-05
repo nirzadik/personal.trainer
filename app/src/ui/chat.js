@@ -7,8 +7,11 @@ import {
 } from "./components.js";
 import { renderMarkdown } from "./markdown.js";
 import { unmarkRotation } from "./ops.js";
+import { onReviewChange, reviewBusy, reviewingSessionId, startWorkoutReview, unreviewedSession } from "./quicklog.js";
 
 const DRAFT_KEY = "pt.chatDraft";
+/** v3 review: sessions whose "hasn't been reviewed" card the owner dismissed (a convenience; JSON list of ids). */
+const REVIEW_DISMISSED_KEY = "pt.reviewDismissed";
 const RECENT_COUNT = 80;
 const CLEAR_RE = /^\/clear\s*$/i;
 /** Shown in every clear-chat confirmation (Coach tab, Settings, /clear). */
@@ -68,7 +71,8 @@ export function mountChat(el, ctx) {
   const welcome = h("div", { class: "welcome", hidden: true });
   const streamEl = h("div", { class: "msg msg-coach msg-stream", hidden: true, "aria-live": "polite" });
   const errorEl = h("div", { class: "chat-error", hidden: true });
-  const thread = h("div", { class: "chat-thread" }, onboardingBar, list, welcome, streamEl, errorEl);
+  const reviewCardEl = h("div", { class: "rv-card-host", hidden: true });
+  const thread = h("div", { class: "chat-thread" }, onboardingBar, list, welcome, reviewCardEl, streamEl, errorEl);
 
   const chips = h("div", { class: "chips", role: "group", "aria-label": "Suggestions" },
     SUGGESTIONS.map((s, i) => h("button", {
@@ -184,6 +188,7 @@ export function mountChat(el, ctx) {
 
   unsubs.push(() => dayUnsub());
   unsubs.push(ctx.on(["profile", "state", "sessions", "plans"], () => render()));
+  unsubs.push(onReviewChange(() => render()));
 
   function msgDate(m) {
     return dateOfTs(m?.ts) || todayDate;
@@ -264,10 +269,12 @@ export function mountChat(el, ctx) {
     } else if (m.role === "event") {
       node = h("div", { class: "msg-event", role: "note" }, h("span", {}, m.text));
     } else {
+      // v3: a failed post-workout review carries its own "Review now" card (never the chat's resend-Retry)
+      const reviewFailed = (m.actions || []).some((a) => a?.type === "review_retry");
       node = h("div", { class: "msg msg-coach" },
         m.text ? h("div", { class: "md" }, renderMarkdown(m.text)) : null,
         actionCards(m, { isLastPlanReq }),
-        m.error && m.error !== "cancelled"
+        m.error && m.error !== "cancelled" && !reviewFailed
           ? h("div", { class: "msg-error" }, errorLineFor(m.error, isLast ? () => retryFrom(m) : null, m.errorDetail))
           : null,
       );
@@ -283,6 +290,7 @@ export function mountChat(el, ctx) {
       if (a.type === "logged_session" || a.type === "updated_session") return sessionExists(a.ref) ? "1" : "0";
       if (a.type === "plan_request") return `${Boolean(ctx.data.state?.pendingPlanRequest)}${Boolean(ctx.plan?.isBusy?.())}`;
       if (a.type === "plan_change") return planChangeLive(a.ref) ? "1" : "0";
+      if (a.type === "review_retry" || a.type === "reviewed_session") return reviewStateSig(a.ref, m);
       return "";
     }).join(",");
   }
@@ -317,6 +325,16 @@ export function mountChat(el, ctx) {
       return h("div", { class: "action-card" },
         h("span", { class: "action-icon" }, icon("edit", { size: 18 })),
         h("span", { class: "action-label" }, a.label || "Updated workout"),
+        exists ? h("span", { class: "action-btns" },
+          button({ id: `${id}-view`, label: "View", kind: "quiet", small: true, onClick: () => viewSession(a.ref) })) : null,
+      );
+    }
+    if (a.type === "review_retry") return reviewRetryCard(m, a, id);
+    if (a.type === "reviewed_session") {
+      const exists = sessionExists(a.ref);
+      return h("div", { class: "action-card action-quiet action-reviewed" },
+        h("span", { class: "action-icon" }, icon("check", { size: 18 })),
+        h("span", { class: "action-label" }, a.label || "Workout reviewed"),
         exists ? h("span", { class: "action-btns" },
           button({ id: `${id}-view`, label: "View", kind: "quiet", small: true, onClick: () => viewSession(a.ref) })) : null,
       );
@@ -365,6 +383,99 @@ export function mountChat(el, ctx) {
 
   function defaultActionLabel(type) {
     return { updated_profile: "Profile updated", coach_note: "Noted", logged_wellness: "Wellness saved" }[type] || "Done";
+  }
+
+  // ---- v3: post-workout summary ("Review now" after a failure, and the "hasn't been reviewed" card) -----------
+  function sessionById(id) {
+    return id ? ctx.data.sessions.find((s) => s.id === id) || null : null;
+  }
+
+  function reviewStateSig(ref, m) {
+    return `${Boolean(sessionById(ref)?.reviewedAt)}${sessionExists(ref)}${reviewingSessionId() === ref}${reviewBusy()}${ctx.coachStatus().available !== false}${laterReview(m, ref)}`;
+  }
+
+  /** A newer review message (reply or failure) for the same session: only the newest one keeps "Review now". */
+  function laterReview(m, ref) {
+    return allMessages().some((x) => String(x.ts) > String(m?.ts) && (x.actions || []).some((b) => (b?.type === "review_retry" || b?.type === "reviewed_session") && b.ref === ref));
+  }
+
+  function reviewRetryCard(m, a, id) {
+    const s = sessionById(a.ref);
+    const gone = !sessionExists(a.ref);
+    const reviewed = Boolean(s?.reviewedAt);
+    const superseded = laterReview(m, a.ref); // tried again further down: that message has the button
+    const done = reviewed || superseded;
+    const running = reviewingSessionId() === a.ref;
+    const title = String(a.label || "").replace(/^Review now\s*·\s*/i, "") || "your workout";
+    const what = m.error === "cancelled" ? `The summary of ${title} was stopped.` : `The summary of ${title} didn't finish.`;
+    const why = m.error && m.error !== "cancelled" ? errorText(coach, m.error) : "";
+    const note = gone ? "That workout was removed." : reviewed ? "Reviewed since." : superseded ? "Tried again below." : running ? "Reviewing now…" : why;
+    const canReview = Boolean(coach) && ctx.coachStatus().available !== false;
+    const card = h("div", { class: ["action-card", "rv-retry", done && "is-done"], role: "group", "aria-label": "Workout summary" },
+      h("span", { class: "action-icon" }, icon(reviewed ? "check" : "alert", { size: 18 })),
+      h("span", { class: "action-label" }, h("strong", {}, what), note ? h("span", { class: "action-sub" }, note) : null),
+      !gone && !done ? h("span", { class: "action-btns" },
+        button({
+          id: `${id}-review`, label: running ? "Reviewing…" : "Review now", kind: "primary", small: true,
+          disabled: running || reviewBusy() || !canReview, onClick: () => reviewNow(a.ref),
+        })) : null,
+    );
+    if (!m.errorDetail || done || gone) return card;
+    return h("div", { class: "rv-retry-wrap" }, card, h("p", { class: "error-detail" }, `${m.error}: ${String(m.errorDetail).slice(0, 300)}`));
+  }
+
+  /** "Review now": a tap, so it may call Claude (CONTRACT §2). */
+  async function reviewNow(sessionId) {
+    if (!sessionId || reviewBusy()) return;
+    let s = sessionById(sessionId);
+    if (!s && store) s = await Promise.resolve(safe(() => store.sessions.get(sessionId), null)).catch(() => null);
+    if (!s) {
+      toast({ text: "That workout no longer exists, so there's nothing to review." });
+      render();
+      return;
+    }
+    if (!startWorkoutReview(ctx, s, { source: "retry" })) {
+      toast({ text: errorText(coach, ctx.coachStatus().code || "sample_unavailable"), kind: "error" });
+    }
+  }
+
+  function dismissedReviews() {
+    const list = safe(() => JSON.parse(lsGet(REVIEW_DISMISSED_KEY) || "[]"), []);
+    return Array.isArray(list) ? list.filter((x) => typeof x === "string") : [];
+  }
+
+  function dismissReviewCard(sessionId) {
+    lsSet(REVIEW_DISMISSED_KEY, JSON.stringify([...dismissedReviews().filter((x) => x !== sessionId), sessionId].slice(-20)));
+    render();
+  }
+
+  /** The newest done/partial session without a review, unless the chat already offers or holds its review. */
+  function reviewCandidate() {
+    if (!store || !coach || !loaded || !ctx.data.loaded.sessions || !ctx.data.loaded.state || !ctx.data.loaded.profile) return null;
+    if (ctx.isOnboarding() || ctx.coachStatus().available === false || reviewBusy()) return null;
+    const cand = unreviewedSession(ctx.data.sessions, { today: ctx.today(), state: ctx.data.state, dismissed: dismissedReviews() });
+    if (!cand) return null;
+    const inChat = allMessages().some((m) => (m.actions || []).some((a) => (a?.type === "review_retry" || a?.type === "reviewed_session") && a.ref === cand.id));
+    return inChat ? null : cand;
+  }
+
+  function renderReviewCard() {
+    const cand = reviewCandidate();
+    reviewCardEl.hidden = !cand;
+    if (!cand) {
+      replaceChildren(reviewCardEl);
+      return;
+    }
+    const rel = fmtRelDay(cand.date, ctx.today());
+    const when = /^(Today|Yesterday)$/.test(rel) ? rel.toLowerCase() : `on ${rel}`;
+    replaceChildren(reviewCardEl, h("div", { class: "rv-card", id: "review-card", role: "group", "aria-label": "Workout not reviewed" },
+      h("span", { class: "action-icon", "aria-hidden": "true" }, icon("alert", { size: 18 })),
+      h("p", { class: "rv-card-text" }, `Your ${cand.title || "workout"} ${when} hasn't been reviewed.`),
+      h("div", { class: "rv-card-btns" },
+        button({ id: "review-card-dismiss", label: "Not now", kind: "quiet", small: true, onClick: () => dismissReviewCard(cand.id) }),
+        button({ id: "review-card-now", label: "Review now", kind: "primary", small: true, onClick: () => reviewNow(cand.id) }),
+      ),
+    ));
   }
 
   function errorLineFor(code, onRetry, detail) {
@@ -435,6 +546,7 @@ export function mountChat(el, ctx) {
     const persistedErr = lastError && msgs.some((m) => m.role === "assistant" && m.error && m.ts >= lastError.sinceTs);
     errorEl.hidden = !lastError || Boolean(persistedErr) || Boolean(inflight);
     if (!errorEl.hidden) replaceChildren(errorEl, errorLineFor(lastError.code, lastError.retry, lastError.detail));
+    renderReviewCard();
 
     // composer
     const canChat = Boolean(coach) && status.available !== false;
