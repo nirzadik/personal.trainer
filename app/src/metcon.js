@@ -1,18 +1,19 @@
 // Metcon loads (CONTRACT-v4, Agent E): CrossFit Rx standards per movement and stimulus tier, and the owner's own
-// ("adv") load from their history. Pure: no DOM, no platform calls; depends on catalog.js only (core.js imports
-// this module, so it must not import core.js).
+// ("adv") load from their history. Pure: no DOM, no platform calls. Depends on catalog.js and core.estimateLoad
+// (an import cycle with core.js, which is safe: neither module calls the other while loading).
 //
 // Rx numbers are CrossFit's own, in kg as the CrossFit Games scorecards convert them (95 lb = 43 kg, 135 = 61,
 // 185 = 84, 225 = 102; DB 50/35 lb = 22.5/15 kg; KB 53/35 lb = 24/16 kg; wall ball 20/14 lb = 9/6 kg to
 // 10/9 ft = 3.05/2.74 m; box 24/20 in = 61/51 cm). Sources and the tier evidence: docs/research/15-crossfit-loads.md.
 //
-// The adv load: (1) the movement's last logged metcon load (Session.conditioning[].items), else (2) its own strength
-// e1RM (logged sets or profile.experience.knownLifts) × the tier's % of 1RM, else (3) a related lift's e1RM × a
-// ratio × that %, else (4) Rx × an experience factor (CrossFit.com's intermediate ≈ 60-70 % and beginner ≈ 35-45 %
-// of Rx). Then capped at Rx and by the location's kit (dumbbellMaxKg, kettlebellsKg), rounded to the implement.
-// Never null for a loaded movement. Integrator: when core.estimateLoad (Agent F) exists, step (3) may delegate to it.
+// The adv load: (1) the movement's last logged metcon load (Session.conditioning[].items), else (2) core.estimateLoad
+// (Agent F: own logged sets / knownLifts, else a related lift from src/load-ratios.js, else a bodyweight standard)
+// for the metcon's reps at RIR 3 (RIR 4 for sets of ≤ 5), else (3) Rx × an experience factor (CrossFit.com's
+// intermediate ≈ 60-70 % and beginner ≈ 35-45 % of Rx). Then capped at Rx and by the location's kit (dumbbellMaxKg,
+// kettlebellsKg), rounded to the implement. Never null for a loaded movement.
 
 import { getExercise, findExercise, usesExternalLoad } from "./catalog.js";
+import { estimateLoad } from "./core.js";
 
 /** Stimulus tiers, by CrossFit's unbroken-set definitions: light ≥ 20 reps fresh, moderate 6-19, heavy ≤ 5. */
 export const METCON_TIERS = Object.freeze(["light", "moderate", "heavy"]);
@@ -32,84 +33,82 @@ export const RX_FAMILIES = deepFreeze({
   sandbag: { light: [45, 34], moderate: [68, 45], heavy: [68, 45] },        // 150/100 lb
 });
 
-/** Share of the movement's 1RM used per tier for the owner's load (light ≥ 20 unbroken ≈ 50 %, moderate ≈ 60 %, heavy ≤ 5 ≈ 75 %). */
-export const TIER_PCT_1RM = Object.freeze({ light: 0.5, moderate: 0.6, heavy: 0.75 });
+/** Reps per set assumed for a tier when the item gives no number (carries, distance lunges). */
+export const TIER_REPS = Object.freeze({ light: 20, moderate: 10, heavy: 5 });
 
-const BB = (family, related, extra = {}) => ({ family, implement: "barbell", count: 1, related, ...extra });
-const DB = (count, related, extra = {}) => ({ family: "dumbbell", implement: "dumbbell", count, related, ...extra });
-const KB = (related, extra = {}) => ({ family: "kettlebell", implement: "kettlebell", count: 1, related, ...extra });
-const MB = (extra = {}) => ({ family: "medball", implement: "medball", count: 1, related: [], ...extra });
-const SB = (related) => ({ family: "sandbag", implement: "sandbag", count: 1, related });
+const BB = (family, extra = {}) => ({ family, implement: "barbell", count: 1, ...extra });
+const DB = (count, extra = {}) => ({ family: "dumbbell", implement: "dumbbell", count, ...extra });
+const KB = (extra = {}) => ({ family: "kettlebell", implement: "kettlebell", count: 1, ...extra });
+const MB = (extra = {}) => ({ family: "medball", implement: "medball", count: 1, ...extra });
+const SB = () => ({ family: "sandbag", implement: "sandbag", count: 1 });
 const BOX = { rxNote: ["61 cm box", "51 cm box"] };
 
 /**
- * Loaded metcon movements: implement family, implements per rep (2 = a pair of DBs), the related lifts that
- * estimate this movement's 1RM ([exerciseId, ratio]: 1RM here ≈ ratio × that lift's e1RM; per hand for DB / KB),
- * an optional fallback implement when the location lacks the first, a default tier, and non-load standards.
- * Ratios are conservative strength-coach rules of thumb (e.g. front squat ≈ 0.85 × back squat, power clean ≈
- * 0.65 × back squat, push press ≈ 1.3 × strict press); see docs/research/15-crossfit-loads.md §4.
+ * Loaded metcon movements: Rx family, implement, implements per rep (2 = a pair of DBs), an optional fallback
+ * implement when the location lacks the first, a default tier, and non-load standards (box height, wall-ball
+ * target). The personal load's lift ratios live in src/load-ratios.js (core.estimateLoad).
  * @type {Readonly<Record<string, object>>}
  */
 export const METCON_MOVES = deepFreeze({
-  thruster: BB("barbell", [["front_squat", 0.8], ["back_squat", 0.68], ["push_press", 0.9], ["overhead_press", 1.15]]),
-  overhead_squat: BB("barbell", [["power_snatch", 1.3], ["front_squat", 0.76], ["back_squat", 0.65], ["overhead_press", 1.1]]),
-  front_squat: BB("barbell", [["back_squat", 0.85]]),
-  back_squat: BB("barbell", [["front_squat", 1.18], ["deadlift", 0.85]]),
-  power_clean: BB("barbell", [["hang_power_clean", 1.05], ["squat_clean", 0.87], ["front_squat", 0.76], ["back_squat", 0.65], ["deadlift", 0.6]]),
-  hang_power_clean: BB("barbell", [["power_clean", 0.95], ["squat_clean", 0.83], ["front_squat", 0.72], ["back_squat", 0.62], ["deadlift", 0.57]]),
-  squat_clean: BB("barbell", [["power_clean", 1.15], ["front_squat", 0.88], ["back_squat", 0.75]]),
-  hang_squat_clean: BB("barbell", [["squat_clean", 0.95], ["power_clean", 1.1], ["front_squat", 0.84], ["back_squat", 0.71]]),
-  clean_and_jerk: BB("barbell", [["power_clean", 0.95], ["squat_clean", 0.92], ["back_squat", 0.62], ["overhead_press", 1.15]]),
-  cluster: BB("barbell", [["thruster", 1], ["squat_clean", 0.85], ["front_squat", 0.75], ["back_squat", 0.64]]),
-  barbell_walking_lunge: BB("barbell", [["back_squat", 0.6], ["front_squat", 0.7]]),
-  overhead_walking_lunge: BB("barbell", [["overhead_press", 0.7], ["push_press", 0.55]], { alt: { implement: "dumbbell", family: "dumbbell", count: 1, related: [["overhead_press", 0.35]] } }),
-  power_snatch: BB("bb_overhead", [["hang_power_snatch", 1.05], ["power_clean", 0.78], ["overhead_squat", 0.75], ["back_squat", 0.5], ["overhead_press", 0.9]]),
-  hang_power_snatch: BB("bb_overhead", [["power_snatch", 0.95], ["power_clean", 0.74], ["back_squat", 0.48], ["overhead_press", 0.85]]),
-  squat_snatch: BB("bb_overhead", [["power_snatch", 1.15], ["overhead_squat", 0.85], ["back_squat", 0.55]]),
-  push_press: BB("bb_overhead", [["overhead_press", 1.3], ["push_jerk", 0.9]]),
-  push_jerk: BB("bb_overhead", [["push_press", 1.1], ["overhead_press", 1.4]]),
-  split_jerk: BB("bb_overhead", [["push_jerk", 1.05], ["push_press", 1.15], ["overhead_press", 1.45]]),
-  overhead_press: BB("bb_overhead", [["push_press", 0.77], ["bench_press", 0.65]], { tier: "light" }),
-  sumo_deadlift_high_pull: BB("sdhp", [["power_clean", 0.85], ["deadlift", 0.5], ["back_squat", 0.55]], { alt: { implement: "kettlebell", family: "kettlebell", count: 1, related: [["deadlift", 0.35]] } }),
-  deadlift: BB("deadlift", [["back_squat", 1.15], ["trap_bar_deadlift", 0.95], ["romanian_deadlift", 1.35]]),
-  sumo_deadlift: BB("deadlift", [["deadlift", 1], ["back_squat", 1.15]]),
-  dumbbell_thruster: DB(2, [["kettlebell_thruster", 1], ["dumbbell_push_press", 1], ["dumbbell_shoulder_press", 1.2], ["thruster", 0.4], ["overhead_press", 0.46], ["front_squat", 0.3]]),
-  dumbbell_front_squat: DB(2, [["front_squat", 0.35], ["back_squat", 0.3]]),
-  dumbbell_push_press: DB(2, [["dumbbell_shoulder_press", 1.25], ["push_press", 0.4], ["overhead_press", 0.52]]),
-  dumbbell_hang_clean: DB(2, [["power_clean", 0.4], ["hang_power_clean", 0.42], ["deadlift", 0.3]]),
-  dumbbell_walking_lunge: DB(2, [["dumbbell_step_up", 1], ["back_squat", 0.28]]),
-  dumbbell_step_up: DB(2, [["dumbbell_walking_lunge", 1], ["back_squat", 0.28]]),
-  dumbbell_box_step_over: DB(1, [["back_squat", 0.42]], BOX),
-  devil_press: DB(2, [["dumbbell_snatch", 0.85], ["power_clean", 0.33], ["overhead_press", 0.38]]),
-  dumbbell_man_maker: DB(2, [["devil_press", 0.95], ["overhead_press", 0.35]]),
-  dumbbell_snatch: DB(1, [["kettlebell_snatch", 1], ["power_snatch", 0.45], ["power_clean", 0.38], ["dumbbell_shoulder_press", 1.15], ["overhead_press", 0.46]]),
-  dumbbell_clean_and_jerk: DB(1, [["dumbbell_snatch", 1.05], ["power_clean", 0.4], ["overhead_press", 0.48]]),
-  dumbbell_deadlift: DB(2, [["deadlift", 0.45], ["dumbbell_romanian_deadlift", 1.2]]),
-  renegade_row: DB(2, [["dumbbell_row", 0.7]], { tier: "light" }),
-  farmer_carry: DB(2, [["deadlift", 0.45], ["trap_bar_deadlift", 0.42]], { tier: "heavy", alt: { implement: "kettlebell", family: "kettlebell", count: 2, related: [["deadlift", 0.45]] } }),
-  suitcase_carry: DB(1, [["deadlift", 0.35]], { alt: { implement: "kettlebell", family: "kettlebell", count: 1, related: [["deadlift", 0.35]] } }),
-  front_rack_carry: KB([["front_squat", 0.3]], { count: 2, alt: { implement: "dumbbell", family: "dumbbell", count: 2, related: [["front_squat", 0.3]] } }),
-  overhead_carry: DB(1, [["overhead_press", 0.4]], { alt: { implement: "kettlebell", family: "kettlebell", count: 1, related: [["overhead_press", 0.4]] } }),
-  kettlebell_swing: KB([["american_kettlebell_swing", 1.15], ["deadlift", 0.35], ["romanian_deadlift", 0.45], ["back_squat", 0.35]]),
-  american_kettlebell_swing: KB([["kettlebell_swing", 0.85], ["deadlift", 0.3]]),
-  goblet_squat: KB([["kettlebell_front_squat", 1.2], ["front_squat", 0.4], ["back_squat", 0.35]], { alt: { implement: "dumbbell", family: "dumbbell", count: 1, related: [["front_squat", 0.4], ["back_squat", 0.35]] } }),
-  kettlebell_snatch: KB([["dumbbell_snatch", 1], ["overhead_press", 0.46]]),
-  kettlebell_clean: KB([["power_clean", 0.42], ["deadlift", 0.35]]),
-  kettlebell_clean_and_press: KB([["kettlebell_press", 1], ["overhead_press", 0.42]]),
-  kettlebell_press: KB([["overhead_press", 0.42]]),
-  kettlebell_thruster: KB([["dumbbell_thruster", 1], ["overhead_press", 0.46]]),
-  kettlebell_front_squat: KB([["goblet_squat", 0.85], ["front_squat", 0.38], ["back_squat", 0.33]]),
-  kettlebell_deadlift: KB([["deadlift", 0.4]], { tier: "heavy" }),
-  turkish_get_up: KB([["overhead_press", 0.35]], { tier: "light" }),
+  thruster: BB("barbell"),
+  overhead_squat: BB("barbell"),
+  front_squat: BB("barbell"),
+  back_squat: BB("barbell"),
+  power_clean: BB("barbell"),
+  hang_power_clean: BB("barbell"),
+  squat_clean: BB("barbell"),
+  hang_squat_clean: BB("barbell"),
+  clean_and_jerk: BB("barbell"),
+  cluster: BB("barbell"),
+  barbell_walking_lunge: BB("barbell"),
+  overhead_walking_lunge: BB("barbell", { alt: { implement: "dumbbell", family: "dumbbell", count: 1 } }),
+  power_snatch: BB("bb_overhead"),
+  hang_power_snatch: BB("bb_overhead"),
+  squat_snatch: BB("bb_overhead"),
+  push_press: BB("bb_overhead"),
+  push_jerk: BB("bb_overhead"),
+  split_jerk: BB("bb_overhead"),
+  overhead_press: BB("bb_overhead", { tier: "light" }),
+  sumo_deadlift_high_pull: BB("sdhp", { alt: { implement: "kettlebell", family: "kettlebell", count: 1 } }),
+  deadlift: BB("deadlift"),
+  sumo_deadlift: BB("deadlift"),
+  dumbbell_thruster: DB(2),
+  dumbbell_front_squat: DB(2),
+  dumbbell_push_press: DB(2),
+  dumbbell_hang_clean: DB(2),
+  dumbbell_walking_lunge: DB(2),
+  dumbbell_step_up: DB(2),
+  dumbbell_box_step_over: DB(1, BOX),
+  devil_press: DB(2),
+  dumbbell_man_maker: DB(2),
+  dumbbell_snatch: DB(1),
+  dumbbell_clean_and_jerk: DB(1),
+  dumbbell_deadlift: DB(2),
+  renegade_row: DB(2, { tier: "light" }),
+  farmer_carry: DB(2, { tier: "heavy", alt: { implement: "kettlebell", family: "kettlebell", count: 2 } }),
+  suitcase_carry: DB(1, { alt: { implement: "kettlebell", family: "kettlebell", count: 1 } }),
+  front_rack_carry: KB({ count: 2, alt: { implement: "dumbbell", family: "dumbbell", count: 2 } }),
+  overhead_carry: DB(1, { alt: { implement: "kettlebell", family: "kettlebell", count: 1 } }),
+  kettlebell_swing: KB(),
+  american_kettlebell_swing: KB(),
+  goblet_squat: KB({ alt: { implement: "dumbbell", family: "dumbbell", count: 1 } }),
+  kettlebell_snatch: KB(),
+  kettlebell_clean: KB(),
+  kettlebell_clean_and_press: KB(),
+  kettlebell_press: KB(),
+  kettlebell_thruster: KB(),
+  kettlebell_front_squat: KB(),
+  kettlebell_deadlift: KB({ tier: "heavy" }),
+  turkish_get_up: KB({ tier: "light" }),
   wall_ball: MB({ rxNote: ["to 3.05 m", "to 2.74 m"] }),
   med_ball_clean: MB(),
   medicine_ball_carry: MB({ tier: "heavy" }),
   med_ball_slam: MB({ tier: "heavy" }),
   rotational_med_ball_throw: MB({ tier: "light" }),
-  sandbag_clean: SB([["power_clean", 0.9], ["deadlift", 0.5]]),
-  sandbag_over_shoulder: SB([["deadlift", 0.55]]),
-  sandbag_squat: SB([["front_squat", 0.7], ["back_squat", 0.6]]),
-  sandbag_carry: SB([["deadlift", 0.6]]),
+  sandbag_clean: SB(),
+  sandbag_over_shoulder: SB(),
+  sandbag_squat: SB(),
+  sandbag_carry: SB(),
 });
 
 /** Unloaded moves whose catalog equipment still lists a load tool or bench (they are bodyweight in a metcon). */
@@ -163,11 +162,11 @@ function deepFreeze(o) {
 const sexIdx = (sex) => (String(sex || "").toLowerCase().startsWith("f") ? 1 : 0);
 
 /**
- * The movement's metcon spec (family, implement, count, related lifts), or null for an unloaded / unknown move.
+ * The movement's metcon spec (Rx family, implement, count), or null for an unloaded / unknown move.
  * With `equipment` (a Set of EQUIPMENT ids at the location) the fallback implement is used when the first is absent.
  * @param {string} exerciseId
  * @param {Set<string>|string[]|null} [equipment]
- * @returns {{ family: string, implement: string, count: number, related: Array<[string, number]>, tier?: string, rxNote?: string[] }|null}
+ * @returns {{ family: string, implement: string, count: number, tier?: string, rxNote?: string[] }|null}
  */
 export function metconMove(exerciseId, equipment = null) {
   const m = METCON_MOVES[exerciseId];
@@ -268,10 +267,6 @@ function daysBefore(iso, days) {
   d.setUTCDate(d.getUTCDate() - days);
   return d.toISOString().slice(0, 10);
 }
-const epley = (load, reps, rir = 0) => {
-  const total = reps + (num(rir) || 0);
-  return total <= 1 ? load : load * (1 + total / 30);
-};
 
 /**
  * The movement's most recent metcon load (Session.conditioning[].items), or null.
@@ -293,41 +288,6 @@ export function lastMetconLoad(sessions, exerciseId, today = "") {
         if (it?.exerciseId === exerciseId && kg > 0 && (!best || d >= best.date)) best = { loadKg: kg, date: d };
       }
     }
-  }
-  return best;
-}
-
-/**
- * Best recent e1RM of a lift (Epley with reps + RIR, sets of ≤ 12 reps; warm-ups and bodyweight sets skipped) from
- * logged strength sets in the last year, else from profile.experience.knownLifts.
- * @param {object[]} sessions
- * @param {string} exerciseId
- * @param {{ profile?: object|null, today?: string }} [opts]
- * @returns {{ e1rm: number, source: "history"|"profile", text: string }|null}
- */
-export function liftE1rm(sessions, exerciseId, { profile = null, today = "" } = {}) {
-  const from = today ? daysBefore(today, HISTORY_DAYS) : "";
-  let best = null;
-  for (const s of Array.isArray(sessions) ? sessions : []) {
-    if (!isObj(s)) continue;
-    const d = dateOf(s);
-    if ((today && d > today) || (from && d < from)) continue;
-    for (const e of Array.isArray(s.strength) ? s.strength : []) {
-      if (e?.exerciseId !== exerciseId) continue;
-      for (const st of Array.isArray(e.sets) ? e.sets : []) {
-        const load = num(st?.loadKg), reps = num(st?.reps);
-        if (st?.type === "warmup" || !(load > 0) || !(reps > 0) || reps + (num(st.rir) || 0) > 12) continue;
-        const v = epley(load, reps, st.rir);
-        if (!best || v > best.e1rm) best = { e1rm: v, source: "history", text: `${exerciseId} ${load}×${reps}` };
-      }
-    }
-  }
-  if (best) return best;
-  for (const k of Array.isArray(profile?.experience?.knownLifts) ? profile.experience.knownLifts : []) {
-    const load = num(k?.loadKg), reps = num(k?.reps) ?? 1;
-    if (k?.exerciseId !== exerciseId || !(load > 0) || !(reps > 0) || reps > 15) continue;
-    const v = epley(load, reps, k.rir);
-    if (!best || v > best.e1rm) best = { e1rm: v, source: "profile", text: `${exerciseId} ${load}×${reps}` };
   }
   return best;
 }
@@ -382,17 +342,17 @@ export function roundToImplement(kg, { implement, location = null, sex = null })
  * The owner's own ("adv") load for a loaded metcon movement, from history (see the file header for the order),
  * capped at Rx and by the location's kit, rounded to the implement. Null only for unloaded moves.
  * @param {string} exerciseId
- * @param {{ tier?: string, sessions?: object[], profile?: object|null, locationId?: string|null, rxKg?: number|null,
- *   today?: string, equipment?: Set<string>|null }} [opts]
- * @returns {{ loadKg: number, basis: "metcon_history"|"history"|"profile"|"related_lift"|"rx_scaled"|"default", from: string }|null}
+ * @param {{ tier?: string, reps?: number|null, sessions?: object[], profile?: object|null, locationId?: string|null,
+ *   rxKg?: number|null, today?: string, equipment?: Set<string>|null }} [opts] reps: per set in the metcon (default
+ *   TIER_REPS[tier])
+ * @returns {{ loadKg: number, basis: "metcon_history"|"history"|"profile"|"related_lift"|"bodyweight_standard"|"rx_scaled"|"default", from: string }|null}
  */
-export function advLoad(exerciseId, { tier = "moderate", sessions = [], profile = null, locationId = null, rxKg = null, today = "", equipment = null } = {}) {
+export function advLoad(exerciseId, { tier = "moderate", reps = null, sessions = [], profile = null, locationId = null, rxKg = null, today = "", equipment = null } = {}) {
   if (!isLoadedMove(exerciseId)) return null;
   const sex = profile?.sex ?? null;
   const location = locationOf(profile, locationId);
   const eq = equipment ?? (Array.isArray(location?.items) ? new Set(location.items) : null);
   const m = metconMove(exerciseId, eq) || { family: "other", implement: implementOf(exerciseId), count: 1, related: [] };
-  const pct = TIER_PCT_1RM[tier] ?? TIER_PCT_1RM.moderate;
   const rx = num(rxKg);
   let raw = null, basis = "default", from = "";
   const metcon = lastMetconLoad(sessions, exerciseId, today);
@@ -401,13 +361,13 @@ export function advLoad(exerciseId, { tier = "moderate", sessions = [], profile 
     basis = "metcon_history";
     from = `${exerciseId} ${metcon.loadKg} kg in a metcon ${metcon.date}`;
   } else {
-    for (const [id, ratio] of [[exerciseId, 1], ...(m.related || [])]) {
-      const e = liftE1rm(sessions, id, { profile, today });
-      if (!e) continue;
-      raw = e.e1rm * ratio * pct;
-      basis = id === exerciseId ? e.source : "related_lift";
-      from = `${e.text} (e1RM ${Math.round(e.e1rm)})${id === exerciseId ? "" : ` × ${ratio}`} × ${Math.round(pct * 100)}%`;
-      break;
+    // core.estimateLoad (Agent F): the metcon's reps at RIR 3-4 (a pace you can hold round after round)
+    const n = num(reps) > 0 ? Math.round(num(reps)) : TIER_REPS[tier] ?? TIER_REPS.moderate;
+    const est = estimateLoad(exerciseId, { sessions, profile, reps: n, rir: n <= 5 ? 4 : 3, today: today || undefined, locationId: locationId ?? undefined });
+    if (num(est?.loadKg) > 0) {
+      raw = num(est.loadKg);
+      basis = est.basis;
+      from = `${est.from || est.basis} → ${n} reps @ RIR ${n <= 5 ? 4 : 3}`;
     }
   }
   if (raw == null && rx != null) {
@@ -460,7 +420,8 @@ export function condItemLoads(item, { workout = null, block = null, profile = nu
   }
   const tier = inferTier({ ...item, exerciseId: id });
   const rxKg = rxLoad(id, { sex, tier, benchmark, equipment: eq });
-  const adv = advLoad(id, { tier, sessions, profile, locationId: workout?.locationId ?? null, rxKg, today, equipment: eq });
+  const reps = num(item?.reps) ?? num(/^\s*(\d+)/.exec(String(item?.reps ?? ""))?.[1]);
+  const adv = advLoad(id, { tier, reps, sessions, profile, locationId: workout?.locationId ?? null, rxKg, today, equipment: eq });
   const own = keepLoad ? num(item?.loadKg) : null;
   const m = metconMove(id, eq);
   return {

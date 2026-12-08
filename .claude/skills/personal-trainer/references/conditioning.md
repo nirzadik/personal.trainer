@@ -163,7 +163,36 @@ Ratios: NSCA table; Buchheit & Laursen 2013 [PS]. No interval structure clearly 
 5. **Cap:** score at the cap is fine.
 - **No progressive scaling** for beginners or intermediates (lowering the weight mid-workout so an exhausted athlete never stops): let them rest instead. [CF L1]
 - Write `scaling` as change + target ("2 rounds, 12 kg KB: still ≤10 min").
-- Rx loads (24/16 kg KB, 9/6 kg wall ball, 43/30 kg barbell, 22.5/15 kg DB) are for experienced athletes, not defaults.
+- Rx loads (24/16 kg KB, 9/6 kg wall ball, 43/29 kg barbell, 22.5/15 kg DB) are for experienced athletes, not defaults.
+
+**Write both loads for every loaded move: "Rx · You"** (owner request 2026-12; full table and sources in docs/research/15-crossfit-loads.md).
+
+- **Rx** is CrossFit's standard for the movement's tier (§2: light ≥20 unbroken, moderate 6-19, heavy ≤5), in men/women kg, per hand for DB/KB:
+
+  | Implement | light | moderate | heavy |
+  |---|---|---|---|
+  | Barbell | 43/29 | 61/43 | 84/57 |
+  | Snatch, jerk, push press | 34/25 | 61/43 | 84/57 |
+  | Deadlift | 61/43 | 84/57 | 102/70 |
+  | DB | 15/10 | 22.5/15 | 32/22.5 |
+  | KB | 16/12 | 24/16 | 32/24 |
+  | Ball | 6/4 | 9/6 | 14/9 |
+
+  - Box: 61/51 cm.
+  - Wall ball: to 3.05/2.74 m.
+  - A named benchmark keeps its own load:
+    - Fran: 43/29
+    - Grace, Isabel, Elizabeth: 61/43
+    - Diane: 102/70
+    - DT: 70/47.5
+    - Karen: 9/6 kg ball
+- **You** is the client's load:
+  1. Their last logged load for that movement in a metcon.
+  2. Else a load from their lifts (`trainer.py estimate`, the ratio method in programming.md §4) at the metcon's reps with 3-4 reps in reserve.
+  3. Else Rx × 0.8 for a regular CrossFitter, 0.65 for some experience, 0.45 for a beginner.
+
+  Then cap it at Rx and at the heaviest DB or KB they own, and round to real plates and bells.
+- Write the loads in the workout: "3 hang power clean (Rx 84 · you 60 kg)", "8 DB thrusters (Rx 2×22.5 · you 2×17.5 kg)". When logging, record the load used for each movement so the next metcon starts from it.
 
 **Skill gates** (before the movement goes into a timed piece):
 
