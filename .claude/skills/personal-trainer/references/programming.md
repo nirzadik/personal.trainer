@@ -8,7 +8,7 @@ Starting points: the client's logged response overrides population averages (mos
 1. Hypertrophy variables
 2. Strength variables
 3. Minimum effective dose & the busy lifter
-4. Training age & progression (RPE scale, models, mesocycle examples, e1RM, %1RM table)
+4. Training age & progression (RPE scale, models, mesocycle examples, e1RM, %1RM table, starting loads without history + ratio table)
 5. Stalls, deloads, layoffs
 6. Splits & weekly templates (2-6 days, home/dumbbell)
 7. Periodization & frameworks (NSCA table, NASM OPT, peaking)
@@ -113,7 +113,32 @@ Accuracy: people **underpredict reps left by ~1** (0.95; Halperin 2022 [MA]) at 
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | Reps | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 15 |
 
-**Starting loads without history:** week 1 is calibration. Ramp in sets of 5 and stop at the load leaving ~3 RIR at target reps; err light. With an e1RM: load ≈ e1RM / (1 + (reps + RIR)/30).
+### Starting loads without history: always give a number
+Never tell the user you can't give a weight, don't know it, or have no history. "No history" means **estimate**, not "ask the app later". Pick the first source that exists:
+1. **Their log** for this exercise (`trainer.py next`).
+2. **A known lift** for this exercise (profile): e1RM → load.
+3. **A related lift** they have logged or reported, × the ratio below: `trainer.py estimate <load> <reps> --rir <r> --ratio <x> --target-reps <n> --target-rir <r> [--max <heaviest DB>]`.
+4. **Bodyweight standards** (1RM ≈ × bodyweight, male; women ≈ 0.6-0.75 of these): squat 1.0 / 1.25 / 1.5 / 2.0, deadlift 1.25 / 1.5 / 1.8 / 2.3, bench 0.75 / 0.95 / 1.2 / 1.5, press 0.5 / 0.6 / 0.75 / 0.95 (novice / late novice / intermediate / advanced), then the ratio. Wider range (−25 % / +20 %).
+
+Then: load ≈ 1RM / (1 + (reps + RIR)/30), rounded to their kit (bar 2.5 kg from 20, DBs 2.5, their KBs), capped by their heaviest DB. Give **a start load and a range** (±~12 % from a related lift) and one line on how to choose: "first set easy (RIR ≥ 4) → up a step; grindy (RIR ≤ 1) → down". Metcon loads: reps per round at RIR 3-4. Week 1 still calibrates, but from that number, not from zero.
+
+| Target (DB/KB = per hand unless "one") | ≈ × related 1RM |
+|---|---|
+| Front squat · box squat · pause squat | 0.85 · 0.95 · 0.85 × back squat |
+| Power clean · hang power clean · squat clean | 0.68 · 0.65 · 0.78 × back squat (≈ 0.58 · 0.55 · 0.65 × deadlift) |
+| Power snatch · squat snatch | 0.54 · 0.62 × back squat; snatch ≈ 0.8 × clean & jerk |
+| Push press · push jerk · thruster | 1.3 · 1.4 · 1.15 × press |
+| DB bench · incline DB press · DB press | 0.37 · 0.32 × bench · 0.4 × press |
+| DB thruster · DB push press · DB snatch (one) | 0.4 · 0.5 · 0.42 × press |
+| DB hang clean · DB/KB front squat · goblet (one) | 0.22 · 0.25 · 0.32 × back squat |
+| RDL · DB RDL · trap-bar DL · KB swing (one, working) | 0.7 · 0.3 · 1.05 × deadlift · 0.2 × deadlift |
+| Barbell row · DB row | 0.8 × bench · 0.45 × barbell row |
+| Bench ↔ squat ↔ deadlift ↔ press (any missing anchor) | bench ≈ 0.75 × squat; deadlift ≈ 1.18 × squat; press ≈ 0.63 × bench |
+| Farmer carry (working, 30-60 s) | 0.35 × deadlift |
+
+Sources and the full table: the app's `src/load-ratios.js` and `docs/research/16-load-estimation.md` (Catalyst Athletics lift ratios, Breaking Muscle clean/squat ratios, ExRx/StrengthLevel standards, DB ≈ 35-40 % of bar per hand).
+
+Example (male, 70 kg, intermediate, back squat 100×5, press 55×5, no Olympic history): hang power clean 3 reps @ RIR 3 → start 65 kg (57.5-72.5); DB thruster 8 @ RIR 3 → 20 kg per hand (17.5-22.5); DB snatch 8 @ RIR 3 → 20 kg (17.5-22.5).
 
 ## 5. Stalls, deloads, layoffs
 

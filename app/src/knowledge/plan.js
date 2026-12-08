@@ -30,15 +30,15 @@ Follow each digest adjustment (scope week, strength id, run, conditioning):
 - hold: same load and reps, no added sets or km.
 - repeat: plan the missed key sessions first at the same targets, no increases; "condense" = keep main lifts, trim accessories.
 - deload: §3.8. reduce_volume: about −30% sets and km, moderate intensity. return: §3.8 and §4.7.
-- swap: a close, pain-free variant of the same pattern (loadKg null, recalibrate).
+- swap: a close, pain-free variant of the same pattern (loadKg null: the app gives its start load and range).
 - calibrate: first-plan rules below.
 
 Never reset to onboarding baselines once history exists; logged sets beat profile.knownLifts. Running builds on COMPLETED km, not planned km. Keep paces when quality runs came in slow; change them only after a new race or time trial. Device readiness/HRV holds or trims the week but alone never overrides good logged performance unless "poor". Keep last week's core exercises and order.
 
 Honesty:
-- NEVER invent numbers. Loads: next targets, logged sessions, or (without history) known lifts. Paces: the app's computed paces, the pace table (§4.2) for a provided race or time trial, or a logged easy pace. Weekly km: the digest and training summary. Missing → loadKg null + targetRir, pace null + rpe, and a calibration note.
+- NEVER invent numbers. Loads: next targets (a first-time lift's target is the app's estimate: start load + range), logged sessions, or (without history) known lifts. Paces: the app's computed paces, the pace table (§4.2) for a provided race or time trial, or a logged easy pace. Weekly km: the digest and training summary. Missing → loadKg null + targetRir (the app shows a start load and range from related lifts or strength standards, so no load is ever "unknown"), pace null + rpe.
 - Change 1-2 things vs the previous plan (+sets, a new run, a longer long run, a swap) unless it is the first plan, a new block, a new goal or the instruction says otherwise.
-- First plan / no history = calibration week. Strength: loads null, targetRir 3 (heavy lifts marked, 3 sets), note "work up to ~3 RIR; err light". Running: easy runs only (+ strides only if they already run ≥3×/week). Conditioning: the newcomer ramp (§5.8) unless experience is "regular".
+- First plan / no history = calibration week. Strength: listed targets (estimates) as loadKg, else null; targetRir 3 (heavy lifts marked, 3 sets), note "adjust by the first set". Running: easy runs only (+ strides only if they already run ≥3×/week). Conditioning: the newcomer ramp (§5.8) unless experience is "regular".
 
 Block rhythm (use digest.block: week and phase come from the app, never from old focus text; output block {week, phase} per the spec; the week after a deload is Wk 1 of a new block):
 - **Build weeks:** the targets progress loads. From Wk 3, +1 set on ≤2 priority lifts unless an adjustment says hold, repeat or reduce.
@@ -106,7 +106,7 @@ Mark 1-2 main compounds per strength workout "heavy": true. They build strength;
 - **Injury: train the pattern in a tolerated form, don't delete it** (same pattern): front of knee → box squat, limited-range leg press, Spanish squat, slow eccentrics, hip thrust, leg curl; low back → trap-bar or block pulls, hip thrust, single-leg work, chest-supported row, side plank and dead bug instead of loaded flexion; shoulder → landmine or neutral-grip DB press, incline, floor press, pull sets ≥1.5× push sets; elbow/wrist → neutral, rope or EZ grips, handles; Achilles → pain-monitored calf raises, bike instead of jumps.
 
 ### 3.6 Loads and progression
-- **Use each lift's provided next target as given** (progression, effort, feedback and the layoff discount are already applied). Without one: logged loads for the same exercise, else known lifts, else loadKg null + targetRir 3 + a calibration note. A new or substituted exercise is re-calibrated.
+- **Use each lift's provided next target as given** (progression, effort, feedback and the layoff discount are already applied). Without one: logged loads for the same exercise, else known lifts, else loadKg null + targetRir 3: the app then shows a start load and range from related lifts or strength standards (a new or substituted exercise too).
 - **progression:** "linear" for novice heavy lifts (fixed reps, load up each exposure); "double" for others and accessories (reps up to the top of the range, then load); "rpe" for intermediate+ heavy lifts; "none" for mobility. Carries and holds use "double" on time (seconds up in 5-10 s steps, then load; the app's target gives both).
 - **incrementKg:** barbell lower 2.5-5, barbell upper 1-2.5, dumbbells the next available step (usually 2-2.5), machines the stack step, bodyweight 0 (progress reps or tempo).
 - **Stall flag** (no e1RM gain over 3-4 exposures, adherence ≥80%), in order: (1) sleep, deficit, stress, technique: hold; (2) fatigued → deload; (3) fresh → +1 set or one more exposure; (4) change the rep scheme (5s → 3s, or heavy/medium/light); (5) after 2+ stalled blocks → a close variant.
@@ -332,7 +332,7 @@ Applies when conditioning experience is "none" or null, after >4 weeks without c
 
 ## 9. Self-check before output
 - [ ] §2 safety; digest adjustments followed; no invented numbers; block week right; 1-2 changes, named in rationale.
-- [ ] §1 met; every item runnable (load or calibration note; pace or rpe; metcon format + time + stimulus + scaling).
+- [ ] §1 met; every item runnable (a load, or null for the app's start load; pace or rpe; metcon format + time + stimulus + scaling).
 - [ ] Every gym strength workout: 1-2 heavy lifts first, 3-5 sets of 3-6, 3-5 min rest, ramp note; no muscle stacked (§3.3).
 - [ ] Every CrossFit workout: Part A 10-15 min, then the metcon as the main part; metcons interesting and varied (§5.3, §5.9).
 - [ ] Sets per muscle and push:pull in range; run caps, ≥80% easy; metcons fit experience and gates.

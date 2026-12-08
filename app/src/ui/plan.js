@@ -814,7 +814,7 @@ export function mountPlan(el, ctx) {
   }
 
   function blockView(b, withTargets, sw = null, w = null) {
-    if (b.kind === "strength") return strengthBlock(b, withTargets, sw);
+    if (b.kind === "strength") return strengthBlock(b, withTargets, sw, w);
     if (b.kind === "run") return runBlock(b, w);
     if (b.kind === "conditioning") return condBlock(b, sw);
     const title = { warmup: "Warm-up", cooldown: "Cool-down", mobility: "Mobility" }[b.kind] || prettifyId(b.kind);
@@ -827,7 +827,7 @@ export function mountPlan(el, ctx) {
     );
   }
 
-  function strengthBlock(b, withTargets, sw = null) {
+  function strengthBlock(b, withTargets, sw = null, w = null) {
     const groupCounts = {};
     return h("section", { class: "block block-strength" },
       h("h4", { class: "block-title" }, b.label || "Strength"),
@@ -842,7 +842,7 @@ export function mountPlan(el, ctx) {
         const timed = amount?.measure === "time" || amount?.measure === "distance";
         const rx = [`${it.sets} × ${timed ? amount.text : it.reps}`, it.targetRir != null ? `@ RIR ${it.targetRir}` : null].filter(Boolean).join(" ");
         const extra = [it.everySec ? `every ${fmtRest(it.everySec)}` : it.restSec ? `rest ${fmtRest(it.restSec)}` : null, it.tempo ? `tempo ${it.tempo}` : null].filter(Boolean).join(" · ");
-        const target = withTargets ? safe(() => ctx.core.nextTarget(ctx.data.sessions, it, { today: ctx.today() }), null) : null;
+        const target = withTargets ? safe(() => ctx.core.nextTarget(ctx.data.sessions, it, { today: ctx.today(), profile: ctx.data.profile ?? null, locationId: w?.locationId }), null) : null;
         const tLoad = target?.loadKg ?? it.loadKg ?? null;
         const tAmt = target?.durationSec != null ? ctx.catalog.formatAmount(target.durationSec, "time")
           : target?.distanceM != null ? ctx.catalog.formatAmount(target.distanceM, "distance") : null;

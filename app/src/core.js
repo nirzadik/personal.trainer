@@ -2,6 +2,10 @@
 // No DOM, no platform calls. Strength progression / e1RM / stall rules are a faithful port of
 // .claude/skills/personal-trainer/scripts/trainer.py (proved by tests/core.test.mjs).
 import { EXERCISES, EQUIPMENT, getExercise, findExercise, expandEquipment, equipmentCheck, measureOf, itemMeasure, usesExternalLoad } from "./catalog.js";
+import {
+  ANCHORS as LOAD_ANCHORS, ANCHOR_CROSS as LOAD_ANCHOR_CROSS, STANDARDS, LEVELS as LOAD_LEVELS, DEFAULT_BODYWEIGHT, RATIOS as LOAD_RATIOS,
+  WORKING as LOAD_WORKING, SINGLE_IMPLEMENT, FIXED_IMPLEMENTS, KETTLEBELL_SIZES, IMPLEMENTS as LOAD_IMPLEMENTS_STEP, PER_HAND_OF_BARBELL as LOAD_PER_HAND,
+} from "./load-ratios.js";
 
 // ================================================================== numbers & dates
 const num = (x) => (typeof x === "number" ? (Number.isFinite(x) ? x : null) : x == null || x === "" ? null : Number.isFinite(Number(x)) ? Number(x) : null);
@@ -309,7 +313,8 @@ function painNote(session) {
  * (≥ 21 days: 85 %, ≥ 42 days: 75 %), an effort-overshoot hold and a pain reminder.
  * @param {object[]} sessions Session[]
  * @param {object} item StrengthItem { exerciseId, sets, reps "8-12"|"5"|"AMRAP", targetRir, loadKg, progression, incrementKg }
- * @param {{ today?: string }} [opts]
+ * @param {{ today?: string, profile?: object|null, locationId?: string }} [opts] profile / locationId feed the
+ *   first-exposure estimate (estimateLoad): with no history a loaded exercise gets a start load plus `lo` / `hi` / `basis`.
  * Owner feedback on the last exposure (Session.strength[].feedback, CONTRACT-v2): "easy" progresses as normal and
  * also adds the increment when every set was within 1 rep of the range top; "hard" holds the load (and reps);
  * "hard" on the last two exposures drops ~5-10 %; "hard" plus pain switches to the pain protocol (no progression).
@@ -321,7 +326,7 @@ function painNote(session) {
  *   Time / distance items (catalog.itemMeasure: carries, planks, holds, sled work) return `reps: null` plus
  *   `durationSec` / `distanceM` (the other one null), see timedNextTarget; extra reasons add_time | add_distance.
  */
-export function nextTarget(sessions, item, { today } = {}) {
+export function nextTarget(sessions, item, { today, profile = null, locationId } = {}) {
   const day = today || todayISO();
   const id = item?.exerciseId && getExercise(item.exerciseId) ? item.exerciseId : entryId(item || {});
   const range = parseRange(item?.reps);
@@ -336,8 +341,11 @@ export function nextTarget(sessions, item, { today } = {}) {
   const ex = exposuresDetailed(sessions, id);
   // carries, holds, sled work…: counted in seconds or metres per set, never reps (CONTRACT-v3)
   const measure = itemMeasure(item, id || undefined);
-  if (measure === "time" || measure === "distance") return timedNextTarget(ex, item, { id, measure, day, inc, model, targetRir });
+  if (measure === "time" || measure === "distance") return timedNextTarget(ex, item, { id, measure, day, inc, model, targetRir, sessions, profile, locationId });
   if (!ex.length) {
+    // first exposure (CONTRACT-v4): a start load and a range from related lifts or standards, never "no load"
+    const est = firstLoad(id, item, { sessions, profile, reps: lo ?? prescribed, rir: targetRir, today: day, locationId });
+    if (est) return { ...result(est.loadKg, prescribed, "no_history", [est.text]), lo: est.lo, hi: est.hi, basis: est.basis };
     return result(num(item?.loadKg), prescribed, "no_history",
       [`No history yet. Calibrate: work up to a load that leaves ~3 RIR at ${lo ?? "the prescribed"} reps; log it and progress from there.`]);
   }
@@ -481,6 +489,26 @@ export function nextTarget(sessions, item, { today } = {}) {
   }
 }
 
+/**
+ * First-exposure load for nextTarget (CONTRACT-v4): the planned load (with the estimate's range around it), else
+ * estimateLoad's start load; null for bodyweight exercises.
+ * @returns {{ loadKg: number, lo: number, hi: number, basis: string, text: string }|null}
+ */
+function firstLoad(id, item, opts) {
+  const planned = num(item?.loadKg);
+  let est = null;
+  try { est = id ? estimateLoad(id, opts) : null; } catch { est = null; }
+  if (planned == null && est?.loadKg == null) return null;
+  const loadKg = planned ?? est.loadKg;
+  // a planned load keeps its own ±~7.5 % band (the estimate may come from a looser source than the plan)
+  const step = num(item?.incrementKg) > 0 ? num(item.incrementKg) : 2.5;
+  const lo = planned != null ? Math.min(loadKg, Math.max(0, roundTo(loadKg * 0.925, step))) : est.lo ?? loadKg;
+  const hi = planned != null ? Math.max(loadKg, roundTo(loadKg * 1.075, step)) : est.hi ?? loadKg;
+  const per = est?.perHand ? " per hand" : "";
+  const text = `First time: start at ${fmtN(loadKg)} kg${per}${planned != null ? " (planned)" : ""}${lo < hi ? `, range ${fmtN(lo)}-${fmtN(hi)} kg` : ""}; adjust by the first set's feel (RIR ≥ 4 → up a step, ≤ 1 → down).${planned == null && est?.from ? ` Est. from ${est.from}.` : ""}`;
+  return { loadKg, lo, hi, basis: planned != null ? "planned" : est.basis, text };
+}
+
 /** Sled work is progressed by load at a fixed lane length (no distance steps). */
 const FIXED_DISTANCE = new Set(["sled_push", "sled_drag"]);
 /** Step for time (s) / distance (m) progression: 5 below 30, else 10. */
@@ -502,7 +530,7 @@ const timedValue = (s, measure) => num(measure === "time" ? s?.durationSec : s?.
  * on a carry) is never read as an amount: the target repeats the prescription and asks to log the time.
  * @returns {{ loadKg: number|null, reps: null, durationSec: number|null, distanceM: number|null, note: string, reason: string, flags: string[] }}
  */
-function timedNextTarget(ex, item, { id, measure, day, inc, model, targetRir }) {
+function timedNextTarget(ex, item, { id, measure, day, inc, model, targetRir, sessions = [], profile = null, locationId }) {
   const flags = [];
   const unit = measure === "time" ? "s" : "m";
   const per = measure === "time" ? "time" : "distance";
@@ -516,6 +544,8 @@ function timedNextTarget(ex, item, { id, measure, day, inc, model, targetRir }) 
   let target = num(measure === "time" ? item?.durationSec : item?.distanceM);
   const planned = num(item?.loadKg);
   if (!ex.length) {
+    const est = firstLoad(id, item, { sessions, profile, today: day, locationId });
+    if (est) return { ...out(est.loadKg, target, "no_history", [`${est.text.replace(/;.*$/, "")} for ${fmtV(target)} per set with good posture (~2 RIR); adjust by the first set.`]), lo: est.lo, hi: est.hi, basis: est.basis };
     return out(planned, target, "no_history", [`No history yet. Pick a load you can ${measure === "time" ? "hold" : "move"} for ${fmtV(target)} per set with good posture (~2 RIR); log the ${measure === "time" ? "seconds" : "metres"} and progress from there.`]);
   }
   if (model === "none") return out(planned, target, "no_progression", [`No progression rule: use the prescribed load and ${per}.`]);
@@ -664,6 +694,219 @@ export function exerciseStats(sessions, exerciseId) {
     trend: ex.map((x, i) => ({ date: x.date, e1rm: series[i].tag === "none" ? null : r1(series[i].value), reliability: series[i].tag })),
     flag: flags.includes("fatigue") ? "fatigue" : flags.includes("stall") ? "stall" : null,
     flags,
+  };
+}
+
+// ================================================================== load estimates (CONTRACT-v4 Agent F)
+// "Never 'I don't know the weight'": a start load and a range for every loaded exercise, even on day one.
+// Order: own history → own profile baseline (knownLifts) → a related lift (ratio table, src/load-ratios.js) →
+// the bodyweight / sex / level standard of the related anchor lift. Sources: docs/research/16-load-estimation.md.
+
+const LOAD_TOOLS_ORDER = ["barbell", "safety_squat_bar", "trap_bar", "ez_bar", "landmine", "dumbbells", "kettlebell", "sandbag", "sled", "plates"];
+const PER_HAND = new Set(["dumbbells", "kettlebell"]);
+const BAR_LIKE = new Set(["barbell", "safety_squat_bar", "trap_bar", "ez_bar", "machine", "cable", "plates", "landmine"]);
+/** Range around the point estimate, by how direct the evidence is. */
+const EST_SPREAD = Object.freeze({ history: [0.95, 1.05], profile: [0.93, 1.07], related: [0.88, 1.12], inferred: [0.85, 1.15], standard: [0.75, 1.2] });
+const ratioList = (id) => String(LOAD_RATIOS[id] || "").split(/\s+/).filter(Boolean)
+  .map((t) => { const [a, r] = t.split(":"); return [a, Number(r)]; }).filter(([a, r]) => a && r > 0);
+
+/** The load implement an exercise uses ({ impl, def }: here, and the one its ratio assumes). */
+function implementOf(ex, equip) {
+  const kind = (id) => (LOAD_TOOLS_ORDER.includes(id) ? id : id === "cable_machine" ? "cable"
+    : ["medicine_ball", "wall_ball", "slam_ball"].includes(id) ? "ball" : id === "bands" ? "band"
+      : EQUIPMENT[id]?.group === "machines" ? "machine" : null);
+  const all = (ex.equipment?.all || []).map(kind).filter(Boolean);
+  if (all.length) return { impl: all[0], def: all[0] };
+  const anyIds = ex.equipment?.any || [];
+  if (!anyIds.length) { // lunges, split squats: dumbbells in hand
+    return { impl: equip.has("dumbbells") ? "dumbbells" : equip.has("kettlebell") ? "kettlebell" : "dumbbells", def: "dumbbells" };
+  }
+  const def = anyIds.map(kind).find(Boolean) ?? "dumbbells";
+  const here = anyIds.find((id) => kind(id) && equip.has(id));
+  return { impl: here ? kind(here) : def, def };
+}
+
+/** Best recent 1RM-equivalent (a working load for carries / sleds / swings) of one exercise from the log, or null. */
+function loggedStrength(sessions, id, day) {
+  const ex = exposuresDetailed(sessions, id).filter((x) => !isIso(x.date) || x.date <= day);
+  const working = LOAD_WORKING.has(id) || ["time", "distance"].includes(measureOf(id));
+  let best = null;
+  for (const x of ex.slice(-3)) {
+    const loaded = x.sets.filter((s) => !s.bodyweight && num(s.loadKg) > 0);
+    if (!loaded.length) continue;
+    const top = loaded.reduce((a, s) => (num(s.loadKg) > num(a.loadKg) ? s : a));
+    const value = working ? num(top.loadKg) : sessionE1rmRaw(withoutRepTest(x.sets)).value || sessionE1rmRaw(x.sets).value;
+    const amt = top.durationSec ? `${top.durationSec}s` : top.distanceM ? `${top.distanceM}m` : top.reps ?? "?";
+    if (value > 0 && (!best || value > best.value)) best = { value, label: `${id} ${fmtN(top.loadKg)}×${amt} (logged ${x.date})`, src: "history" };
+  }
+  return best;
+}
+
+/** Every exercise with data: logged history first, then profile.experience.knownLifts (Map id → {value, label, src}). */
+function strengthData(sessions, profile, day) {
+  const map = new Map();
+  const ids = new Set();
+  for (const s of activeSessions(sessions)) for (const e of s.strength || []) { const id = entryId(e); if (id) ids.add(id); }
+  for (const id of ids) { const v = loggedStrength(sessions, id, day); if (v) map.set(id, v); }
+  for (const l of Array.isArray(profile?.experience?.knownLifts) ? profile.experience.knownLifts : []) {
+    const ex = l && typeof l === "object" ? getExercise(l.exerciseId) || findExercise(l.exerciseId || l.name) : null;
+    const load = num(l?.loadKg);
+    if (!ex || !(load > 0) || map.has(ex.id)) continue;
+    const working = LOAD_WORKING.has(ex.id) || ["time", "distance"].includes(measureOf(ex));
+    // a reported working set rarely goes to failure: an unknown RIR counts as 1
+    const value = working ? load : e1rm(load, num(l.reps) || 1, num(l.rir) ?? 1);
+    if (value > 0) map.set(ex.id, { value, label: `${ex.id} ${fmtN(load)}×${num(l.reps) ?? "?"} (profile)`, src: "profile" });
+  }
+  return map;
+}
+
+/** An anchor lift's 1RM from the data: its own, else the median implied by lifts that list it, else a cross-ratio. */
+function anchorFromData(anchor, data) {
+  if (data.has(anchor)) return data.get(anchor);
+  const implied = (a) => {
+    const hits = [];
+    for (const [x, d] of data) for (const [b, r] of ratioList(x)) if (b === a) hits.push({ value: d.value / r, label: d.label, src: d.src });
+    if (!hits.length) return null;
+    const pool = hits.some((h) => h.src === "history") ? hits.filter((h) => h.src === "history") : hits;
+    pool.sort((p, q) => p.value - q.value);
+    return pool[Math.floor((pool.length - 1) / 2)];
+  };
+  const own = implied(anchor);
+  if (own) return own;
+  for (const [b, r] of LOAD_ANCHOR_CROSS[anchor] || []) {
+    const v = data.get(b) || implied(b);
+    if (v) return { value: v.value * r, label: v.label };
+  }
+  return null;
+}
+
+function profileBasics(profile) {
+  const s = String(profile?.sex ?? "").trim().toLowerCase();
+  const sex = /^(m|male|man)$/.test(s) ? "male" : /^(f|female|woman)$/.test(s) ? "female" : "unknown";
+  const bw = num(profile?.weightKg) > 25 ? num(profile.weightKg) : DEFAULT_BODYWEIGHT[sex];
+  const lv = String(profile?.experience?.level ?? "").toLowerCase().replace(/[\s-]+/g, "_");
+  const level = LOAD_LEVELS.includes(lv) ? lv : num(profile?.experience?.trainingAgeYears) >= 2 ? "intermediate" : "novice";
+  return { sex, bw, level };
+}
+function standardOf(anchor, { sex, bw, level }) {
+  const i = LOAD_LEVELS.indexOf(level);
+  const mult = sex === "unknown" ? (STANDARDS.male[anchor][i] + STANDARDS.female[anchor][i]) / 2 : STANDARDS[sex][anchor][i];
+  return mult * bw;
+}
+
+/**
+ * A start load and range for an exercise; never null for a loaded one, so the coach always has a number.
+ * Order: the exercise's own logged sets (best recent e1RM) → its own profile baseline (knownLifts) → a related lift
+ * from the ratio table (src/load-ratios.js; e.g. hang power clean ≈ 0.65 × back squat 1RM, DB thruster per hand ≈
+ * 0.4 × press): the closest related lift with data, else an anchor lift implied by any logged or known lift → the
+ * related anchor lift's bodyweight standard for the owner's sex and level (unknown sex: the average; no weight:
+ * 70-78 kg; no level: novice, or intermediate with ≥ 2 training years). The 1RM becomes a load for `reps` at `rir`
+ * (inverse Epley, as e1rm), rounded to the implement (bar 2.5 kg from 20 kg, DBs 2.5 kg, KBs to the location's
+ * bells, machines 5 kg) and capped by the location's heaviest dumbbell. Dumbbell / kettlebell loads are per hand.
+ * Carries, sleds and swings give a working load directly. Balls (wall ball…) give the standard ball.
+ * Bodyweight exercises (and optional-load ones like split squats without loaded history) return loadKg null with
+ * basis "bodyweight"; band-only setups "band"; unknown ids "unknown".
+ * @param {string} exerciseId catalog id (a name is resolved with findExercise)
+ * @param {{ sessions?: object[], profile?: object|null, reps?: number|string|null, rir?: number|string|null,
+ *   today?: string, locationId?: string }} [opts] reps: "8-12" uses the bottom (default 8); rir default 2;
+ *   locationId: the profile location whose equipment applies (default location when omitted)
+ * @returns {{ loadKg: number|null, lo: number|null, hi: number|null,
+ *   basis: "history"|"profile"|"related_lift"|"bodyweight_standard"|"bodyweight"|"band"|"unknown",
+ *   from: string|null, note: string, implement?: string, perHand?: boolean }} from: the evidence in words ("back_squat 100×5 (profile)",
+ *   "standard: intermediate male 70 kg"); note: one line with the start load, the range and how to pick within it
+ */
+export function estimateLoad(exerciseId, { sessions = [], profile = null, reps = null, rir = null, today, locationId } = {}) {
+  const ex = getExercise(exerciseId) || findExercise(exerciseId);
+  const none = (basis, note) => ({ loadKg: null, lo: null, hi: null, basis, from: null, note });
+  if (!ex) return none("unknown", "Unknown exercise: pick a load that leaves ~2-3 reps in reserve on the first set.");
+  const id = ex.id;
+  const day = isIso(today) ? today : todayISO();
+  const equip = availableEquipment(profile, locationId);
+  const locs = Array.isArray(profile?.equipment?.locations) ? profile.equipment.locations : [];
+  const loc = locs.find((l) => l?.id === (locationId || profile?.equipment?.defaultLocationId)) || (!locationId ? locs[0] : null) || null;
+  const { impl, def } = implementOf(ex, equip);
+  const measure = measureOf(ex);
+  const working = LOAD_WORKING.has(id) || measure === "time" || measure === "distance";
+  const total = Math.min((parseRange(reps)?.lo ?? 8) + (rir == null || rir === "" ? 2 : parseTargetRir(rir)), 30);
+  const atReps = (orm) => (working || total <= 1 ? orm : orm / (1 + total / 30));
+  const basics = profileBasics(profile);
+  const loaded = usesExternalLoad(ex) && ex.unit !== "reps";
+  const own = loggedStrength(sessions, id, day);
+
+  let point = null, spread = null, basis = null, from = null;
+  if (own) { point = atReps(own.value); spread = EST_SPREAD.history; basis = "history"; from = own.label; }
+  else if (!loaded) return none("bodyweight", "Bodyweight: no external load; add a dumbbell or vest only once the top of the rep range is easy.");
+  else if (impl === "band") return none("band", "Band: pick the band that leaves ~2 reps in reserve at the target reps.");
+  else if (FIXED_IMPLEMENTS[id]) {
+    const [l0, l1, l2] = basics.sex === "female" ? FIXED_IMPLEMENTS[id].female : FIXED_IMPLEMENTS[id].male;
+    return { loadKg: l0, lo: l1, hi: l2, basis: "bodyweight_standard", from: `standard ball for ${basics.sex === "female" ? "women" : "men"}`,
+      note: `Start with the ${fmtN(l0)} kg ball (range ${fmtN(l1)}-${fmtN(l2)} kg); go lighter if the first round slows down.` };
+  } else if (id === "assisted_pull_up") {
+    const a = roundTo(basics.bw * { novice: 0.45, late_novice: 0.35, intermediate: 0.2, advanced: 0.1 }[basics.level], 5);
+    const aLo = Math.max(0, a - 10), aHi = a + 10;
+    return { loadKg: a, lo: aLo, hi: aHi, basis: "bodyweight_standard", from: `standard: ${basics.level.replace("_", " ")} ${fmtN(basics.bw)} kg`,
+      note: `Start with ~${fmtN(a)} kg of assistance (range ${fmtN(aLo)}-${fmtN(aHi)} kg); less assistance = harder.` };
+  }
+  if (point == null) {
+    const data = strengthData(sessions, profile, day);
+    const list = ratioList(id);
+    const anchorsOf = [...(LOAD_ANCHORS.includes(id) ? [[id, 1]] : []), ...list.filter(([a]) => LOAD_ANCHORS.includes(a))];
+    if (data.has(id)) { const d = data.get(id); point = atReps(d.value); spread = EST_SPREAD.profile; basis = "profile"; from = d.label; }
+    if (point == null) for (const [a, r] of list) {
+      if (data.has(a)) { const d = data.get(a); point = atReps(d.value * r); spread = EST_SPREAD.related; basis = "related_lift"; from = d.label; break; }
+    }
+    if (point == null) {
+      outer: for (const [x, d] of data) for (const [b, r] of ratioList(x)) {
+        if (b === id) { point = atReps(d.value / r); spread = EST_SPREAD.related; basis = "related_lift"; from = d.label; break outer; }
+      }
+    }
+    if (point == null) for (const [a, r] of anchorsOf) {
+      const v = anchorFromData(a, data);
+      if (v) { point = atReps(v.value * r); spread = EST_SPREAD.inferred; basis = "related_lift"; from = v.label; break; }
+    }
+    if (point == null) {
+      const [a, r] = anchorsOf[0] || ["back_squat", 0.3];
+      point = atReps(standardOf(a, basics) * r);
+      spread = EST_SPREAD.standard; basis = "bodyweight_standard";
+      from = `standard: ${basics.level.replace("_", " ")} ${basics.sex === "unknown" ? "" : `${basics.sex} `}${fmtN(basics.bw)} kg`;
+    }
+    // ratios assume the exercise's default implement: a barbell lift done with dumbbells is ~0.42 per hand, and back
+    if (PER_HAND.has(impl) && BAR_LIKE.has(def)) point *= LOAD_PER_HAND;
+    else if (BAR_LIKE.has(impl) && PER_HAND.has(def)) point /= LOAD_PER_HAND;
+  }
+
+  // round to the implement, then cap by the location's equipment
+  let loadKg, lo, hi, capNote = "";
+  if (impl === "kettlebell") {
+    const listed = (Array.isArray(loc?.kettlebellsKg) ? loc.kettlebellsKg : []).map(num).filter((x) => x > 0);
+    const bells = (listed.length ? listed : [...KETTLEBELL_SIZES]).sort((a, b) => a - b);
+    loadKg = bells.reduce((a, b) => (Math.abs(b - point) < Math.abs(a - point) ? b : a));
+    lo = Math.min(loadKg, [...bells].reverse().find((b) => b <= point * spread[0]) ?? bells[0]);
+    hi = Math.max(loadKg, bells.find((b) => b >= point * spread[1]) ?? bells[bells.length - 1]);
+    if (bells.length === 1) capNote = ` Your only kettlebell is ${fmtN(bells[0])} kg: adjust reps or pace, not the load.`;
+    else if (point > bells[bells.length - 1] * 1.1) capNote = ` Capped at your heaviest kettlebell (${fmtN(bells[bells.length - 1])} kg): add reps or slow the tempo.`;
+  } else {
+    const { step, min } = LOAD_IMPLEMENTS_STEP[impl] || LOAD_IMPLEMENTS_STEP.machine;
+    const r = (x) => Math.max(min, roundTo(x, step));
+    loadKg = r(point);
+    lo = r(point * spread[0]);
+    hi = r(point * spread[1]);
+    if (hi <= loadKg) hi = clean(loadKg + step);
+    if (lo >= loadKg && loadKg - step >= min) lo = clean(loadKg - step);
+    lo = Math.min(lo, loadKg);
+    const max = impl === "dumbbells" ? num(loc?.dumbbellMaxKg) : null;
+    if (max > 0 && hi > max) {
+      if (loadKg > max) capNote = ` Capped at your heaviest dumbbell (${fmtN(max)} kg): add reps, pause or slow the tempo.`;
+      loadKg = Math.min(loadKg, max); hi = max; lo = Math.min(lo, max);
+      if (lo >= hi && hi - step >= min) lo = clean(hi - step);
+    }
+  }
+  const per = !PER_HAND.has(impl) ? "" : SINGLE_IMPLEMENT.has(id) ? ` (one ${impl === "kettlebell" ? "kettlebell" : "dumbbell"})` : " per hand";
+  const how = basis === "history" ? "from your log" : `est. from ${from}`;
+  const range = lo < hi ? `range ${fmtN(lo)}-${fmtN(hi)} kg` : "no other size here";
+  return {
+    loadKg: clean(loadKg), lo: clean(lo), hi: clean(hi), basis, from, implement: impl, perHand: PER_HAND.has(impl) && !SINGLE_IMPLEMENT.has(id),
+    note: `Start at ${fmtN(loadKg)} kg${per}, ${range} (${how}): first set easy (RIR ≥ 4) → go up a step, grindy (RIR ≤ 1) → go down.${capNote}`,
   };
 }
 
@@ -1896,7 +2139,7 @@ export function sessionFromWorkout(workout, { sessions = [], today, planId = nul
     for (const it of Array.isArray(b.items) ? b.items : []) {
       if (!it || (!it.exerciseId && !it.name)) continue;
       const ex = getExercise(it.exerciseId) || findExercise(it.name);
-      const t = nextTarget(sessions, it, { today: day });
+      const t = nextTarget(sessions, it, { today: day, profile, locationId: w.locationId });
       const n = Math.max(1, Math.trunc(num(it.sets) || 1));
       const loadKg = num(t?.loadKg) ?? num(it.loadKg);
       const rir = it.targetRir == null || it.targetRir === "" ? null : parseTargetRir(it.targetRir);

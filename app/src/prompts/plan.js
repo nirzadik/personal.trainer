@@ -68,7 +68,7 @@ Segment = {"reps"?=1, "distanceM" or "durationSec", "target": {"paceSecPerKm"?: 
 StrengthItem = {"exerciseId", "name"?=catalog name (omit), "sets", "reps": string "8-12"|"5"|"AMRAP" (rep exercises only), "durationSec" instead of reps for timed exercises (carries, planks, holds, hangs: seconds per set), "distanceM" instead of reps for sleds, crawls, handstand walks (metres per set), "targetRir"?, "loadKg"?, "restSec", "everySec"? (EMOM: start a set every N s; then omit restSec), "heavy"?: true (1-2 main compounds per gym strength workout), "progression"?="double" (|"linear"|"rpe"|"none"), "incrementKg"?, "tempo"?, "notes"?: ≤ 6 words, "alternatives": [1-2 ids], "supersetGroup"?: "A"|"B"}
 CondItem = {"exerciseId", "name"?=catalog name (omit), "reps"?, "calories"?, "distanceM"?, "durationSec"?, "loadKg"?, "notes"?: ≤ 8 words}
 - Every exerciseId and alternatives entry MUST come from the provided exercise list for that workout's locationId. Never invent ids.
-- loadKg: copy the app-computed target when one is listed, else omit it. paceSecPerKm: from the app-computed paces (s/km). Never estimate or convert.
+- loadKg: copy the app-computed target when one is listed (first-time lifts included), else omit it: the app shows a start load and range for any loaded lift. paceSecPerKm: from the app-computed paces (s/km). Never estimate or convert.
 - Be brief (the app flags TOO_VERBOSE): never restate numbers the fields hold (sets, reps, RIR, rest, load, pace) in notes; each cue once per plan.`;
 
 /** The example plan in the full CONTRACT shape (tests round-trip it through compactPlan / expandPlan). */
@@ -365,8 +365,8 @@ export function runCaps(load) {
 }
 
 /**
- * App-computed next targets, one line per exercise with a load; exercises without one share a single line
- * (their identical "calibrate" notes said the same thing for every lift).
+ * App-computed next targets, one line per exercise with a load (a first-time lift: its estimated start load and
+ * range, CONTRACT-v4); bodyweight exercises (no load) share a single line.
  */
 function formatTargets(targets) {
   const items = (Array.isArray(targets) ? targets : []).filter(isPlainObject);
@@ -374,13 +374,13 @@ function formatTargets(targets) {
   const open = items.filter((t) => t.loadKg === null || t.loadKg === undefined);
   // time / distance targets (carries, holds, sleds): "× 50 s" / "× 20 m" per set, never reps
   const amt = (t) => (t.durationSec ? ` × ${t.durationSec} s` : t.distanceM ? ` × ${t.distanceM} m` : t.reps ? ` × ${t.reps}` : "");
-  const lines = loaded.map((t) => `- ${t.exerciseId}: ${fmtNum(t.loadKg)} kg${amt(t)}${t.note ? ` (${clip(t.note, 100)})` : ""}`);
-  if (open.length) {
-    const calib = open.filter((t) => /^No history yet\b|calibrat/i.test(String(t.note ?? "")));
-    const other = open.filter((t) => !calib.includes(t));
-    if (calib.length) lines.push(`- no load yet, calibrate (work up to ~3 RIR at the bottom of the rep range; err light; loadKg omitted): ${calib.map((t) => `${t.exerciseId}${amt(t).replace(" × ", " ×")}`).join(", ")}`);
-    for (const t of other) lines.push(`- ${t.exerciseId}: no load yet${amt(t)}${t.note ? ` (${clip(t.note, 100)})` : ""}`);
-  }
+  // first exposures (CONTRACT-v4) carry an estimate: "60 kg (start; range 55-65)" with a short note
+  const first = (t) => /^First time\b/.test(String(t.note ?? ""));
+  const range = (t) => (t.lo != null && t.hi != null && t.lo < t.hi ? `; range ${fmtNum(t.lo)}-${fmtNum(t.hi)}` : "");
+  const lines = loaded.map((t) => (first(t)
+    ? `- ${t.exerciseId}: ${fmtNum(t.loadKg)} kg${amt(t)} (first time: start load${range(t)}, adjust by the first set)`
+    : `- ${t.exerciseId}: ${fmtNum(t.loadKg)} kg${amt(t)}${t.note ? ` (${clip(t.note, 100)})` : ""}`));
+  if (open.length) lines.push(`- bodyweight (no external load): ${open.map((t) => `${t.exerciseId}${amt(t).replace(" × ", " ×")}`).join(", ")}`);
   return lines.join("\n");
 }
 

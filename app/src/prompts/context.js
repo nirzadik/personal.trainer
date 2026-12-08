@@ -45,10 +45,12 @@ export function formatStrengthItem(item) {
   const t = item.target;
   if (isPlainObject(t) && (t.loadKg !== undefined || t.reps !== undefined || t.note)) {
     const hasLoad = t.loadKg !== null && t.loadKg !== undefined;
+    // CONTRACT-v4: a first exposure carries an estimate and its range; never print "no load"
+    const kg = hasLoad ? `${fmtNum(t.loadKg)} kg${t.lo != null && t.hi != null && t.lo < t.hi ? ` (range ${fmtNum(t.lo)}-${fmtNum(t.hi)})` : ""}` : null;
     const tAmt = t.durationSec ? `${t.durationSec}s` : t.distanceM ? `${t.distanceM}m` : null;
     const tl = tAmt
-      ? `${hasLoad ? `${fmtNum(t.loadKg)} kg` : "no load yet"} × ${tAmt}`
-      : hasLoad ? `${fmtNum(t.loadKg)} kg${t.reps ? ` × ${t.reps}` : ""}` : `${t.reps ? `${t.reps} reps, ` : ""}no load yet`;
+      ? `${kg ?? "bodyweight"} × ${tAmt}`
+      : kg ? `${kg}${t.reps ? ` × ${t.reps}` : ""}` : `${t.reps ? `${t.reps} reps, ` : ""}bodyweight or by feel`;
     line += ` → target ${tl}${t.note ? ` (${clip(t.note, 90)})` : ""}`;
   }
   if (item.notes) line += ` — ${clip(item.notes, 80)}`;
@@ -387,7 +389,8 @@ export function buildReviewSnapshot(data, { maxBytes = 26000 } = {}) {
   ];
   const targetLines = exercises.filter((e) => isPlainObject(e.target)).map((e) => {
     const t = e.target;
-    const load = t.loadKg !== null && t.loadKg !== undefined ? `${fmtNum(t.loadKg)} kg` : "no load";
+    const load = t.loadKg !== null && t.loadKg !== undefined
+      ? `${fmtNum(t.loadKg)} kg${t.lo != null && t.hi != null && t.lo < t.hi ? ` (range ${fmtNum(t.lo)}-${fmtNum(t.hi)})` : ""}` : "bodyweight";
     const amt = t.durationSec ? `${t.durationSec}s` : t.distanceM ? `${t.distanceM}m` : t.reps ? t.reps : null;
     return `- ${e.exerciseId}: next ${load}${amt ? ` × ${amt}` : ""}${t.reason ? ` [${t.reason}]` : ""}${t.note ? ` — ${clip(t.note, 140)}` : ""}`;
   });

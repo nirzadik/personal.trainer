@@ -56,7 +56,7 @@ When exercise X can't be done (equipment, pain, preference):
 4. **Similar loadability and skill:** bilateral free weight > machine > unilateral > bands/bodyweight. If the substitute has a lower load ceiling, raise the rep range (6-8 → 10-20) or add tempo/pauses to keep sets hard.
 5. **Similar ROM and stretched-position stimulus** where possible.
 6. **Preference:** exercises they like first; never ones they hate.
-7. **Re-baseline:** don't carry the old e1RM over; first session is calibration at ~3 RIR.
+7. **Re-baseline:** don't carry the old e1RM over 1:1; give a start load and range from the ratio table (`programming.md` §4, e.g. DB bench ≈ 0.37 × bench per hand) and calibrate on the first set at ~3 RIR. Never leave the load blank or "unknown".
 8. **Record it** in `plan.md` (alternatives column) and `decisions.md` with the reason.
 
 ## 4. Joint-friendly swaps by complaint

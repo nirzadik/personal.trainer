@@ -258,7 +258,7 @@ function strengthSection({ sessionsAsc, plan, profile, today, weeks, weekCtx }) 
     const st = ex.length ? safe(() => exerciseStats(sessionsAsc, id)) : null;
     const lastReps = ex.length ? ex[ex.length - 1].sets.map((s) => n(s.reps)).filter((x) => x != null) : [];
     const item = planned ?? { exerciseId: id, reps: lastReps.length ? String(Math.max(...lastReps)) : "8-12", targetRir: 2, progression: "double", incrementKg: 2.5 };
-    const tgt = safe(() => nextTarget(sessionsAsc, item, { today }));
+    const tgt = safe(() => nextTarget(sessionsAsc, item, { today, profile }));
     const fb = feedbackOf(sessionsAsc, id);
     const row = {
       id, n: ex.length,
@@ -284,8 +284,11 @@ function strengthDecision({ row, tgt, fb, planned, trainedLastWeek, known, weekC
   const prev = fb[fb.length - 2] ?? null;
   const kg = tgt?.loadKg ?? null;
   if (!ex.length) {
-    if (known && n(known.loadKg)) return { act: "calibrate", kg: null, why: `no logs yet: profile baseline ${known.loadKg}×${known.reps ?? "?"}${known.rir != null ? `@${known.rir}` : ""} as a start, ~3 RIR` };
-    return { act: "calibrate", kg: null, why: "no logs yet: work up to ~3 RIR" };
+    // CONTRACT-v4: a first exposure gets the app's estimate (related lifts / standards) as its start load and range
+    const range = tgt?.lo != null && tgt?.hi != null && tgt.lo < tgt.hi ? `, range ${tgt.lo}-${tgt.hi}` : "";
+    if (known && n(known.loadKg)) return { act: "calibrate", kg, why: `no logs yet: profile baseline ${known.loadKg}×${known.reps ?? "?"}${known.rir != null ? `@${known.rir}` : ""}${kg != null ? `; start ${kg} kg${range}` : " as a start"}, adjust by the first set` };
+    if (kg != null) return { act: "calibrate", kg, why: `no logs yet: start ${kg} kg${range} (est. from related lifts), adjust by the first set` };
+    return { act: "calibrate", kg: null, why: "no logs yet: bodyweight, ~3 RIR" };
   }
   if (last?.fb === "hard" && last.pain >= R.painSignal) return { act: "swap", kg: null, why: `felt hard with pain ${last.pain}/10: pain-free variant or range` };
   if (flags.includes("pain") && last?.pain >= R.painSignal) return { act: "swap", kg: null, why: `pain ${last.pain}/10 last time: pain-free variant, recalibrate` };

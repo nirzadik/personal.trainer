@@ -386,10 +386,15 @@ export const TOOL_SPECS = {
     name: "get_exercise_info",
     startLabel: "Looking up exercise…",
     description:
-      "Look up an exercise by name or id. Returns the catalog entry (id, pattern, muscles, equipment), whether the owner's equipment allows it at each location (with missing items), and up to 3 allowed substitutes.",
+      "Look up an exercise by name or id. Returns the catalog entry (id, pattern, muscles, equipment), whether the owner's equipment allows it at each location (with missing items), up to 3 allowed substitutes, and startLoad: the app's start weight and range for `reps` at `rir` (kg, lo, hi; DB/KB perHand) from their log, related lifts or strength standards. Use it whenever they ask what weight to use.",
     inputSchema: {
       type: "object",
-      properties: { query: STR },
+      properties: {
+        query: STR,
+        reps: { type: "number", description: "reps per set or per round (default 8)" },
+        rir: { type: "number", description: "reps in reserve (default 2; metcons 3-4)" },
+        locationId: STR,
+      },
       required: ["query"],
     },
   },

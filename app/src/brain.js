@@ -342,17 +342,21 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       }
       if (b?.kind !== "strength" || !Array.isArray(b.items)) continue;
       for (const item of b.items) {
-        const target = attempt(() => C.nextTarget(sessionsAsc, item, { today: t }));
+        const target = attempt(() => C.nextTarget(sessionsAsc, item, { today: t, profile: profileCache ?? null, locationId: w?.locationId }));
         if (isPlainObject(target)) item.target = { loadKg: target.loadKg ?? null, reps: target.reps ?? null, ...timedTarget(target), note: target.note ?? target.reason ?? "" };
       }
     }
     return w;
   }
-  /** durationSec / distanceM of a time / distance target (carries, holds, sleds), only when set (CONTRACT-v3). */
+  /**
+   * durationSec / distanceM of a time / distance target (carries, holds, sleds), only when set (CONTRACT-v3), and
+   * the lo / hi range of a first-exposure estimate (CONTRACT-v4), only when it is a real range.
+   */
   function timedTarget(target) {
     return {
       ...(target.durationSec != null ? { durationSec: target.durationSec } : {}),
       ...(target.distanceM != null ? { distanceM: target.distanceM } : {}),
+      ...(target.lo != null && target.hi != null && target.lo < target.hi ? { lo: target.lo, hi: target.hi } : {}),
     };
   }
   function strengthItems(plan) {
@@ -371,7 +375,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
     const out = [];
     for (const item of items) {
       if (out.length >= max) break;
-      const target = attempt(() => C.nextTarget(sessionsAsc, item, { today: t }));
+      const target = attempt(() => C.nextTarget(sessionsAsc, item, { today: t, profile: profileCache ?? null }));
       if (isPlainObject(target)) out.push({ exerciseId: item.exerciseId, loadKg: target.loadKg ?? null, reps: target.reps ?? null, ...timedTarget(target), note: clip(target.note ?? "", 90) });
     }
     return out;
@@ -1218,12 +1222,22 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       });
       const defLoc = profile?.equipment?.defaultLocationId ?? locs[0].id;
       const subs = attempt(() => C.findSubstitutes(ex.id, equipmentSet(profile, defLoc), profile, { limit: 3 }), []);
+      // CONTRACT-v4: always a start load + range (own log → related lifts → standards), so the coach never says "no data"
+      const sessionsForLoad = typeof C.estimateLoad === "function" ? await loadSessionsAsc() : [];
+      const est = typeof C.estimateLoad === "function" ? attempt(() => C.estimateLoad(ex.id, {
+        sessions: sessionsForLoad, profile, reps: input.reps ?? null, rir: input.rir ?? null, today: today(),
+        locationId: locs.some((l) => l.id === input.locationId) ? input.locationId : undefined,
+      })) : null;
+      const startLoad = isPlainObject(est) && est.loadKg != null
+        ? { kg: est.loadKg, lo: est.lo, hi: est.hi, basis: est.basis, from: est.from, perHand: est.perHand === true, note: clip(est.note ?? "", 220) }
+        : isPlainObject(est) ? { kg: null, basis: est.basis, note: clip(est.note ?? "", 160) } : undefined;
       return {
         label: `Looked up ${clip(ex.name, 30)}`,
         result: {
           id: ex.id, name: ex.name, pattern: ex.pattern, modality: ex.modality, primary: ex.primary, secondary: ex.secondary,
           equipment: ex.equipment, unit: ex.unit, skill: ex.skill, jointStress: ex.jointStress, allowed,
           substitutes: (Array.isArray(subs) ? subs : []).slice(0, 3).map((id) => (exerciseName(id) ? `${id} (${exerciseName(id)})` : String(id))),
+          ...(startLoad ? { startLoad } : {}),
         },
       };
     },
@@ -1711,7 +1725,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       const items = strengthItems(plan);
       const exercises = (session.strength ?? []).filter(isPlainObject).slice(0, 10).map((e) => {
         const item = items.get(e.exerciseId) ?? (e.exerciseId ? { exerciseId: e.exerciseId, reps: String(e.sets?.find((x) => x?.type !== "warmup")?.reps ?? ""), progression: "double" } : null);
-        const target = item ? attempt(() => C.nextTarget(sessionsAsc, item, { today: t })) : null;
+        const target = item ? attempt(() => C.nextTarget(sessionsAsc, item, { today: t, profile, locationId: planned?.locationId })) : null;
         return { exerciseId: e.exerciseId ?? null, name: e.name, feedback: e.feedback ?? null, target: isPlainObject(target) ? target : null };
       });
       const wl = Array.isArray(wellness) ? wellness : [];
