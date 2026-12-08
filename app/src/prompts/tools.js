@@ -134,19 +134,19 @@ export const TOOL_SPECS = {
     startLabel: "Logging workout…",
     description:
       "Save a workout the owner reports (or a missed day with status \"missed\"). Expand set notation: \"100x5,5,4\" = 3 sets; \"3x8 @60\" = 3 sets of 8 at 60 kg. " +
-      "Use exerciseId when known, else name (the app maps names); per set omit loadKg for bodyweight, rir = reps in reserve (omit if not given), warmup true for a warm-up set; conditioning summary = what the workout was. Set workoutId to the planned id, or \"next\" when they did the up-next workout; omit for unplanned sessions. status \"missed\" WITH a workoutId skips that workout (Up next moves on); for a missed day they will still do, omit workoutId. " +
+      "Use exerciseId when known, else name (the app maps names); per set omit loadKg for bodyweight, rir = reps in reserve (omit if not given), warmup true for a warm-up set; conditioning summary = what the workout was, movements = each loaded movement with the kg used. Set workoutId to the planned id, or \"next\" when they did the up-next workout; omit for unplanned sessions. status \"missed\" WITH a workoutId skips that workout (Up next moves on); for a missed day they will still do, omit workoutId. " +
       "Omit any number the owner did not give. feedback = how an exercise or metcon felt overall (easy/fine/hard), only when the owner said so. " +
       "The app computes pace, PRs and the rotation. Returns {id, prs, nextTargets, upNext}. Log only what the owner said; never invent numbers. A duplicate of an already logged session is refused.",
     // Flat (no `session` wrapper) to keep the schema small; brain.js also accepts { session: {...} }.
     inputSchema: {
       type: "object",
       properties: {
-        date: { type: "string", description: "YYYY-MM-DD, default today" },
+        date: DATE,
         workoutTitle: STR,
-        sessionType: strEnum(SESSION_TYPES),
-        status: strEnum(["done", "partial", "missed"]),
+        sessionType: { type: "string", description: SESSION_TYPES.join("|") },
+        status: { type: "string", description: "done|partial|missed" },
         missedReason: { type: "string", description: MISSED_REASONS.join("|") },
-        workoutId: { type: "string", description: "W1…, \"next\", or omit" },
+        workoutId: { type: "string", description: "W1…|next" },
         durationMin: NUM,
         strength: {
           type: "array",
@@ -159,7 +159,7 @@ export const TOOL_SPECS = {
               // inputSchema at 8 JSON levels and strength[].sets[].properties.x made 9.
               sets: {
                 type: "array",
-                description: "one per set: {reps, loadKg, rir, warmup: bool}; carries, planks, holds: durationSec instead of reps; sleds: distanceM",
+                description: "per set {reps,loadKg,rir,warmup:bool}; holds/carries: durationSec, sleds: distanceM (no reps)",
                 items: { type: "object" },
               },
               feedback: strEnum(FEEDBACK),
@@ -184,6 +184,7 @@ export const TOOL_SPECS = {
               summary: STR,
               rounds: NUM, reps: NUM, timeSec: NUM, calories: NUM,
               completed: BOOL, scaled: BOOL, rpe: NUM, feedback: strEnum(FEEDBACK),
+              movements: { type: "array", items: { type: "object" }, description: "{name,reps,loadKg} used; DB/KB: one" },
             },
           },
         },
@@ -191,7 +192,7 @@ export const TOOL_SPECS = {
           type: "array",
           items: {
             type: "object",
-            properties: { area: STR, score: { type: "number", description: "0-10" }, when: strEnum(["during", "after", "next_morning"]) },
+            properties: { area: STR, score: { type: "number", description: "0-10" }, when: { type: "string", description: "during|after|next_morning" } },
           },
         },
         readiness: { type: "number", description: "1-5" },
@@ -206,7 +207,7 @@ export const TOOL_SPECS = {
     name: "get_plan",
     startLabel: "Checking the plan…",
     description:
-      "Read the training plan. which=\"next\": the up-next workout of the agreed plan in full, with app-computed target load/reps for every strength item (quote these numbers as given). " +
+      "Read the training plan. which=\"next\": the up-next workout of the agreed plan in full, with app-computed target load/reps for every strength item and Rx / your kg for every loaded metcon move (quote these numbers as given). " +
       "which=\"agreed\" or \"draft\": that plan's overview; add workoutId to get one workout in full.",
     inputSchema: {
       type: "object",
@@ -336,7 +337,7 @@ export const TOOL_SPECS = {
     inputSchema: {
       type: "object",
       properties: {
-        date: { type: "string", description: "YYYY-MM-DD, default today" },
+        date: DATE,
         trainingReadiness: { type: "number", description: "0-100" },
         sleepScore: { type: "number", description: "0-100" },
         sleepHours: NUM,

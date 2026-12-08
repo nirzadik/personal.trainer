@@ -15,6 +15,7 @@ import { openWorkoutLog } from "./history.js";
 import { MISSED_REASONS, findLoggedSession, logAsPlanned, missingForDirectSave, skipWorkout, workoutDraft } from "./quicklog.js";
 import { LIVE_EVENT, liveDraftFor, liveElapsedText, discardLiveDraft } from "./workout.js";
 import { garminSection, hrHint } from "./runparts.js";
+import { fillCondItem, condLoadParts, metconMove } from "../metcon.js";
 
 let runSeq = 0; // unique ids for the per-run "Add to Garmin" sections (v3)
 const garminOpen = new Set(); // workouts whose "Add to Garmin" section is open (kept across re-renders)
@@ -816,7 +817,7 @@ export function mountPlan(el, ctx) {
   function blockView(b, withTargets, sw = null, w = null) {
     if (b.kind === "strength") return strengthBlock(b, withTargets, sw);
     if (b.kind === "run") return runBlock(b, w);
-    if (b.kind === "conditioning") return condBlock(b, sw);
+    if (b.kind === "conditioning") return condBlock(b, sw, w);
     const title = { warmup: "Warm-up", cooldown: "Cool-down", mobility: "Mobility" }[b.kind] || prettifyId(b.kind);
     return h("section", { class: `block block-${b.kind}` },
       h("h4", { class: "block-title" }, title, b.minutes ? h("span", { class: "block-sub num" }, `${b.minutes} min`) : null),
@@ -927,7 +928,18 @@ export function mountPlan(el, ctx) {
     );
   }
 
-  function condBlock(b, sw = null) {
+  /**
+   * v4 (Agent E): "Rx 43 kg · You 40 kg" under a loaded metcon movement (DB pair: "Rx 2×22.5 · You 2×17.5 kg").
+   * Loads come from the plan (rxKg / advKg / loadKg), filled from the Rx table and history for older plans.
+   */
+  function condLoadLine(it, b, w) {
+    const f = safe(() => fillCondItem(it, { workout: w, block: b, profile: ctx.data.profile, sessions: ctx.data.sessions, today: ctx.today() }), it);
+    const { rx, you } = condLoadParts({ ...f, count: metconMove(f?.exerciseId)?.count ?? 1 });
+    if (!rx && !you) return null;
+    return h("span", { class: "mv-load num" }, rx ? h("span", { class: "mv-rx" }, rx) : null, rx && you ? " · " : null, you ? h("strong", { class: "mv-you" }, you) : null);
+  }
+
+  function condBlock(b, sw = null, w = null) {
     const fmt = { AMRAP: "AMRAP", EMOM: "EMOM", FOR_TIME: "For time", RFT: "Rounds for time", INTERVALS: "Intervals", TABATA: "Tabata", CHIPPER: "Chipper" }[b.format] || b.format || "Conditioning";
     const shape = [];
     if (b.format === "RFT" && b.rounds) shape.push(`${b.rounds} rounds`);
@@ -950,8 +962,8 @@ export function mountPlan(el, ctx) {
           amount ? h("span", { class: "mv-amt num" }, amount) : null,
           h("span", { class: "li-name" }, it.name || exerciseName(ctx.catalog, it.exerciseId)),
           swappedMark(it),
-          it.loadKg ? h("span", { class: "li-detail num" }, ` · ${fmtKg(it.loadKg)} kg`) : null,
           it.notes ? h("span", { class: "li-detail" }, ` · ${it.notes}`) : null,
+          condLoadLine(it, b, w),
         ];
         return swapBtn
           ? h("li", { class: ["mv-row", it.swappedFrom && "is-swapped"] }, h("span", { class: "mv-text" }, text), swapBtn)

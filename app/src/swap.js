@@ -211,6 +211,7 @@ export function applySwap(plan, workoutId, itemIndex, newExerciseId, { catalog }
   const alternatives = [oldId, ...(Array.isArray(old.alternatives) ? old.alternatives : [])]
     .filter((id, i, arr) => typeof id === "string" && id && id !== ex.id && arr.indexOf(id) === i);
   const replaced = { ...old, exerciseId: ex.id, name: ex.name, loadKg: null, alternatives, ...(slot.kind === "strength" ? swapMeasureFields(old, ex, catalog) : {}) };
+  if (slot.kind !== "strength") { delete replaced.rxKg; delete replaced.advKg; delete replaced.rxNote; } // v4: refilled for the new movement
   const original = old.swappedFrom || oldId;
   if (original && original !== ex.id) replaced.swappedFrom = original;
   else delete replaced.swappedFrom;

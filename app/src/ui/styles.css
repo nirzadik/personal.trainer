@@ -2006,3 +2006,18 @@ html.kb-open .ws-sheet .ws-finish { min-height: 44px; font-size: 1.0625rem; }
 .rv-card-text { margin: 0; font-size: var(--fs-sm); font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
 .rv-card-btns { grid-column: 1 / -1; display: flex; justify-content: flex-end; gap: 8px; }
 /* end v3: post-workout summary */
+
+/* ============================================================================================
+   v4 (Agent E): metcon loads. "Rx 43 kg · You 40 kg" under each loaded movement (Plan, live sheet, History),
+   per-movement load steppers in the live sheet and load fields in the History form. */
+.mv-load { display: block; margin-top: 2px; font-size: var(--fs-sm); color: var(--ink-3); }
+.mv-load .mv-you { color: var(--ink); font-weight: 700; }
+.movements li { line-height: 1.35; }
+.ws-loads { display: grid; gap: 8px; padding-top: 4px; }
+.ws-load-row .ws-step { grid-template-columns: minmax(96px, 1.2fr) 48px minmax(0, 1fr) 48px; }
+.ws-load-row .ws-step-label { overflow-wrap: anywhere; line-height: 1.2; }
+.wf-moves { display: grid; gap: 8px; }
+.wf-moves-head, .wf-move { display: grid; grid-template-columns: minmax(0, 1fr) 60px 76px 40px; gap: 6px; align-items: center; }
+.wf-moves-head { font-size: var(--fs-xs); font-weight: 700; color: var(--ink-3); text-transform: uppercase; letter-spacing: 0.06em; }
+.detail-moves { list-style: none; display: grid; gap: 4px; margin: 4px 0 8px; }
+/* end v4: metcon loads */

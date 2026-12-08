@@ -66,9 +66,9 @@ Block is one of:
  {"kind": "run", "runType": "easy"|"long"|"tempo"|"threshold"|"intervals"|"hills"|"fartlek"|"recovery"|"strides"|"race", "warmupMin"?=0, "cooldownMin"?=0, "totalKm" (whole run), "segments": [Segment], "notes"?: ≤ 80 chars}
 Segment = {"reps"?=1, "distanceM" or "durationSec", "target": {"paceSecPerKm"?: [lo, hi], "hrZone": 1-5 or "R" (strides; the app shows bpm), "rpe"?}, "recoverySec"?, "recoveryType"?: "jog"|"walk"|"stand"}
 StrengthItem = {"exerciseId", "name"?=catalog name (omit), "sets", "reps": string "8-12"|"5"|"AMRAP" (rep exercises only), "durationSec" instead of reps for timed exercises (carries, planks, holds, hangs: seconds per set), "distanceM" instead of reps for sleds, crawls, handstand walks (metres per set), "targetRir"?, "loadKg"?, "restSec", "everySec"? (EMOM: start a set every N s; then omit restSec), "heavy"?: true (1-2 main compounds per gym strength workout), "progression"?="double" (|"linear"|"rpe"|"none"), "incrementKg"?, "tempo"?, "notes"?: ≤ 6 words, "alternatives": [1-2 ids], "supersetGroup"?: "A"|"B"}
-CondItem = {"exerciseId", "name"?=catalog name (omit), "reps"?, "calories"?, "distanceM"?, "durationSec"?, "loadKg"?, "notes"?: ≤ 8 words}
+CondItem = {"exerciseId", "name"?=catalog name (omit), "reps"?, "calories"?, "distanceM"?, "durationSec"?, "tier": "light"|"moderate"|"heavy" on every loaded move (the intended stimulus; omit for bodyweight and ergs), "notes"?: ≤ 8 words}. NO loadKg on CondItems: the app writes the CrossFit Rx load for the tier and the owner's load from history.
 - Every exerciseId and alternatives entry MUST come from the provided exercise list for that workout's locationId. Never invent ids.
-- loadKg: copy the app-computed target when one is listed, else omit it. paceSecPerKm: from the app-computed paces (s/km). Never estimate or convert.
+- loadKg (StrengthItems): copy the app-computed target when one is listed, else omit it. paceSecPerKm: from the app-computed paces (s/km). Never estimate or convert.
 - Be brief (the app flags TOO_VERBOSE): never restate numbers the fields hold (sets, reps, RIR, rest, load, pace) in notes; each cue once per plan.`;
 
 /** The example plan in the full CONTRACT shape (tests round-trip it through compactPlan / expandPlan). */
@@ -104,9 +104,9 @@ export const PLAN_EXAMPLE_FULL = Object.freeze({
           { exerciseId: "power_clean", name: "Power Clean", sets: 8, reps: "2", durationSec: null, distanceM: null, targetRir: 3, loadKg: null, restSec: null, everySec: 90, heavy: false, progression: "double", incrementKg: 2.5, tempo: null, notes: "build to a crisp double", alternatives: ["dumbbell_hang_clean"], supersetGroup: null },
         ] },
         { kind: "conditioning", format: "AMRAP", minutes: 16, rounds: null, timeCapMin: null, workSec: null, restSec: null, items: [
-          { exerciseId: "row_cal", name: "Row (calories)", reps: null, calories: 12, distanceM: null, durationSec: null, loadKg: null, notes: "" },
-          { exerciseId: "toes_to_bar", name: "Toes-to-Bar", reps: 10, calories: null, distanceM: null, durationSec: null, loadKg: null, notes: "" },
-          { exerciseId: "dumbbell_box_step_over", name: "Dumbbell Box Step-Over", reps: 12, calories: null, distanceM: null, durationSec: null, loadKg: null, notes: "" },
+          { exerciseId: "row_cal", name: "Row (calories)", reps: null, calories: 12, distanceM: null, durationSec: null, loadKg: null, notes: "", tier: null },
+          { exerciseId: "toes_to_bar", name: "Toes-to-Bar", reps: 10, calories: null, distanceM: null, durationSec: null, loadKg: null, notes: "", tier: null },
+          { exerciseId: "dumbbell_box_step_over", name: "Dumbbell Box Step-Over", reps: 12, calories: null, distanceM: null, durationSec: null, loadKg: null, notes: "", tier: "moderate" },
         ], targetRpe: 8, scaling: "Knee raises for T2B; lighter DBs", notes: "Steady: same pace every round" },
       ],
     },
@@ -152,7 +152,7 @@ const T_STRENGTH_ITEM = [["exerciseId", null], ["name", ""], ["sets", null], ["r
   ["everySec", null], ["heavy", false], ["progression", "double"], ["incrementKg", null], ["tempo", null], ["notes", ""], ["alternatives", []], ["supersetGroup", null]];
 const T_COND = [["kind", null], ["format", null], ["minutes", null], ["rounds", null], ["timeCapMin", null], ["workSec", null], ["restSec", null],
   ["items", []], ["targetRpe", null], ["scaling", ""], ["notes", ""]];
-const T_COND_ITEM = [["exerciseId", null], ["name", ""], ["reps", null], ["calories", null], ["distanceM", null], ["durationSec", null], ["loadKg", null], ["notes", ""]];
+const T_COND_ITEM = [["exerciseId", null], ["name", ""], ["reps", null], ["calories", null], ["distanceM", null], ["durationSec", null], ["loadKg", null], ["notes", ""], ["tier", null]];
 const T_RUN = [["kind", null], ["runType", null], ["warmupMin", 0], ["cooldownMin", 0], ["totalKm", null], ["segments", []], ["notes", ""]];
 const T_SEGMENT = [["reps", 1], ["distanceM", null], ["durationSec", null], ["target", null], ["recoverySec", null], ["recoveryType", null]];
 const T_TARGET = [["paceSecPerKm", null], ["hrZone", null], ["rpe", null]];
@@ -246,6 +246,12 @@ export function expandPlan(raw, { nameOf, defaultLocationId, block: defaultBlock
 }
 
 /**
+ * CondItem fields the app computes (CONTRACT-v4, src/metcon.js: Rx table + the owner's load from history): never
+ * shown to the model as plan JSON, so it can't copy or contradict them; it writes the movement and "tier" only.
+ */
+const APP_COND_LOADS = Object.freeze({ loadKg: () => undefined, rxKg: () => undefined, advKg: () => undefined, rxNote: () => undefined });
+
+/**
  * The inverse of expandPlan: drop app-owned keys and every field at its default (null, "", [], progression
  * "double", reps 1, warmupMin/cooldownMin 0, positional workout ids, a type the blocks imply, catalog names, the
  * default location).
@@ -275,7 +281,7 @@ export function compactPlan(plan, { nameOf, defaultLocationId } = {}) {
     const t = BLOCK_TEMPLATES[b.kind];
     if (!t) return b;
     if (b.kind === "strength") return strip(b, t, { items: (v) => list(v, (it) => strip(it, T_STRENGTH_ITEM, nameMap)) });
-    if (b.kind === "conditioning") return strip(b, t, { items: (v) => list(v, (it) => strip(it, T_COND_ITEM, nameMap)) });
+    if (b.kind === "conditioning") return strip(b, t, { items: (v) => list(v, (it) => strip(it, T_COND_ITEM, { ...nameMap, ...APP_COND_LOADS })) });
     if (b.kind === "run") {
       return strip(b, t, { segments: (v) => list(v, (sg) => strip(sg, T_SEGMENT, {
         target: (tg) => { const c = isPlainObject(tg) ? strip(tg, T_TARGET) : undefined; return c && Object.keys(c).length ? c : undefined; },

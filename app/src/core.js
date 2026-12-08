@@ -2,6 +2,7 @@
 // No DOM, no platform calls. Strength progression / e1RM / stall rules are a faithful port of
 // .claude/skills/personal-trainer/scripts/trainer.py (proved by tests/core.test.mjs).
 import { EXERCISES, EQUIPMENT, getExercise, findExercise, expandEquipment, equipmentCheck, measureOf, itemMeasure, usesExternalLoad } from "./catalog.js";
+import { condItemLoads, normalizeCondItems, kgText } from "./metcon.js";
 
 // ================================================================== numbers & dates
 const num = (x) => (typeof x === "number" ? (Number.isFinite(x) ? x : null) : x == null || x === "" ? null : Number.isFinite(Number(x)) ? Number(x) : null);
@@ -1756,6 +1757,7 @@ export function normalizeSession(input, { today, now } = {}) {
       result: { rounds: num(r.rounds), reps: num(r.reps), timeSec: normDurationSec(r.timeSec ?? r.time), calories: num(r.calories), completed: r.completed == null ? true : Boolean(r.completed) },
       scaled: Boolean(c.scaled), rpe: clamp(num(c.rpe), 1, 10), notes: String(c.notes || ""),
       feedback: normalizeFeedback(c.feedback),
+      items: normalizeCondItems(c.items), // CONTRACT-v4 (Agent E): per-movement loads actually used
     };
   });
   let run = null;
@@ -1851,8 +1853,12 @@ function plannedRunKm(b, easy) {
   return km;
 }
 const COND_LABEL = { AMRAP: "AMRAP", EMOM: "EMOM", FOR_TIME: "For time", RFT: "Rounds for time", INTERVALS: "Intervals", TABATA: "Tabata", CHIPPER: "Chipper" };
-/** One-line description of a planned conditioning block: "12 min AMRAP: 10 Wall Ball Shot, 15 cal Row". */
-function condDescription(b) {
+/**
+ * One-line description of a planned conditioning block: "12 min AMRAP: 10 Wall Ball Shot, 15 cal Row"; with
+ * `loads` (one condItemLoads result per item, CONTRACT-v4) the personal load: "3 Hang Power Clean @ 55 kg,
+ * 8 Dumbbell Thruster @ 2×17.5 kg".
+ */
+function condDescription(b, loads = null) {
   const label = COND_LABEL[b.format] || String(b.format || "Conditioning");
   const minutes = num(b.minutes), rounds = num(b.rounds), cap = num(b.timeCapMin), work = num(b.workSec), rest = num(b.restSec);
   let shape = label;
@@ -1862,11 +1868,14 @@ function condDescription(b) {
   else if (minutes) shape = `${minutes} min ${label}`;
   if (cap) shape += ` (cap ${cap} min)`;
   shape = shape[0].toUpperCase() + shape.slice(1);
-  const items = (b.items || []).filter(Boolean).map((it) => {
+  const items = (b.items || []).map((it, i) => {
+    if (!it) return "";
     const name = it.name || getExercise(it.exerciseId)?.name || it.exerciseId || "";
     const amt = [num(it.reps) ? String(num(it.reps)) : null, num(it.calories) ? `${num(it.calories)} cal` : null,
       num(it.distanceM) ? `${num(it.distanceM)} m` : null, num(it.durationSec) ? `${num(it.durationSec)} s` : null].filter(Boolean).join(" ");
-    return [amt, name, num(it.loadKg) ? `@ ${num(it.loadKg)} kg` : null].filter(Boolean).join(" ");
+    const l = loads?.[i];
+    const kg = l ? (num(l.loadKg) ? `@ ${kgText(l.loadKg, l.count, true)}` : null) : num(it.loadKg) ? `@ ${num(it.loadKg)} kg` : null;
+    return [amt, name, kg].filter(Boolean).join(" ");
   }).filter(Boolean);
   return items.length ? `${shape}: ${items.join(", ")}` : shape;
 }
@@ -1948,15 +1957,34 @@ export function sessionFromWorkout(workout, { sessions = [], today, planId = nul
     };
   }
 
-  const conditioning = blocks.filter((x) => x.kind === "conditioning").map((b) => ({
-    format: COND_FORMATS.includes(b.format) ? b.format : null,
-    description: condDescription(b),
-    result: { rounds: null, reps: null, timeSec: null, calories: null, completed: true },
-    scaled: false,
-    rpe: clamp(num(b.targetRpe), 1, 10),
-    notes: "",
-    target: { minutes: num(b.minutes), rounds: num(b.rounds), timeCapMin: num(b.timeCapMin), targetRpe: num(b.targetRpe), scaling: textOf(b.scaling) },
-  }));
+  const conditioning = blocks.filter((x) => x.kind === "conditioning").map((b) => {
+    // CONTRACT-v4 (Agent E): per-movement loads (the plan's loadKg, else the owner's load from history, else Rx);
+    // each item carries a `target` { rxKg, advKg, count, rxNote, tier } for the live sheet (normalizeSession drops it)
+    const its = (Array.isArray(b.items) ? b.items : []).filter(Boolean);
+    const loads = its.map((it) => condItemLoads(it, { workout: w, block: b, profile, sessions, today: day }));
+    return {
+      format: COND_FORMATS.includes(b.format) ? b.format : null,
+      description: condDescription({ ...b, items: its }, loads),
+      result: { rounds: null, reps: null, timeSec: null, calories: null, completed: true },
+      scaled: false,
+      rpe: clamp(num(b.targetRpe), 1, 10),
+      notes: "",
+      items: its.map((it, i) => {
+        const ex = getExercise(it.exerciseId);
+        const l = loads[i];
+        return {
+          exerciseId: ex?.id ?? it.exerciseId ?? null, name: String(it.name || ex?.name || it.exerciseId || ""),
+          reps: num(it.reps), calories: num(it.calories), distanceM: num(it.distanceM), durationSec: num(it.durationSec),
+          loadKg: l.loadKg ?? null, notes: "",
+          target: {
+            rxKg: it.rxKg !== undefined ? num(it.rxKg) : l.rxKg, advKg: it.advKg !== undefined ? num(it.advKg) : l.advKg,
+            count: l.count, rxNote: it.rxNote || l.rxNote || null, tier: it.tier || l.tier || null,
+          },
+        };
+      }),
+      target: { minutes: num(b.minutes), rounds: num(b.rounds), timeCapMin: num(b.timeCapMin), targetRpe: num(b.targetRpe), scaling: textOf(b.scaling) },
+    };
+  });
 
   const kinds = [strength.length && "strength", run && "run", conditioning.length && "conditioning"].filter(Boolean);
   const type = SESSION_TYPES.includes(w.type) ? w.type : kinds.length > 1 ? "hybrid" : kinds[0] || "other";
@@ -2116,6 +2144,7 @@ export function liveSessionInput(live, { now } = {}) {
     rpe: num(c.rpe),
     notes: String(c.notes || ""),
     feedback: normalizeFeedback(c.feedback),
+    items: normalizeCondItems(c.items), // CONTRACT-v4: the loads used, from the sheet's per-movement steppers
   }));
   return {
     date: l.date,

@@ -11,6 +11,7 @@ import { removeSession, markDone, exerciseName, equipmentSet, prettifyId } from 
 import { saveLoggedSession, feedbackControl, feedbackLabel, MISSED_REASONS } from "./quicklog.js";
 import { openLiveWorkout } from "./workout.js";
 import { runPartsEditor, runPartsTable, splitRun } from "./runparts.js";
+import { metconMove, kgText } from "../metcon.js";
 
 const FILTER_KEY = "pt.historyFilter";
 const FILTERS = [
@@ -220,6 +221,24 @@ function missedLabel(reason) {
 
 function shortName(name) {
   return String(name || "").replace(/^(Barbell|Dumbbell)\s+/i, (m) => (m.toLowerCase().startsWith("d") ? "DB " : "")).replace(/\s*\(.*?\)\s*/g, " ").trim();
+}
+
+/**
+ * v4 (Agent E): the per-movement loads of a logged metcon (Session.conditioning[].items): "3 Hang power clean ·
+ * 60 kg", DB pairs "8 Dumbbell thruster · 2 × 17.5 kg". Null when none.
+ */
+function condItemsList(ctx, items) {
+  const list = (Array.isArray(items) ? items : []).filter((it) => it && (it.exerciseId || it.name));
+  if (!list.length) return null;
+  return h("ul", { class: "plain-list movements detail-moves" }, list.map((it) => {
+    const amt = [it.reps ? `${it.reps}` : null, it.calories ? `${it.calories} cal` : null, it.distanceM ? `${it.distanceM} m` : null, it.durationSec ? `${it.durationSec} s` : null].filter(Boolean).join(" ");
+    const count = metconMove(it.exerciseId)?.count ?? 1;
+    return h("li", {},
+      amt ? h("span", { class: "mv-amt num" }, amt) : null,
+      h("span", { class: "li-name" }, exerciseName(ctx.catalog, it.exerciseId, it.name)),
+      it.loadKg != null ? h("span", { class: "li-detail num" }, ` · ${kgText(it.loadKg, count, true).replace("2×", "2 × ")}`) : null,
+    );
+  }));
 }
 
 function metconText(c) {
@@ -494,6 +513,7 @@ function detailBody(ctx, s, localComment, commentJob) {
     parts.push(h("section", { class: "detail-sec" },
       h("h3", { class: "sec-title" }, "Conditioning"),
       c.description ? h("p", { class: "detail-text" }, c.description) : null,
+      condItemsList(ctx, c.items),
       h("dl", { class: "facts" }, resFacts.map(([k, v]) => h("div", { class: "fact" }, h("dt", {}, k), h("dd", { class: "num" }, v)))),
       c.notes ? h("p", { class: "detail-text muted" }, c.notes) : null,
     ));
@@ -610,6 +630,11 @@ function draftFrom(ctx, s) {
       scaled: Boolean(c.scaled),
       rpe: c.rpe ?? "",
       feedback: c.feedback || null,
+      // v4 (Agent E): per-movement loads, as text fields
+      items: (c.items || []).map((it) => ({
+        exerciseId: it.exerciseId || null, name: exerciseName(ctx.catalog, it.exerciseId, it.name),
+        reps: it.reps ?? "", loadKg: it.loadKg ?? "", calories: it.calories ?? null, distanceM: it.distanceM ?? null, durationSec: it.durationSec ?? null, notes: it.notes || "",
+      })),
     },
   };
 }
@@ -954,6 +979,24 @@ function openForm(ctx, existing) {
         h("label", { class: "check", for: "wf-c-scaled" }, h("input", { id: "wf-c-scaled", type: "checkbox", checked: c.scaled, onChange: (e) => { c.scaled = e.target.checked; } }), h("span", {}, "Scaled")),
       ),
       feedbackControl({ id: "wf-c-fb", label: "This metcon", value: c.feedback, onChange: (v) => { c.feedback = v; } }),
+      condMovesEdit(c),
+    );
+  }
+
+  /** v4 (Agent E): per-movement reps and load (kg; per hand for dumbbells / kettlebells) → conditioning[0].items. */
+  function condMovesEdit(c) {
+    if (!Array.isArray(c.items)) c.items = [];
+    return h("div", { class: "wf-moves", role: "group", "aria-label": "Movements and loads" },
+      h("span", { class: "field-label" }, "Movements and loads"),
+      c.items.length ? h("div", { class: "wf-moves-head", "aria-hidden": "true" }, h("span", {}, "Movement"), h("span", {}, "Reps"), h("span", {}, "kg"), h("span", {})) : null,
+      c.items.map((it, k) => h("div", { class: "wf-move" },
+        h("input", { id: `wf-c-m${k}-name`, class: "input", type: "text", value: it.name, placeholder: "Hang power clean", "aria-label": `Movement ${k + 1}`, autocomplete: "off", onInput: (e) => { it.name = e.target.value; it.exerciseId = null; } }),
+        h("input", { id: `wf-c-m${k}-reps`, class: "input input-num", type: "text", inputmode: "numeric", value: it.reps, placeholder: "reps", "aria-label": `Movement ${k + 1} reps`, autocomplete: "off", onInput: (e) => { it.reps = e.target.value; } }),
+        h("input", { id: `wf-c-m${k}-kg`, class: "input input-num", type: "text", inputmode: "decimal", value: it.loadKg, placeholder: "kg", "aria-label": `Movement ${k + 1} load in kg (per hand for dumbbells)`, autocomplete: "off", onInput: (e) => { it.loadKg = e.target.value; } }),
+        button({ id: `wf-c-m${k}-remove`, icon: "close", kind: "ghost", small: true, ariaLabel: `Remove movement ${k + 1}`, onClick: () => { c.items.splice(k, 1); render(); } }),
+      )),
+      h("p", { class: "field-hint" }, "Dumbbells and kettlebells: the load of one."),
+      button({ id: "wf-c-m-add", label: "Add movement", icon: "plus", kind: "quiet", small: true, onClick: () => { c.items.push({ exerciseId: null, name: "", reps: "", loadKg: "", notes: "" }); render(`wf-c-m${c.items.length - 1}-name`); } }),
     );
   }
 
@@ -1039,6 +1082,10 @@ function openForm(ctx, existing) {
         rpe: num(c.rpe),
         notes: existing?.conditioning?.[0]?.notes || "",
         feedback: c.feedback || null,
+        items: (c.items || []).filter((it) => String(it.name || "").trim() || it.exerciseId).map((it) => ({
+          exerciseId: it.exerciseId || null, name: String(it.name || "").trim(), reps: num(it.reps), calories: it.calories ?? null,
+          distanceM: it.distanceM ?? null, durationSec: it.durationSec ?? null, loadKg: num(it.loadKg), notes: it.notes || "",
+        })),
       }, ...(draft.condExtra || [])];
     }
     return base;

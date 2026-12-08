@@ -2,6 +2,7 @@
 // Pure functions only: no I/O, no platform calls; the only import is the pure catalog (exercise measures).
 
 import { measureOf } from "../catalog.js";
+import { condItemsPromptText } from "../metcon.js"; // pure: metcon loads (CONTRACT-v4)
 
 const encoder = typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
 
@@ -302,6 +303,9 @@ export function formatSessionCompact(session, { notesChars = 140, commentChars =
         res.completed === false ? "not finished" : null,
       ].filter(Boolean).join(" + ");
       lines.push(`  ${c.format || "metcon"}: ${clip(c.description, 120)}${result ? ` → ${result}` : ""}${c.scaled ? " (scaled)" : ""}${c.rpe ? ` RPE ${c.rpe}` : ""}${c.feedback ? ` [felt ${c.feedback}]` : ""}`);
+      // CONTRACT-v4: the loads used per movement, "loads: hang_power_clean 60, dumbbell_thruster 2×17.5 kg"
+      const loads = condItemsPromptText(c.items);
+      if (loads) lines.push(`    loads: ${loads}`);
     }
   }
   if (Array.isArray(s.pain) && s.pain.length) {

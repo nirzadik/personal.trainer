@@ -6,6 +6,7 @@ import {
   isPlainObject, joinSections, selectNotes, truncateBytes, utf8Bytes,
 } from "./util.js";
 import { itemAmount } from "../catalog.js";
+import { condLoadPromptText } from "../metcon.js";
 
 /** Byte budgets of the snapshot sections (the total is capped separately). */
 export const CONTEXT_BUDGETS = Object.freeze({
@@ -77,7 +78,9 @@ export function formatBlock(block) {
     const items = (Array.isArray(b.items) ? b.items : []).map((it) => {
       if (!isPlainObject(it)) return "";
       const amount = it.reps ? `${it.reps} ` : it.calories ? `${it.calories} cal ` : it.distanceM ? `${it.distanceM} m ` : it.durationSec ? `${it.durationSec}s ` : "";
-      return `${amount}${it.exerciseId ?? clip(it.name, 30)}${it.loadKg ? ` @${fmtNum(it.loadKg)} kg` : ""}`;
+      // CONTRACT-v4: "3 hang_power_clean [heavy] Rx 84 / you 55 kg" when the item carries Rx / personal loads
+      const loads = it.rxKg !== undefined || it.advKg !== undefined ? condLoadPromptText(it) : "";
+      return `${amount}${it.exerciseId ?? clip(it.name, 30)}${loads ? ` ${loads}` : it.loadKg ? ` @${fmtNum(it.loadKg)} kg` : ""}`;
     }).filter(Boolean).join(", ");
     const tail = [b.targetRpe ? `target RPE ${b.targetRpe}` : null, b.scaling ? `scaling: ${clip(b.scaling, 100)}` : null]
       .filter(Boolean).join("; ");

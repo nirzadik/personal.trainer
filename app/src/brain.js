@@ -16,6 +16,7 @@ import {
 import { PLAN_BUDGETS, buildPlanPrompt, buildRepairPrompt, expandPlan, formatPaces, normalizePlanBlock } from "./prompts/plan.js";
 import { progressionDigest } from "./progress.js";
 import { swapMeasureFields } from "./swap.js";
+import { fillWorkoutCondLoads } from "./metcon.js";
 import { SUMMARY_STALE_AFTER, buildSummaryPrompt, composeSummary, parseSummary } from "./prompts/summary.js";
 import { buildCommentPrompt, clampWords } from "./prompts/comment.js";
 
@@ -330,7 +331,8 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
     return isPlainObject(ex) ? ex.name : null;
   }
   function withTargets(workout, sessionsAsc, t) {
-    const w = cloneJson(workout);
+    // v4 (Agent E): metcon items carry Rx / the owner's load (filled for plans saved before 2026-12)
+    const w = cloneJson(attempt(() => fillWorkoutCondLoads(workout, { profile: profileCache, sessions: sessionsAsc, today: t }), workout));
     for (const b of Array.isArray(w?.blocks) ? w.blocks : []) {
       // v3: the app's bpm range per run segment (from max HR / LTHR), so the coach quotes the same numbers
       if (b?.kind === "run" && Array.isArray(b.segments) && typeof C.segmentHr === "function") {
@@ -660,6 +662,10 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
           item.exerciseId = ex.id;
           item.name = ex.name;
           if (isStrength && numOr(ch.loadKg) === undefined) item.loadKg = null; // recalibrate on the new exercise
+          if (!isStrength) { // v4: a metcon swap recomputes Rx and the owner's load for the new movement
+            delete item.rxKg; delete item.advKg; delete item.rxNote;
+            if (numOr(ch.loadKg) === undefined) item.loadKg = null;
+          }
           parts.push(`${label} → ${clip(ex.name, 28)}`);
         }
       }
@@ -1439,7 +1445,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
 
   // ---------- plans ----------
 
-  function normalizePlan(raw, { id, weekStart, profile, block = null }) {
+  function normalizePlan(raw, { id, weekStart, profile, block = null, sessions = [], today: t = null }) {
     const defLoc = profile?.equipment?.defaultLocationId || profileLocations(profile)[0].id;
     // the reply is compact (PLAN_JSON_SPEC: defaults and nulls omitted): restore the CONTRACT §4 shape first;
     // an omitted "block" ("block"?=digest.block) takes the app's count (`block`: the draft's, else the digest's)
@@ -1461,7 +1467,10 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         if (b.kind === "conditioning") return { ...b, items: (Array.isArray(b.items) ? b.items : []).map(fillName) };
         return b;
       });
-      return { ...w, id: wid, locationId: w.locationId || defLoc, blocks };
+      const out = { ...w, id: wid, locationId: w.locationId || defLoc, blocks };
+      // v4 (Agent E): the model writes the movement and tier; code writes rxKg (CrossFit Rx table), advKg (history)
+      // and loadKg = advKg ?? rxKg on every metcon item, overriding any number the model wrote
+      return attempt(() => fillWorkoutCondLoads(out, { profile, sessions, today: t ?? today() }, { force: true }), out);
     });
     return {
       id, status: "draft", weekStart, createdAt: nowIso(), approvedAt: null,
@@ -1564,7 +1573,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         onText: ({ text }) => { streamedChars = text.length; progress(phaseNow, { chars: text.length }); },
       };
       const raw = await callJson(prompt, jsonOpts);
-      let plan = normalizePlan(raw, { id, weekStart, profile, block: defaultBlock });
+      let plan = normalizePlan(raw, { id, weekStart, profile, block: defaultBlock, sessions: sessionsAsc, today: t });
 
       progress("validating");
       phaseNow = "validating";
@@ -1579,7 +1588,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
           const raw2 = await callJson(buildRepairPrompt({
             ...common, plan, errors: validation.errors, locationIds: profileLocations(profile).map((l) => l.id), defaultLocationId,
           }), jsonOpts);
-          const plan2 = normalizePlan(raw2, { id, weekStart, profile, block: plan.block ?? defaultBlock });
+          const plan2 = normalizePlan(raw2, { id, weekStart, profile, block: plan.block ?? defaultBlock, sessions: sessionsAsc, today: t });
           const v2 = validate(plan2);
           if (plan2.workouts.length && errorCount(v2) <= errorCount(validation)) {
             plan = plan2;
@@ -1726,7 +1735,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       const snapshot = buildReviewSnapshot({
         today: t, weekday: weekdayName(t), profile, coach: memoryForPrompt(coachMem),
         equipmentNames: isPlainObject(cat.EQUIPMENT) ? cat.EQUIPMENT : {},
-        session, plannedWorkout: planned, exercises, plan,
+        session, plannedWorkout: planned ? attempt(() => fillWorkoutCondLoads(planned, { profile, sessions: sessionsAsc.filter((x) => x?.id !== id), today: t }), planned) : null, exercises, plan,
         remaining: workouts.filter((w) => !locked.has(w.id)).map((w) => withTargets(w, sessionsAsc, t)),
         doneWorkouts: workouts.filter((w) => locked.has(w.id)),
         digest, wellness: wl,
@@ -1905,9 +1914,12 @@ export function sessionFromToolInput(input) {
     }));
   }
   if (Array.isArray(s.conditioning)) {
-    s.conditioning = s.conditioning.filter(isPlainObject).map(({ metconFormat, summary, rounds, reps, timeSec, calories, completed, ...c }) => {
+    s.conditioning = s.conditioning.filter(isPlainObject).map(({ metconFormat, summary, rounds, reps, timeSec, calories, completed, movements, moves, loads, ...c }) => {
       const result = isPlainObject(c.result) ? { ...c.result } : {};
       for (const [k, v] of Object.entries({ rounds, reps, timeSec, calories, completed })) if (v !== undefined) result[k] = v;
+      // v4: `movements` (the schema can't name a property "items"; moves/loads accepted) = Session.conditioning[].items
+      const mv = [movements, moves, loads].find(Array.isArray);
+      if (mv && !Array.isArray(c.items)) c.items = mv;
       return { ...c, format: metconFormat ?? c.format ?? null, description: String(summary ?? c.description ?? ""), result };
     });
   }

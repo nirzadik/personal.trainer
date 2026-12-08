@@ -610,7 +610,7 @@ const GYM_ITEMS = [
 export const SEED_EXERCISE_IDS = Object.freeze([
   "back_squat", "bench_press", "deadlift", "romanian_deadlift", "overhead_press", "barbell_row",
   "pull_up", "lat_pulldown", "dumbbell_bench_press", "leg_press", "kettlebell_swing", "burpee",
-  "box_jump", "wall_ball", "rower",
+  "box_jump", "wall_ball", "rower", "hang_power_clean", "dumbbell_thruster", "dumbbell_snatch", "row_cal",
 ]);
 
 const strengthItem = (exerciseId, name, sets, reps, targetRir, loadKg, restSec, progression, incrementKg, alternatives, extra = {}) => ({
@@ -715,6 +715,18 @@ const rftMetcon = {
   targetRpe: 8, scaling: "200 m row; 6 burpees; 16 kg swings", notes: "Short and fast: unbroken sets, rest only on the row",
 };
 
+// v4 (Agent E): a CrossFit-style EMOM with barbell and DB loads (the Plan card and live sheet show Rx and You loads)
+const powerEmom = {
+  kind: "conditioning", format: "EMOM", minutes: 12, rounds: null, timeCapMin: null, workSec: null, restSec: null,
+  items: [
+    condItem("hang_power_clean", "Hang power clean", { reps: 3, tier: "heavy" }),
+    condItem("dumbbell_thruster", "Dumbbell thruster", { reps: 8, tier: "moderate" }),
+    condItem("dumbbell_snatch", "Dumbbell snatch", { reps: 8, tier: "moderate" }),
+    condItem("row_cal", "Row (calories)", { calories: 8 }),
+  ],
+  targetRpe: 8, scaling: "Lighter bar and DBs; 6 cal row", notes: "Rotate each minute: crisp reps, rest the remainder",
+};
+
 const runSeg = (reps, distanceM, pace, rpe, recoverySec = null, recoveryType = null, durationSec = null) => ({
   reps, distanceM, durationSec, target: { paceSecPerKm: pace, hrZone: rpe >= 7 ? 4 : 2, rpe }, recoverySec, recoveryType,
 });
@@ -753,7 +765,7 @@ const SEED_WEEKS = [
       intent: "Comfortably hard for 3 km: short sentences only.",
       segments: [runSeg(1, 3000, [325, 340], 7)], notes: "Warm-up and cool-down at easy pace",
     },
-    metcon: amrapMetcon(14),
+    metcon: powerEmom,
     notes: ["Repeat bench load", "Knee: step down from box jumps"],
   },
 ];
@@ -855,6 +867,11 @@ function seedSessions(ws) {
       conditioning: [{
         format: "RFT", description: "5 rounds for time: 250 m row, 10 burpees, 10 KB swings (24 kg)",
         result: { rounds: 5, reps: null, timeSec: 812, calories: null, completed: true }, scaled: false, rpe: 9, notes: "Burpees slowed a lot in round 4",
+        items: [ // v4: the loads used per movement
+          { exerciseId: "rower", name: "Row", reps: null, calories: null, distanceM: 250, durationSec: null, loadKg: null, notes: "" },
+          { exerciseId: "burpee", name: "Burpee", reps: 10, calories: null, distanceM: null, durationSec: null, loadKg: null, notes: "" },
+          { exerciseId: "kettlebell_swing", name: "Kettlebell swing", reps: 10, calories: null, distanceM: null, durationSec: null, loadKg: 24, notes: "" },
+        ],
       }],
       coachComment: "13:32 under the 18 min cap. Next time aim for even splits instead of a fast first round.",
     }),
