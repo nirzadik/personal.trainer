@@ -1087,27 +1087,34 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
     async update_session(input, ctx, signal) {
       const id = String(input.sessionId ?? input.id ?? "").trim();
       if (!id) throw new Error("sessionId is required");
-      if (!isPlainObject(input.patch)) throw new Error("patch must be an object");
+      // CONTRACT-v4: the post-workout review may fix only the session it reviews
+      if (ctx.mode === "review" && ctx.sessionId && id !== ctx.sessionId) throw new Error(`In the review you can only fix the session just reviewed (sessionId ${ctx.sessionId})`);
       const existing = await store.sessions.get(id);
       if (!isPlainObject(existing)) throw new Error(`No session with id ${id}`);
       const clean = {};
       const ignored = [];
-      const { feedback: fbPatch, ...restPatch } = input.patch;
+      const { feedback: fbPatch, ...restPatch } = sessionPatchFromToolInput(input);
       for (const [k, v] of Object.entries(restPatch)) (SESSION_PATCH_KEYS.includes(k) ? (clean[k] = cloneJson(v)) : ignored.push(k));
+      if ("coachComment" in clean) clean.coachComment = clampWords(String(clean.coachComment ?? ""), 120);
+      // patch semantics (CONTRACT-v4): only what was sent changes; a metcon edit merges into the logged one
+      const mergedIn = attempt(() => C.mergeSessionPatch(existing, clean), null);
+      const raw = isPlainObject(mergedIn?.session) ? mergedIn.session : { ...existing, ...clean };
+      const derived = Array.isArray(mergedIn?.changes) ? mergedIn.changes : [];
+      const keys = new Set(Object.keys(clean));
+      if (raw.title !== existing.title) keys.add("title");
       let fbNote = null;
       if (fbPatch !== undefined) {
-        const r = applyFeedbackPatch({ ...existing, ...clean }, fbPatch);
+        const r = applyFeedbackPatch(raw, fbPatch);
         if (!r.applied.length) throw new Error(`No exercise matched the feedback${r.unknown.length ? ` (${r.unknown.join(", ")})` : ""}. Exercises: ${(existing.strength ?? []).map((e) => e.exerciseId || e.name).join(", ") || "none"}`);
-        if (r.strength) clean.strength = r.strength;
-        if (r.conditioning) clean.conditioning = r.conditioning;
+        if (r.strength) { raw.strength = r.strength; keys.add("strength"); }
+        if (r.conditioning) { raw.conditioning = r.conditioning; keys.add("conditioning"); }
         fbNote = { tagged: r.applied, ...(r.unknown.length ? { unmatched: r.unknown } : {}) };
       }
-      if (!Object.keys(clean).length) throw new Error(`Nothing to update (allowed: ${SESSION_PATCH_KEYS.join(", ")})`);
-      if ("coachComment" in clean) clean.coachComment = clampWords(String(clean.coachComment ?? ""), 120);
-      const merged = attempt(() => C.normalizeSession({ ...existing, ...clean }, { today: ctx.today }), { ...existing, ...clean });
+      if (!keys.size) throw new Error(`Nothing to update (fields: workoutTitle, ${SESSION_PATCH_KEYS.filter((k) => k !== "title").join(", ")}, feedback)${ignored.length ? `; not editable: ${ignored.join(", ")}` : ""}`);
+      const merged = attempt(() => C.normalizeSession(raw, { today: ctx.today }), raw);
       const patch = {};
-      for (const k of Object.keys(clean)) patch[k] = merged[k] ?? clean[k];
-      if ("strength" in clean || "run" in clean) {
+      for (const k of keys) patch[k] = merged[k] ?? raw[k];
+      if (keys.has("strength") || keys.has("run")) {
         const prior = sortSessionsAsc(await soft(() => store.sessions.list({ limit: SESSIONS_FETCH_LIMIT }), []))
           .filter((s) => s.id !== id && String(s.date) <= String(merged.date));
         const prs = attempt(() => C.detectPrs({ ...merged, id }, prior));
@@ -1116,14 +1123,15 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       patch.updatedAt = nowIso();
       guard(signal);
       const res = await store.sessions.update(id, patch);
-      const title = clip(existing.title || existing.type || "session", 30);
-      const label = Object.keys(clean).length === 1 && "coachComment" in clean ? `Comment saved · ${title}`
+      const title = clip(patch.title || existing.title || existing.type || "session", 30);
+      const label = keys.size === 1 && keys.has("coachComment") ? `Comment saved · ${title}`
         : fbNote && Object.keys(restPatch).length === 0 ? `Feedback · ${title} · ${clip(fbNote.tagged.join(", "), 50)}` : `Updated · ${title}`;
       ctx.actions.push({ type: "updated_session", label, ref: id, undo: res?.undo });
       return {
         label,
         result: {
-          id, updated: Object.keys(clean), session: formatSessionCompact({ ...existing, ...patch }, { notesChars: 80, commentChars: 80 }),
+          id, updated: [...keys], session: formatSessionCompact({ ...existing, ...patch }, { notesChars: 80, commentChars: 80 }),
+          ...(derived.length ? { alsoChanged: derived } : {}),
           ...(fbNote ? { feedback: fbNote } : {}), ...(ignored.length ? { ignored } : {}),
           ...(fbNote ? { nextTargets: await feedbackTargets({ ...existing, ...patch, id }, ctx.today) } : {}),
         },
@@ -1719,8 +1727,9 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         sessions: sessionsAsc, plans: [...(Array.isArray(planList) ? planList : []), plan].filter(isPlainObject), wellness: wl, profile, today: t, weeks: 2,
       }));
       const lim = await getLimits();
-      const ctx = { mode: "review", actions, onTool, today: t };
-      const tools = plan ? makeTools("review", ctx, toolCount(lim)) : [];
+      // CONTRACT-v4: update_session is offered for THIS session only (the impl refuses other ids), with or without a plan
+      const ctx = { mode: "review", actions, onTool, today: t, sessionId: id };
+      const tools = makeTools("review", ctx, toolCount(lim)).filter((x) => plan || x.name === "update_session");
       const toolNames = tools.map((x) => x.name);
       const head = buildInstructionsTurn({ mode: "review", rules: K.REVIEW_RULES, snapshot: "", toolNames });
       const snapshot = buildReviewSnapshot({
@@ -1912,6 +1921,53 @@ export function sessionFromToolInput(input) {
     });
   }
   return s;
+}
+
+/** update_session aliases for a metcon's movements (the schema can't name a property `items`). */
+const MOVEMENT_KEYS = ["movements", "moves", "loads", "items"];
+
+/**
+ * Map update_session's tool input to a Session-named PATCH for core.mergeSessionPatch (CONTRACT-v4, Agent G).
+ * Accepts the flat fields, `{ patch: {...} }` and `{ session: {...} }` (flat fields win), and log_session's names:
+ * workoutTitle → title, sessionType → type; per metcon metconFormat → format, summary → description, flat
+ * rounds/reps/timeSec/calories/completed → result, movements (or moves/loads/items) → items; minutes / timeCapMin
+ * are kept for the description's shape. Unlike sessionFromToolInput, a field that was not sent stays absent, so it
+ * keeps its logged value: nothing is reset to a default.
+ * @param {object} input
+ * @returns {object}
+ */
+export function sessionPatchFromToolInput(input) {
+  const i = isPlainObject(input) ? input : {};
+  const { sessionId, id, patch, session, ...flat } = i;
+  let inner = isPlainObject(patch) ? patch : isPlainObject(session) ? session : {};
+  if (isPlainObject(inner.session)) inner = { ...inner.session, ...Object.fromEntries(Object.entries(inner).filter(([k]) => k !== "session")) };
+  const src = { ...inner, ...flat };
+  const out = {};
+  for (const [k, v] of Object.entries(src)) {
+    if (v === undefined) continue;
+    const key = k === "workoutTitle" ? "title" : k === "sessionType" ? "type" : k;
+    if (key === "title" && src.title !== undefined && k === "workoutTitle") continue; // plain `title` wins
+    out[key] = v;
+  }
+  if (Array.isArray(out.strength)) out.strength = sessionFromToolInput({ strength: out.strength }).strength;
+  if (out.missedReason != null && !TOOL_ENUMS.MISSED_REASONS.includes(out.missedReason)) out.missedReason = "other";
+  if (Array.isArray(out.conditioning)) {
+    out.conditioning = out.conditioning.map((c) => {
+      if (!isPlainObject(c)) return null;
+      const { metconFormat, summary, rounds, reps, timeSec, time, calories, completed, result, ...rest } = c;
+      const e = {};
+      for (const [k, v] of Object.entries(rest)) if (v !== undefined && !MOVEMENT_KEYS.includes(k)) e[k] = v;
+      if (metconFormat !== undefined || rest.format !== undefined) e.format = metconFormat ?? rest.format;
+      if (summary !== undefined || rest.description !== undefined) e.description = String(summary ?? rest.description ?? "");
+      const r = isPlainObject(result) ? { ...result } : {};
+      for (const [k, v] of Object.entries({ rounds, reps, timeSec: timeSec ?? time, calories, completed })) if (v !== undefined) r[k] = v;
+      if (Object.keys(r).length) e.result = r;
+      const mk = MOVEMENT_KEYS.find((k) => Array.isArray(rest[k]));
+      if (mk) e.items = rest[mk];
+      return e;
+    });
+  }
+  return out;
 }
 
 /**

@@ -209,7 +209,7 @@ export function sessionMetrics(ctx, s) {
     if (s.strength.length > 3) parts.push(`+${s.strength.length - 3} more`);
     lines.push(parts.join(" · "));
   }
-  for (const c of s.conditioning || []) lines.push(metconText(c));
+  for (const c of s.conditioning || []) lines.push(metconText(c, ctx));
   return lines.filter(Boolean);
 }
 
@@ -222,9 +222,9 @@ function shortName(name) {
   return String(name || "").replace(/^(Barbell|Dumbbell)\s+/i, (m) => (m.toLowerCase().startsWith("d") ? "DB " : "")).replace(/\s*\(.*?\)\s*/g, " ").trim();
 }
 
-function metconText(c) {
+function metconText(c, ctx) {
   const r = c.result || {};
-  const fmt = formatLabel(c.format);
+  const fmt = formatLabel(loggedFormat(ctx, c));
   let res = "";
   if (r.timeSec) res = fmtClock(r.timeSec);
   else if (r.rounds != null) res = `${r.rounds} rds${r.reps ? ` + ${r.reps}` : ""}`;
@@ -232,6 +232,11 @@ function metconText(c) {
   if (r.calories) res = [res, `${r.calories} cal`].filter(Boolean).join(" · ");
   if (r.completed === false) res = [res, "capped"].filter(Boolean).join(" · ");
   return [fmt, res, c.scaled ? "scaled" : "Rx"].filter(Boolean).join(" · ");
+}
+
+/** The logged metcon's format; one saved without a format shows the format its description names (CONTRACT-v4). */
+function loggedFormat(ctx, c) {
+  return c?.format || safe(() => ctx?.core?.inferCondFormat?.(c?.description), null) || null;
 }
 
 function formatLabel(f) {
@@ -481,7 +486,7 @@ function detailBody(ctx, s, localComment, commentJob) {
   for (const c of s.conditioning || []) {
     const r = c.result || {};
     const resFacts = [
-      ["Format", formatLabel(c.format)],
+      ["Format", formatLabel(loggedFormat(ctx, c))],
       r.timeSec ? ["Time", fmtClock(r.timeSec)] : null,
       r.rounds != null ? ["Rounds", String(r.rounds)] : null,
       r.reps != null ? ["Reps", String(r.reps)] : null,
@@ -600,7 +605,7 @@ function draftFrom(ctx, s) {
     condExtra: (s?.conditioning || []).slice(1),
     cond: {
       target: c.target || null,
-      format: c.format || "AMRAP",
+      format: loggedFormat(ctx, c) || "AMRAP",
       description: c.description || "",
       rounds: c.result?.rounds ?? "",
       reps: c.result?.reps ?? "",
@@ -1032,6 +1037,7 @@ function openForm(ctx, existing) {
     if (secs.includes("conditioning")) {
       const c = draft.cond;
       base.conditioning = [{
+        ...(existing?.conditioning?.[0] || {}), // keeps what this form doesn't edit (the movements and loads logged)
         format: c.format,
         description: c.description.trim(),
         result: { rounds: num(c.rounds), reps: num(c.reps), timeSec: parseClock(ctx, c.time), calories: num(c.calories), completed: Boolean(c.completed) },

@@ -301,6 +301,10 @@ export function buildContextSnapshot(data, { maxBytes = 26000 } = {}) {
 
 /** Notes that mention a distance, a time or strides ("3.6 km easy + 4 strides", "20 min"). */
 const NOTE_NUMBERS_RE = /\b\d+(?:[.,]\d+)?\s*(?:km|k|mi|m|min|mins|minutes|sec|s)\b|\b\d+\s*(?:x\s*)?strides?\b/i;
+/** A metcon format named in the notes ("done 16min amrap and not emom" → AMRAP: the first one written wins). */
+const NOTE_FORMATS = [[/\bamrap\b/i, "AMRAP"], [/\bemom\b/i, "EMOM"], [/\btabata\b/i, "TABATA"], [/\bchipper\b/i, "CHIPPER"], [/\brounds? for time\b|\brft\b/i, "RFT"], [/\bfor time\b/i, "FOR_TIME"]];
+/** A load in the notes: "60kg", "2X17.5", "2 x 22.5". */
+const NOTE_LOAD_RE = /\b\d+(?:[.,]\d+)?\s*kg\b|\b2\s*x\s*\d+(?:[.,]\d+)?\b/i;
 
 /**
  * What the post-workout review may ask about (v3 §B): data that is missing or ambiguous in a logged session, in
@@ -345,6 +349,16 @@ export function reviewGaps(session, { plannedWorkout = null } = {}) {
     const res = isPlainObject(c.result) ? c.result : {};
     if (![res.rounds, res.reps, res.timeSec, res.calories].some((v) => v != null && v !== "") && !res.completed) {
       out.push(`metcon (${c.format || "conditioning"}): no result (rounds, reps or time)`);
+    }
+  }
+  // CONTRACT-v4: notes that say the metcon was done differently, or hold its loads, are fixed, not asked about
+  const c0 = (Array.isArray(session.conditioning) ? session.conditioning : []).find(isPlainObject);
+  if (c0 && notes) {
+    const said = NOTE_FORMATS.map(([re, f]) => [notes.search(re), f]).filter(([at]) => at >= 0).sort((a, b) => a[0] - b[0])[0]?.[1];
+    const logged = String(c0.format || "").toUpperCase();
+    if (said && said !== logged) out.unshift(`metcon: the notes say ${said} but it is logged as ${logged || "no format"}: fix the session with update_session (don't ask)`);
+    if (NOTE_LOAD_RE.test(notes) && !(Array.isArray(c0.items) ? c0.items : []).some((it) => isPlainObject(it) && it.loadKg != null)) {
+      out.push("metcon: the loads used are only in the notes: save them as movements with update_session");
     }
   }
   if (session.status === "partial" && !notes) out.push("saved as partial, and the notes don't say what was left out or why");
