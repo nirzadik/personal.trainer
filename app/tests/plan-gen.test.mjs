@@ -43,8 +43,9 @@ async function ownerLike({ sample = createMockSample({ delayMs: 0, chunkMs: 0 })
   return { coach, store, sample, calls };
 }
 
-const STRENGTH_KEYS = ["exerciseId", "name", "sets", "reps", "targetRir", "loadKg", "restSec", "everySec", "heavy", "progression", "incrementKg", "tempo", "notes", "alternatives", "supersetGroup"];
-const COND_ITEM_KEYS = ["exerciseId", "name", "reps", "calories", "distanceM", "durationSec", "loadKg", "notes"];
+const STRENGTH_KEYS = ["exerciseId", "name", "sets", "reps", "durationSec", "distanceM", "targetRir", "loadKg", "restSec", "everySec", "heavy", "progression", "incrementKg", "tempo", "notes", "alternatives", "supersetGroup"];
+const COND_ITEM_KEYS = ["exerciseId", "name", "reps", "calories", "distanceM", "durationSec", "loadKg", "notes", "tier"];
+const COND_APP_KEYS = ["rxKg", "advKg", "rxNote"]; // CONTRACT-v4: filled by the app (src/metcon.js) on generated plans
 const COND_KEYS = ["kind", "format", "minutes", "rounds", "timeCapMin", "workSec", "restSec", "items", "targetRpe", "scaling", "notes"];
 const RUN_KEYS = ["kind", "runType", "warmupMin", "cooldownMin", "totalKm", "segments", "notes"];
 const SEGMENT_KEYS = ["reps", "distanceM", "durationSec", "target", "recoverySec", "recoveryType"];
@@ -57,7 +58,7 @@ function assertFullShape(plan) {
       if (b.kind === "strength") for (const it of b.items) assert.deepEqual(Object.keys(it), STRENGTH_KEYS);
       if (b.kind === "conditioning") {
         assert.deepEqual(Object.keys(b), COND_KEYS);
-        for (const it of b.items) assert.deepEqual(Object.keys(it), COND_ITEM_KEYS);
+        for (const it of b.items) assert.deepEqual(Object.keys(it).filter((k) => !COND_APP_KEYS.includes(k)), COND_ITEM_KEYS);
       }
       if (b.kind === "run") {
         assert.deepEqual(Object.keys(b), RUN_KEYS);
@@ -77,7 +78,7 @@ test("compact output is normalized back to the full CONTRACT shape and validates
   const compact = JSON.parse(PLAN_EXAMPLE);
   assert.ok(!PLAN_EXAMPLE.includes("null") && !PLAN_EXAMPLE.includes("[]") && !PLAN_EXAMPLE.includes('""'), "the example omits nulls and empties");
   assert.ok(!PLAN_EXAMPLE.includes("\n"), "one line");
-  const names = { back_squat: "Back Squat", romanian_deadlift: "Romanian Deadlift", power_clean: "Power Clean", row_cal: "Row (calories)", toes_to_bar: "Toes-to-Bar", dumbbell_box_step_over: "Dumbbell Box Step-Over" };
+  const names = { back_squat: "Back Squat", romanian_deadlift: "Romanian Deadlift", farmer_carry: "Farmer's Carry", power_clean: "Power Clean", row_cal: "Row (calories)", toes_to_bar: "Toes-to-Bar", dumbbell_box_step_over: "Dumbbell Box Step-Over" };
   const full = expandPlan(compact, { nameOf: (id) => names[id], defaultLocationId: "gym" });
   assert.deepEqual(full, clone(PLAN_EXAMPLE_FULL));
   assertFullShape(full);
@@ -106,12 +107,19 @@ test("compact output is normalized back to the full CONTRACT shape and validates
   const legacy = modelPart(AGREED);
   const withNewDefaults = clone(legacy);
   for (const w of withNewDefaults.workouts) for (const b of w.blocks) {
+    if (b.kind === "conditioning") b.items = b.items.map((it) => ({ ...it, tier: it.tier ?? null })); // CONTRACT-v4
     if (b.kind !== "strength") continue;
     b.label ??= "";
     b.items = b.items.map((it) => {
       const out = {};
       for (const [k, v] of Object.entries(it)) {
         out[k] = v;
+        if (k === "reps") { // 2026-12 measures: timed exercises carry seconds, never reps ("30-45" → 30 s; "1" on a carry → none)
+          const timed = ["plank", "farmer_carry"].includes(it.exerciseId);
+          out.reps = timed ? null : v;
+          out.durationSec = it.exerciseId === "plank" ? 30 : it.durationSec ?? null;
+          out.distanceM = it.distanceM ?? null;
+        }
         if (k === "restSec") { out.everySec = it.everySec ?? null; out.heavy = it.heavy ?? false; }
       }
       return out;

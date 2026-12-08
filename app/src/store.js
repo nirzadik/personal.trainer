@@ -80,7 +80,7 @@ export function defaultProfile() {
     },
     experience: {
       level: null, trainingAgeYears: null,
-      running: { currentWeeklyKm: null, longestRecentRunKm: null, recentRace: null, easyPaceSecPerKm: null },
+      running: { currentWeeklyKm: null, longestRecentRunKm: null, recentRace: null, easyPaceSecPerKm: null, maxHr: null, lthr: null, restingHr: null },
       conditioning: { experience: null },
       knownLifts: [],
     },

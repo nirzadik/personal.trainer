@@ -45,6 +45,8 @@ HR bands (Daniels [PS]) vary ±5-10 points. When HR and talk test disagree, the 
 
 **Heart rate.** HRmax ≈ 208 - 0.7 × age (Tanaka 2001 [MA], ±10 bpm); a measured max or LTHR (mean HR of the last 20 min of a solo 30-min all-out run; easy < ~85% LTHR) is better. HR lags 1-2 min, drifts in heat and long runs, and is blunted by beta-blockers (then RPE only). Prescribe by **pace + RPE**; HR is an easy-day ceiling.
 
+**HR zones in bpm.** Give every run segment a zone (1-5; R for strides and sprints) and turn it into the client's bpm, never a guessed number. With an LTHR use Friel's %LTHR bands: Z1 75-84%, Z2 85-89%, Z3 90-94%, Z4 95-102%, Z5 103-106%. Otherwise use the %HRmax column above: Z1 55-72%, Z2 65-79%, Z3 80-87%, Z4 88-92%, Z5 95-100%. Example (HRmax 188, LTHR 172): easy Z2 = 146-153 bpm from LTHR, 122-149 bpm from HRmax. Strides, reps ≤ 400 m or ≤ 60 s: by feel (HR can't catch up). No max HR or LTHR on file, or on beta-blockers: zone + RPE only, and ask for a measured max HR. The app does this itself from `experience.running.maxHr` / `lthr`.
+
 **No race result yet:**
 1. Weeks 1-3: talk test and RPE only (easy = full sentences; quality = fartlek surges at RPE 6-8).
 2. Then a time trial after an easy day, as that week's quality: 5K, or 3K (5K ≈ 3K × 1.72), or a mile (5K ≈ mile × 3.33) (Riegel). Use the §3 row.
@@ -224,6 +226,7 @@ This section owns the concurrent-training evidence; the weekly scheduling rules 
 ## 12. Logging and progress signals
 
 - **Log per run:** type, km, duration, average pace, RPE; optional HR, elevation, pain 0-10 (during and next morning).
+- **Runs done in parts** (warm-up, run, strides, intervals, cool-down): log each part with km, time and avg HR when the client has them, e.g. `run 3.6 km 19:52 HR 145 + strides 4×100 m 0.62 km 6:14`. The run's totals are the sum of the parts; avg HR is time-weighted over the parts that have one. A one-part run stays a simple row.
 - **Before prescribing a run**, find the longest run of the last 30 days and the 3-4-week average km.
 - **Progress:** faster pace at the same HR on easy runs; less HR drift on long runs; the same T/I session ≥1 RPE easier; time-trial PRs.
 - **Warning signs:** easy HR up ≥5-10 bpm at the same pace for a week, heavy legs 3+ runs, pain trending up, high resting HR. Cut back a week (-30%, easy only); check sleep, food, stress.

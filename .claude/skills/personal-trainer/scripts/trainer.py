@@ -7,6 +7,7 @@ Commands:
   init      create the data folder from templates (never overwrites)
   status    date anchoring: today, recent sessions with days-ago, check-in due?
   log       append sets for one exercise:  log "Bench Press" 80x8@2 80x8@2 80x7@1
+            (carries / holds in seconds, sleds in metres:  log "Farmer Carry" 24x40s*3 / log "Sled Push" 100x20m*4)
   session   append a session row (done / partial / missed)
   body      append a bodyweight entry
   e1rm      estimated 1RM calculator (Epley, RIR-adjusted)
@@ -149,7 +150,7 @@ MUSCLE_MAP = {
 }
 
 SET_TOKEN = re.compile(
-    r"^(?P<load>bw(?:[+-]\d+(?:\.\d+)?)?|\d+(?:\.\d+)?)x(?P<reps>\d+)(?:@(?P<rir>\d+(?:\.\d+)?))?(?:\*(?P<mult>\d+))?$",
+    r"^(?P<load>bw(?:[+-]\d+(?:\.\d+)?)?|\d+(?:\.\d+)?)x(?P<reps>\d+(?:s|m)?)(?:@(?P<rir>\d+(?:\.\d+)?))?(?:\*(?P<mult>\d+))?$",
     re.IGNORECASE,
 )
 
@@ -284,6 +285,15 @@ def session_e1rm(rs: list[dict]) -> tuple[float, str]:
     return max(set_e1rm(r) for r in pool), tag
 
 
+def amount(x) -> tuple[float | None, str | None]:
+    """Reps-column value of a time / distance set: '40s' -> (40.0, 's'), '20m' -> (20.0, 'm'); else (None, None).
+
+    Carries, planks, holds and hangs are counted in seconds, sleds / crawls / sprints in metres, never as reps,
+    so these sets never get an e1RM (fnum('40s') is None)."""
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(s|m)\s*", str(x or ""), re.IGNORECASE)
+    return (float(m.group(1)), m.group(2).lower()) if m else (None, None)
+
+
 def fmt_sets(rs: list[dict]) -> str:
     """Compact display: 107.5x5,5,4@0 (groups consecutive sets with the same load)."""
     out, cur_load, reps = [], None, []
@@ -378,7 +388,8 @@ def cmd_log(args):
         for tok in tokens:
             m = SET_TOKEN.match(tok.strip())
             if not m:
-                sys.exit(f"Could not parse set '{tok}'. Use LOADxREPS[@RIR][*N], e.g. 100x8@2 or 100x8@2*3 or bw+10x6")
+                sys.exit(f"Could not parse set '{tok}'. Use LOADxREPS[@RIR][*N], e.g. 100x8@2 or 100x8@2*3 or bw+10x6; "
+                         f"seconds / metres for carries, holds and sleds: 24x40s, bwx45s, 100x20m")
             load = m.group("load").lower()
             mult = int(m.group("mult") or 1)
             for _ in range(mult):
@@ -386,7 +397,7 @@ def cmd_log(args):
                 rows.append({
                     "date": date.isoformat(), "session": args.session or "", "exercise": args.exercise.strip(),
                     "set": idx, "type": "warmup" if kind == "warmup" else (args.type or "work"),
-                    "load": load, "unit": unit, "reps": m.group("reps"), "rir": m.group("rir") or "",
+                    "load": load, "unit": unit, "reps": m.group("reps").lower(), "rir": m.group("rir") or "",
                     "notes": args.notes or "",
                 })
     append_rows(home / "sets.csv", SETS_HEADER, rows)
@@ -596,6 +607,25 @@ def cmd_pct(args):
               f"(increment {fmt(args.inc)})")
 
 
+def cmd_estimate(args):
+    """Start load + range for a lift with no history, from a related lift (programming.md §4 ratio table)."""
+    anchor = epley(args.load, args.reps, args.rir)
+    one_rm = anchor * args.ratio
+    total = args.target_reps + args.target_rir
+    point = one_rm / (1 + total / 30.0) if total > 1 else one_rm
+    spread = {"related": (0.88, 1.12), "standard": (0.75, 1.2)}[args.basis]
+    start = max(args.min, round_to(point, args.inc))
+    lo = max(args.min, round_to(point * spread[0], args.inc))
+    hi = round_to(point * spread[1], args.inc)
+    if args.max:
+        start, lo, hi = min(start, args.max), min(lo, args.max), min(hi, args.max)
+    print(f"Related lift e1RM ≈ {fmt(anchor)}; × {fmt(args.ratio, 2)} → est. 1RM ≈ {fmt(one_rm)}")
+    print(f"Start at {fmt(start)} kg for {fmt(args.target_reps)} reps @ RIR {fmt(args.target_rir)} "
+          f"(range {fmt(lo)}-{fmt(hi)}): first set easy (RIR ≥ 4) → go up a step, grindy (RIR ≤ 1) → go down.")
+    if args.max and point > args.max:
+        print(f"Capped at {fmt(args.max)} kg (heaviest available): add reps, pause or slow the tempo.")
+
+
 def cmd_next(args):
     home = home_dir(args)
     sets = read_rows(home / "sets.csv")
@@ -604,10 +634,12 @@ def cmd_next(args):
         print(f"No history for '{args.exercise}'. Calibration: work up to a load that leaves ~3 RIR at "
               f"{args.range.split('-')[0]} reps; record it and progress from there.")
         return
+    last_date, last = ex[-1]
+    if any(amount(r["reps"])[1] for r in last):
+        return next_timed(args, ex)
     lo, hi = (int(x) for x in args.range.split("-"))
     target_rir = args.rir
     inc = args.inc
-    last_date, last = ex[-1]
     loads = [fnum(r["load"]) for r in last if fnum(r["load"]) is not None]
     reps = [int(fnum(r["reps"]) or 0) for r in last]
     rirs = [fnum(r.get("rir")) for r in last]
@@ -684,6 +716,61 @@ def cmd_next(args):
     else:
         tgt = [min(r + 1, hi) for r in reps]
         print(f"Next: stay at {fmt(top_load)}, aim for {'/'.join(map(str, tgt))} reps (@~{fmt(target_rir)} RIR).")
+
+
+def timed_step(v: float) -> int:
+    return 5 if v < 30 else 10
+
+
+def next_timed(args, ex):
+    """`next` for a time / distance exercise (sets logged as 24x40s or 100x20m): add 5 s / m below 30, else 10,
+    up to the top of --range (default 1.5 x the starting value at this load), then add load and go back to the
+    start. Sleds keep their distance and progress load only."""
+    last_date, last = ex[-1]
+    unit = next(u for u in (amount(r["reps"])[1] for r in last) if u)
+    word = "s" if unit == "s" else "m"
+    vals = [v for v, u in (amount(r["reps"]) for r in last) if u == unit]
+    loads = [fnum(r["load"]) for r in last if fnum(r["load"]) is not None]
+    top_load = max(loads) if loads else None
+    days_ago = (dt.date.today() - last_date).days
+    desc = ", ".join(f"{r['load']}x{r['reps']}" + (f"@{r['rir']}" if r.get('rir') else "") for r in last)
+    print(f"Last {args.exercise}: {last_date} ({days_ago} days ago): {desc}")
+    if args.range != "8-12":  # explicit range = seconds / metres
+        lo, hi = (int(x) for x in args.range.split("-"))
+    else:  # start value at the current load: the earliest exposure in the run at this top load
+        start = min(vals)
+        for _, rs in reversed(ex):
+            ls = [fnum(r["load"]) for r in rs if fnum(r["load"]) is not None]
+            if (max(ls) if ls else None) != top_load:
+                break
+            vs = [v for v, u in (amount(r["reps"]) for r in rs) if u == unit]
+            if vs:
+                start = min(vs)
+        lo = int(start)
+        step = timed_step(lo)
+        hi = int(round(lo * 1.5 / step) * step)
+    if unit == "m" and "sled" in norm(args.exercise):
+        hi = lo  # sleds: fixed distance, progress load
+    if days_ago >= 21:
+        factor = 0.85 if days_ago < 42 else 0.75
+        load_txt = f"~{fmt(round_to(top_load * factor, args.inc))} ({int(factor * 100)}%)" if top_load else "an easier variation"
+        print(f"Layoff of {days_ago} days: restart at {load_txt} for {lo} {word}, ~3 RIR, fewer sets.")
+        return
+    rirs = [x for x in (fnum(r.get("rir")) for r in last) if x is not None]
+    if rirs and min(rirs) < args.rir - 1:
+        print(f"Effort note: a set reached RIR {fmt(min(rirs))} vs target {fmt(args.rir)}. Hold {fmt(min(vals))} {word} "
+              f"before adding.")
+        return
+    if min(vals) >= hi:
+        if top_load:
+            print(f"Next: {fmt(round_to(top_load + args.inc, args.inc))} for {len(vals)}x{lo}{word} "
+                  f"(all sets reached {hi} {word}: add {fmt(args.inc)}, back to {lo} {word}).")
+        else:
+            print(f"Next: all sets reached {hi} {word}. Add load (vest or plate) or a harder variation; back to {lo} {word}.")
+        return
+    nxt = min(hi, int(min(vals)) + timed_step(min(vals)))
+    at = f"stay at {fmt(top_load)}, " if top_load else ""
+    print(f"Next: {at}{len(vals)}x{nxt}{word} (+{timed_step(min(vals))} {word}; at {hi} {word} add load).")
 
 
 def cmd_status(args):
@@ -815,7 +902,8 @@ def cmd_report(args):
             flags.append(f"{name}: {flag}")
         tagnote = {"norir": " (no RIR)", "hirep": " (high-rep est.)"}
         first_last = (f"{fmt(e_win[0][0])} → {fmt(e_win[-1][0])}{tagnote.get(e_win[-1][1], '')}"
-                      if any(v for v, _ in e_win) else "reps only")
+                      if any(v for v, _ in e_win)
+                      else "timed (no e1RM)" if any(amount(r["reps"])[1] for r in last_rs) else "reps only")
         reliable = [v for v, t in series if t not in ("hirep", "none")]
         best = fmt(max(reliable)) if reliable else "-"
         print(f"| {name} | {len(win)} | {top_s} | {first_last} | {best} | {flag} |")
@@ -936,7 +1024,8 @@ def main():
 
     lg = sub.add_parser("log", help="append sets for one exercise")
     lg.add_argument("exercise")
-    lg.add_argument("sets", nargs="+", help="LOADxREPS[@RIR][*N], e.g. 100x8@2 100x8@2*2 bw+10x6@1")
+    lg.add_argument("sets", nargs="+", help="LOADxREPS[@RIR][*N], e.g. 100x8@2 100x8@2*2 bw+10x6@1; "
+                    "carries / holds in seconds (24x40s, bwx45s), sleds in metres (100x20m)")
     lg.add_argument("--warmup", nargs="*", help="warm-up sets, same syntax")
     lg.add_argument("--date", help="YYYY-MM-DD, 'today' (default) or 'yesterday'")
     lg.add_argument("--session", help="plan session id, e.g. W2-D1 or 'Upper A'")
@@ -968,7 +1057,8 @@ def main():
 
     n = sub.add_parser("next", help="next-session target")
     n.add_argument("exercise")
-    n.add_argument("--range", default="8-12", help="rep range lo-hi (for linear: use e.g. 5-5)")
+    n.add_argument("--range", default="8-12", help="rep range lo-hi (for linear: use e.g. 5-5); for carries / holds / "
+                   "sleds logged as 40s / 20m: seconds or metres lo-hi (default: start value to 1.5x)")
     n.add_argument("--rir", type=float, default=2.0, help="target RIR")
     n.add_argument("--inc", type=float, default=2.5, help="smallest practical load increment")
     n.add_argument("--model", default="double", choices=["double", "linear"])
@@ -977,6 +1067,18 @@ def main():
     pc.add_argument("base", type=float, help="reference load (e.g. e1RM or working weight)")
     pc.add_argument("percents", type=float, nargs="+", help="e.g. 80 90")
     pc.add_argument("--inc", type=float, default=2.5, help="smallest available increment")
+
+    es = sub.add_parser("estimate", help="start load + range from a related lift (no history yet)")
+    es.add_argument("load", type=float, help="related lift load (e.g. back squat 100)")
+    es.add_argument("reps", type=float, help="related lift reps")
+    es.add_argument("--rir", type=float, default=1.0, help="related lift RIR (default 1)")
+    es.add_argument("--ratio", type=float, required=True, help="target 1RM / related 1RM (programming.md §4 table; DB/KB per hand)")
+    es.add_argument("--target-reps", type=float, default=8.0)
+    es.add_argument("--target-rir", type=float, default=2.0, help="metcons: 3-4")
+    es.add_argument("--inc", type=float, default=2.5)
+    es.add_argument("--min", type=float, default=0.0, help="e.g. 20 for an empty barbell")
+    es.add_argument("--max", type=float, help="heaviest available (e.g. home DBs)")
+    es.add_argument("--basis", choices=["related", "standard"], default="related", help="standard: from a bodyweight standard (wider range)")
 
     pv = sub.add_parser("plan-volume", help="weekly sets per muscle + session time of plan.md")
     pv.add_argument("--file", help="plan file (default <home>/plan.md)")
@@ -987,7 +1089,8 @@ def main():
 
     args = p.parse_args()
     {"init": cmd_init, "status": cmd_status, "log": cmd_log, "session": cmd_session, "body": cmd_body,
-     "e1rm": cmd_e1rm, "next": cmd_next, "pct": cmd_pct, "plan-volume": cmd_plan_volume, "report": cmd_report}[args.cmd](args)
+     "e1rm": cmd_e1rm, "next": cmd_next, "pct": cmd_pct, "estimate": cmd_estimate, "plan-volume": cmd_plan_volume,
+     "report": cmd_report}[args.cmd](args)
 
 
 if __name__ == "__main__":

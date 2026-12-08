@@ -14,6 +14,11 @@ import { swapOptions, applySwap, swappableItems } from "../swap.js";
 import { openWorkoutLog } from "./history.js";
 import { MISSED_REASONS, findLoggedSession, logAsPlanned, missingForDirectSave, skipWorkout, workoutDraft } from "./quicklog.js";
 import { LIVE_EVENT, liveDraftFor, liveElapsedText, discardLiveDraft } from "./workout.js";
+import { garminSection, hrHint } from "./runparts.js";
+import { fillCondItem, condLoadParts, metconMove } from "../metcon.js";
+
+let runSeq = 0; // unique ids for the per-run "Add to Garmin" sections (v3)
+const garminOpen = new Set(); // workouts whose "Add to Garmin" section is open (kept across re-renders)
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -474,7 +479,7 @@ export function mountPlan(el, ctx) {
   function fillBody(body, w, withTargets, footer = null, sw = null) {
     replaceChildren(body,
       w.intent ? lineClamp(w.intent, "w-intent") : null,
-      (w.blocks || []).map((b) => blockView(b, withTargets, sw)),
+      (w.blocks || []).map((b) => blockView(b, withTargets, sw, w)),
       footer,
     );
   }
@@ -520,7 +525,7 @@ export function mountPlan(el, ctx) {
   }
 
   function prescription(it, kind) {
-    if (kind === "strength") return [`${it.sets} × ${it.reps}`, it.targetRir != null ? `@ RIR ${it.targetRir}` : null].filter(Boolean).join(" ");
+    if (kind === "strength") return [`${it.sets} × ${safe(() => ctx.catalog.itemAmount(it).text, null) ?? it.reps}`, it.targetRir != null ? `@ RIR ${it.targetRir}` : null].filter(Boolean).join(" ");
     return [it.reps ? `${it.reps} reps` : null, it.calories ? `${it.calories} cal` : null, it.distanceM ? `${it.distanceM} m` : null, it.durationSec ? `${it.durationSec} s` : null].filter(Boolean).join(" · ");
   }
 
@@ -809,10 +814,10 @@ export function mountPlan(el, ctx) {
     );
   }
 
-  function blockView(b, withTargets, sw = null) {
-    if (b.kind === "strength") return strengthBlock(b, withTargets, sw);
-    if (b.kind === "run") return runBlock(b);
-    if (b.kind === "conditioning") return condBlock(b, sw);
+  function blockView(b, withTargets, sw = null, w = null) {
+    if (b.kind === "strength") return strengthBlock(b, withTargets, sw, w);
+    if (b.kind === "run") return runBlock(b, w);
+    if (b.kind === "conditioning") return condBlock(b, sw, w);
     const title = { warmup: "Warm-up", cooldown: "Cool-down", mobility: "Mobility" }[b.kind] || prettifyId(b.kind);
     return h("section", { class: `block block-${b.kind}` },
       h("h4", { class: "block-title" }, title, b.minutes ? h("span", { class: "block-sub num" }, `${b.minutes} min`) : null),
@@ -823,7 +828,7 @@ export function mountPlan(el, ctx) {
     );
   }
 
-  function strengthBlock(b, withTargets, sw = null) {
+  function strengthBlock(b, withTargets, sw = null, w = null) {
     const groupCounts = {};
     return h("section", { class: "block block-strength" },
       h("h4", { class: "block-title" }, b.label || "Strength"),
@@ -833,11 +838,16 @@ export function mountPlan(el, ctx) {
           groupCounts[it.supersetGroup] = (groupCounts[it.supersetGroup] || 0) + 1;
           tag = `${it.supersetGroup}${groupCounts[it.supersetGroup]}`;
         }
-        const rx = [`${it.sets} × ${it.reps}`, it.targetRir != null ? `@ RIR ${it.targetRir}` : null].filter(Boolean).join(" ");
+        // time / distance exercises (carries, holds, sleds): "3 × 40 s" / "3 × 20 m", never reps (CONTRACT-v3)
+        const amount = safe(() => ctx.catalog.itemAmount(it), null);
+        const timed = amount?.measure === "time" || amount?.measure === "distance";
+        const rx = [`${it.sets} × ${timed ? amount.text : it.reps}`, it.targetRir != null ? `@ RIR ${it.targetRir}` : null].filter(Boolean).join(" ");
         const extra = [it.everySec ? `every ${fmtRest(it.everySec)}` : it.restSec ? `rest ${fmtRest(it.restSec)}` : null, it.tempo ? `tempo ${it.tempo}` : null].filter(Boolean).join(" · ");
-        const target = withTargets ? safe(() => ctx.core.nextTarget(ctx.data.sessions, it, { today: ctx.today() }), null) : null;
+        const target = withTargets ? safe(() => ctx.core.nextTarget(ctx.data.sessions, it, { today: ctx.today(), profile: ctx.data.profile ?? null, locationId: w?.locationId }), null) : null;
         const tLoad = target?.loadKg ?? it.loadKg ?? null;
-        const tReps = target?.reps ?? null;
+        const tAmt = target?.durationSec != null ? ctx.catalog.formatAmount(target.durationSec, "time")
+          : target?.distanceM != null ? ctx.catalog.formatAmount(target.distanceM, "distance") : null;
+        const tReps = timed ? tAmt ?? (amount.value != null ? amount.text : null) : target?.reps ?? null;
         const alts = (it.alternatives || []).map((id) => exerciseName(ctx.catalog, id)).filter(Boolean);
         const swapBtn = swapControl(sw, it);
         const bw = tLoad == null && isBodyweight(it.exerciseId);
@@ -853,7 +863,7 @@ export function mountPlan(el, ctx) {
             withTargets || tLoad != null ? h("div", { class: "lift-target", title: target?.reason || "" },
               h("span", { class: "target-label" }, "Target"),
               h("span", { class: "target-val num" }, tLoad != null ? `${fmtKg(tLoad)}` : bw ? "BW" : "—", tLoad != null ? h("span", { class: "target-unit" }, "kg") : null),
-              tReps != null ? h("span", { class: "target-reps num" }, `× ${tReps}`) : h("span", { class: "target-reps num" }, tLoad == null && !bw ? "pick a load" : `× ${it.reps}`),
+              tReps != null ? h("span", { class: "target-reps num" }, `× ${tReps}`) : h("span", { class: "target-reps num" }, tLoad == null && !bw ? "pick a load" : `× ${timed ? amount.text : it.reps}`),
             ) : null,
             swapBtn,
           ) : null,
@@ -862,10 +872,11 @@ export function mountPlan(el, ctx) {
     );
   }
 
-  /** No barbell, dumbbell, kettlebell or machine in its equipment: the target is bodyweight, not "pick a load". */
+  /** No barbell, dumbbell, kettlebell, machine or load tool (sandbag, sled, med ball) in its equipment: the target is bodyweight, not "pick a load". */
   function isBodyweight(exerciseId) {
     const ex = safe(() => ctx.catalog.getExercise(exerciseId), null);
     if (!ex) return false;
+    if (typeof ctx.catalog.usesExternalLoad === "function") return !safe(() => ctx.catalog.usesExternalLoad(ex), true);
     const ids = [...(ex.equipment?.all || []), ...(ex.equipment?.any || [])];
     return !ids.some((id) => ["free_weights", "machines"].includes(ctx.catalog.EQUIPMENT?.[id]?.group));
   }
@@ -879,33 +890,56 @@ export function mountPlan(el, ctx) {
       const b = hi && hi !== lo ? fmtPace(ctx.core, hi).replace("/km", "") : "";
       parts.push(b ? `${a}–${b}/km` : `${a}/km`);
     }
-    if (t.hrZone) parts.push(String(t.hrZone).toUpperCase().startsWith("Z") ? String(t.hrZone).toUpperCase() : `Zone ${t.hrZone}`);
+    if (t.hrZone && !/^r$/i.test(String(t.hrZone).trim())) parts.push(String(t.hrZone).toUpperCase().startsWith("Z") ? String(t.hrZone).toUpperCase() : `Zone ${t.hrZone}`);
     if (t.rpe) parts.push(`RPE ${t.rpe}`);
     return parts.join(" · ");
   }
 
-  function runBlock(b) {
+  function runBlock(b, w = null) {
     const head = [prettifyId(b.runType || "run"), b.totalKm ? fmtKm(b.totalKm) : null].filter(Boolean).join(" · ");
+    const profile = ctx.data.profile;
+    // v3 (Agent C): bpm from the owner's max HR / LTHR (core), "by feel" for strides
+    const easyHr = safe(() => ctx.core.easyHrText(b, profile), "");
+    const hrEl = (text) => (text ? h("span", { class: "seg-hr" }, text) : null);
     const rows = [];
-    if (b.warmupMin) rows.push(h("li", { class: "seg-row" }, h("span", { class: "seg-what" }, "Warm-up"), h("span", { class: "seg-how num" }, `${b.warmupMin} min easy`)));
+    if (b.warmupMin) rows.push(h("li", { class: "seg-row" }, h("span", { class: "seg-what" }, "Warm-up"), h("span", { class: "seg-how num" }, `${b.warmupMin} min easy`, easyHr ? " · " : null, hrEl(easyHr))));
     for (const s of b.segments || []) {
       const amount = s.distanceM ? (s.distanceM >= 1000 && s.distanceM % 100 === 0 ? `${s.distanceM / 1000} km` : `${s.distanceM} m`) : s.durationSec ? fmtRest(s.durationSec).replace(" s", " s") : "";
       const what = `${s.reps && s.reps > 1 ? `${s.reps} × ` : ""}${amount}`;
-      const rec = s.recoverySec ? `${fmtRest(s.recoverySec)} ${s.recoveryType || "jog"}` : "";
+      const rec = s.recoverySec ? `${fmtRest(s.recoverySec)} ${s.recoveryType || "jog"}` : s.recoveryType === "walk" && s.reps > 1 ? "walk back" : "";
+      const hr = safe(() => ctx.core.segmentHr(s, profile), null)?.text || "";
+      const how = [paceRange(s.target), rec ? `then ${rec}` : null].filter(Boolean).join(" · ");
       rows.push(h("li", { class: "seg-row" },
         h("span", { class: "seg-what num" }, what || "Run"),
-        h("span", { class: "seg-how num" }, [paceRange(s.target), rec ? `then ${rec}` : null].filter(Boolean).join(" · ") || "easy effort"),
+        h("span", { class: "seg-how num" }, how || (hr ? null : "easy effort"), how && hr ? " · " : null, hrEl(hr)),
       ));
     }
-    if (b.cooldownMin) rows.push(h("li", { class: "seg-row" }, h("span", { class: "seg-what" }, "Cool-down"), h("span", { class: "seg-how num" }, `${b.cooldownMin} min easy`)));
+    if (b.cooldownMin) rows.push(h("li", { class: "seg-row" }, h("span", { class: "seg-what" }, "Cool-down"), h("span", { class: "seg-how num" }, `${b.cooldownMin} min easy`, easyHr ? " · " : null, hrEl(easyHr))));
+    const needHr = safe(() => ctx.core.needsHrBasis(b, profile), false);
+    runSeq += 1;
+    const slug = `${String(w?.id || "x").replace(/[^A-Za-z0-9_-]/g, "")}-${runSeq}`;
+    const lastRun = w && (w.blocks || []).filter((x) => x?.kind === "run").pop() === b;
     return h("section", { class: "block block-run" },
       h("h4", { class: "block-title" }, "Run", h("span", { class: "block-sub num" }, head)),
       rows.length ? h("ul", { class: "segments" }, rows) : null,
       b.notes ? lineClamp(b.notes, "block-note") : null,
+      needHr ? hrHint(ctx, `w${slug}-hr-settings`) : null,
+      lastRun ? garminSection(ctx, w, `w${slug}`, { open: garminOpen.has(`${w.id}|${w.title}`), onToggle: (o) => (o ? garminOpen.add(`${w.id}|${w.title}`) : garminOpen.delete(`${w.id}|${w.title}`)) }) : null,
     );
   }
 
-  function condBlock(b, sw = null) {
+  /**
+   * v4 (Agent E): "Rx 43 kg · You 40 kg" under a loaded metcon movement (DB pair: "Rx 2×22.5 · You 2×17.5 kg").
+   * Loads come from the plan (rxKg / advKg / loadKg), filled from the Rx table and history for older plans.
+   */
+  function condLoadLine(it, b, w) {
+    const f = safe(() => fillCondItem(it, { workout: w, block: b, profile: ctx.data.profile, sessions: ctx.data.sessions, today: ctx.today() }), it);
+    const { rx, you } = condLoadParts({ ...f, count: metconMove(f?.exerciseId)?.count ?? 1 });
+    if (!rx && !you) return null;
+    return h("span", { class: "mv-load num" }, rx ? h("span", { class: "mv-rx" }, rx) : null, rx && you ? " · " : null, you ? h("strong", { class: "mv-you" }, you) : null);
+  }
+
+  function condBlock(b, sw = null, w = null) {
     const fmt = { AMRAP: "AMRAP", EMOM: "EMOM", FOR_TIME: "For time", RFT: "Rounds for time", INTERVALS: "Intervals", TABATA: "Tabata", CHIPPER: "Chipper" }[b.format] || b.format || "Conditioning";
     const shape = [];
     if (b.format === "RFT" && b.rounds) shape.push(`${b.rounds} rounds`);
@@ -928,8 +962,8 @@ export function mountPlan(el, ctx) {
           amount ? h("span", { class: "mv-amt num" }, amount) : null,
           h("span", { class: "li-name" }, it.name || exerciseName(ctx.catalog, it.exerciseId)),
           swappedMark(it),
-          it.loadKg ? h("span", { class: "li-detail num" }, ` · ${fmtKg(it.loadKg)} kg`) : null,
           it.notes ? h("span", { class: "li-detail" }, ` · ${it.notes}`) : null,
+          condLoadLine(it, b, w),
         ];
         return swapBtn
           ? h("li", { class: ["mv-row", it.swappedFrom && "is-swapped"] }, h("span", { class: "mv-text" }, text), swapBtn)

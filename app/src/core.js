@@ -1,7 +1,12 @@
 // Pure training logic (owner: Agent A). See CONTRACT.md §5.2.
 // No DOM, no platform calls. Strength progression / e1RM / stall rules are a faithful port of
 // .claude/skills/personal-trainer/scripts/trainer.py (proved by tests/core.test.mjs).
-import { EXERCISES, EQUIPMENT, getExercise, findExercise, expandEquipment, equipmentCheck } from "./catalog.js";
+import { EXERCISES, EQUIPMENT, getExercise, findExercise, expandEquipment, equipmentCheck, measureOf, itemMeasure, usesExternalLoad } from "./catalog.js";
+import { condItemLoads, kgText } from "./metcon.js";
+import {
+  ANCHORS as LOAD_ANCHORS, ANCHOR_CROSS as LOAD_ANCHOR_CROSS, STANDARDS, LEVELS as LOAD_LEVELS, DEFAULT_BODYWEIGHT, RATIOS as LOAD_RATIOS,
+  WORKING as LOAD_WORKING, SINGLE_IMPLEMENT, FIXED_IMPLEMENTS, KETTLEBELL_SIZES, IMPLEMENTS as LOAD_IMPLEMENTS_STEP, PER_HAND_OF_BARBELL as LOAD_PER_HAND,
+} from "./load-ratios.js";
 
 // ================================================================== numbers & dates
 const num = (x) => (typeof x === "number" ? (Number.isFinite(x) ? x : null) : x == null || x === "" ? null : Number.isFinite(Number(x)) ? Number(x) : null);
@@ -309,7 +314,8 @@ function painNote(session) {
  * (≥ 21 days: 85 %, ≥ 42 days: 75 %), an effort-overshoot hold and a pain reminder.
  * @param {object[]} sessions Session[]
  * @param {object} item StrengthItem { exerciseId, sets, reps "8-12"|"5"|"AMRAP", targetRir, loadKg, progression, incrementKg }
- * @param {{ today?: string }} [opts]
+ * @param {{ today?: string, profile?: object|null, locationId?: string }} [opts] profile / locationId feed the
+ *   first-exposure estimate (estimateLoad): with no history a loaded exercise gets a start load plus `lo` / `hi` / `basis`.
  * Owner feedback on the last exposure (Session.strength[].feedback, CONTRACT-v2): "easy" progresses as normal and
  * also adds the increment when every set was within 1 rep of the range top; "hard" holds the load (and reps);
  * "hard" on the last two exposures drops ~5-10 %; "hard" plus pain switches to the pain protocol (no progression).
@@ -318,8 +324,10 @@ function painNote(session) {
  *   rpe_increase | rpe_hold | rpe_reduce | no_progression | feedback_hold | feedback_reduce | pain_protocol.
  *   reps is a string ("8", "9/9/8", "AMRAP").
  *   flags may contain "effort_overshoot", "pain", "layoff", "feedback_easy", "feedback_fine", "feedback_hard".
+ *   Time / distance items (catalog.itemMeasure: carries, planks, holds, sled work) return `reps: null` plus
+ *   `durationSec` / `distanceM` (the other one null), see timedNextTarget; extra reasons add_time | add_distance.
  */
-export function nextTarget(sessions, item, { today } = {}) {
+export function nextTarget(sessions, item, { today, profile = null, locationId } = {}) {
   const day = today || todayISO();
   const id = item?.exerciseId && getExercise(item.exerciseId) ? item.exerciseId : entryId(item || {});
   const range = parseRange(item?.reps);
@@ -332,7 +340,13 @@ export function nextTarget(sessions, item, { today } = {}) {
   const result = (loadKg, reps, reason, notes) => ({ loadKg: loadKg == null ? null : clean(loadKg), reps: String(reps), note: notes.filter(Boolean).join(" "), reason, flags });
 
   const ex = exposuresDetailed(sessions, id);
+  // carries, holds, sled work…: counted in seconds or metres per set, never reps (CONTRACT-v3)
+  const measure = itemMeasure(item, id || undefined);
+  if (measure === "time" || measure === "distance") return timedNextTarget(ex, item, { id, measure, day, inc, model, targetRir, sessions, profile, locationId });
   if (!ex.length) {
+    // first exposure (CONTRACT-v4): a start load and a range from related lifts or standards, never "no load"
+    const est = firstLoad(id, item, { sessions, profile, reps: lo ?? prescribed, rir: targetRir, today: day, locationId });
+    if (est) return { ...result(est.loadKg, prescribed, "no_history", [est.text]), lo: est.lo, hi: est.hi, basis: est.basis };
     return result(num(item?.loadKg), prescribed, "no_history",
       [`No history yet. Calibrate: work up to a load that leaves ~3 RIR at ${lo ?? "the prescribed"} reps; log it and progress from there.`]);
   }
@@ -476,13 +490,144 @@ export function nextTarget(sessions, item, { today } = {}) {
   }
 }
 
+/**
+ * First-exposure load for nextTarget (CONTRACT-v4): the planned load (with the estimate's range around it), else
+ * estimateLoad's start load; null for bodyweight exercises.
+ * @returns {{ loadKg: number, lo: number, hi: number, basis: string, text: string }|null}
+ */
+function firstLoad(id, item, opts) {
+  const planned = num(item?.loadKg);
+  let est = null;
+  try { est = id ? estimateLoad(id, opts) : null; } catch { est = null; }
+  if (planned == null && est?.loadKg == null) return null;
+  const loadKg = planned ?? est.loadKg;
+  // a planned load keeps its own ±~7.5 % band (the estimate may come from a looser source than the plan)
+  const step = num(item?.incrementKg) > 0 ? num(item.incrementKg) : 2.5;
+  const lo = planned != null ? Math.min(loadKg, Math.max(0, roundTo(loadKg * 0.925, step))) : est.lo ?? loadKg;
+  const hi = planned != null ? Math.max(loadKg, roundTo(loadKg * 1.075, step)) : est.hi ?? loadKg;
+  const per = est?.perHand ? " per hand" : "";
+  const text = `First time: start at ${fmtN(loadKg)} kg${per}${planned != null ? " (planned)" : ""}${lo < hi ? `, range ${fmtN(lo)}-${fmtN(hi)} kg` : ""}; adjust by the first set's feel (RIR ≥ 4 → up a step, ≤ 1 → down).${planned == null && est?.from ? ` Est. from ${est.from}.` : ""}`;
+  return { loadKg, lo, hi, basis: planned != null ? "planned" : est.basis, text };
+}
+
+/** Sled work is progressed by load at a fixed lane length (no distance steps). */
+const FIXED_DISTANCE = new Set(["sled_push", "sled_drag"]);
+/** Step for time (s) / distance (m) progression: 5 below 30, else 10. */
+const timedStep = (v) => (v < 30 ? 5 : 10);
+/** Ceiling before load goes up: 1.5 × the prescribed amount (rounded to the step); sleds stay at the prescribed distance. */
+function timedCap(measure, target, id) {
+  if (measure === "distance" && FIXED_DISTANCE.has(id)) return target;
+  const step = timedStep(target);
+  return Math.max(target, Math.round((target * 1.5) / step) * step);
+}
+const timedValue = (s, measure) => num(measure === "time" ? s?.durationSec : s?.distanceM);
+
+/**
+ * nextTarget for a time / distance item (carry, plank, hold, hang, sled): double progression on the amount, then
+ * load. All sets at the prescribed amount → +5-10 s (or m) per set up to 1.5 × the prescription, then +incrementKg
+ * and back to the prescription (sleds: load only, the distance stays). Below the prescription → repeat; twice at the
+ * same load → −~7 % load. Bodyweight holds at the ceiling → a harder variation or added load. Layoff discount,
+ * effort overshoot, pain and owner feedback apply as for reps. An old set without seconds / metres (e.g. `reps: 1`
+ * on a carry) is never read as an amount: the target repeats the prescription and asks to log the time.
+ * @returns {{ loadKg: number|null, reps: null, durationSec: number|null, distanceM: number|null, note: string, reason: string, flags: string[] }}
+ */
+function timedNextTarget(ex, item, { id, measure, day, inc, model, targetRir, sessions = [], profile = null, locationId }) {
+  const flags = [];
+  const unit = measure === "time" ? "s" : "m";
+  const per = measure === "time" ? "time" : "distance";
+  const fmtV = (v) => (v == null ? "the planned " + per : `${fmtN(v)} ${unit}`);
+  const out = (loadKg, value, reason, notes) => ({
+    loadKg: loadKg == null ? null : clean(loadKg), reps: null,
+    durationSec: measure === "time" ? (value == null ? null : Math.round(value)) : null,
+    distanceM: measure === "distance" ? (value == null ? null : Math.round(value)) : null,
+    note: notes.filter(Boolean).join(" "), reason, flags,
+  });
+  let target = num(measure === "time" ? item?.durationSec : item?.distanceM);
+  const planned = num(item?.loadKg);
+  if (!ex.length) {
+    const est = firstLoad(id, item, { sessions, profile, today: day, locationId });
+    if (est) return { ...out(est.loadKg, target, "no_history", [`${est.text.replace(/;.*$/, "")} for ${fmtV(target)} per set with good posture (~2 RIR); adjust by the first set.`]), lo: est.lo, hi: est.hi, basis: est.basis };
+    return out(planned, target, "no_history", [`No history yet. Pick a load you can ${measure === "time" ? "hold" : "move"} for ${fmtV(target)} per set with good posture (~2 RIR); log the ${measure === "time" ? "seconds" : "metres"} and progress from there.`]);
+  }
+  if (model === "none") return out(planned, target, "no_progression", [`No progression rule: use the prescribed load and ${per}.`]);
+  const last = ex[ex.length - 1];
+  const loaded = last.sets.filter((s) => !s.bodyweight && num(s.loadKg) > 0);
+  const topLoad = loaded.length ? Math.max(...loaded.map((s) => num(s.loadKg))) : null;
+  const added = Math.max(0, ...last.sets.map((s) => num(s.loadKg) || 0));
+  const vals = last.sets.map((s) => timedValue(s, measure)).filter((v) => v != null && v > 0);
+  const rirs = last.sets.map((s) => num(s.rir)).filter((x) => x != null);
+  const minRir = rirs.length ? Math.min(...rirs) : null;
+  const daysAgo = daysBetween(last.date, day) ?? 0;
+  const pain = painNote(last.session);
+  const notes = [];
+  const load = topLoad ?? (added || null);
+  if (!vals.length) {
+    return out(load ?? planned, target, "repeat", [`Last time's ${measure === "time" ? "seconds" : "metres"} weren't logged: repeat ${load != null ? `${fmtN(load)} kg` : "it"} for ${fmtV(target)} per set and log the ${per}.`]);
+  }
+  if (target == null) target = Math.max(...vals);
+  const step = timedStep(target);
+  const cap = timedCap(measure, target, id);
+  const minV = Math.min(...vals);
+  if (daysAgo >= 21) {
+    flags.push("layoff");
+    const factor = daysAgo < 42 ? 0.85 : 0.75;
+    const next = topLoad != null ? roundTo(topLoad * factor, inc) : load;
+    return out(next, target, "layoff", [`Layoff of ${daysAgo} days: ${topLoad != null ? `restart at ~${fmtN(next)} kg (${Math.round(factor * 100)}%)` : "ease back in"} for ${fmtV(target)}, ~3 RIR, fewer sets.`]);
+  }
+  const overshoot = minRir != null && minRir < targetRir - 1;
+  if (overshoot) { flags.push("effort_overshoot"); notes.push(`Effort note: a set reached RIR ${fmtN(minRir)} vs target ${fmtN(targetRir)}. Hold before adding.`); }
+  if (pain) { flags.push("pain"); notes.push(`Pain was noted (${pain}): the pain protocol (traffic light) overrides this progression suggestion.`); }
+  const fb = last.feedback ?? null;
+  const prevFb = ex.length >= 2 ? ex[ex.length - 2].feedback ?? null : null;
+  if (fb) flags.push(`feedback_${fb}`);
+  if (fb === "hard" && pain) return out(load, minV, "pain_protocol", [`Felt hard and pain was noted (${pain}): follow the pain protocol: no progression; less load, ${per} or a variation.`]);
+  if (fb === "hard" && prevFb === "hard") {
+    if (topLoad != null) {
+      let next = roundTo(topLoad * 0.925, inc);
+      if (!(next < topLoad)) next = clean(topLoad - inc);
+      return out(Math.max(0, next), target, "feedback_reduce", [`Felt hard twice in a row at ${fmtN(topLoad)} kg: drop ~5-10% to ${fmtN(next)} kg for ${fmtV(target)}.`, ...notes]);
+    }
+    const shorter = Math.max(step, minV - step);
+    return out(load, shorter, "feedback_reduce", [`Felt hard twice in a row: shorten to ${fmtV(shorter)} per set and rebuild.`, ...notes]);
+  }
+  if (fb === "hard") return out(load, minV, "feedback_hold", [`Felt hard last time: hold ${load != null ? `${fmtN(load)} kg for ` : ""}${fmtV(minV)} before progressing.`, ...notes]);
+  if (overshoot) return out(load, Math.min(minV, cap), "effort_hold", notes);
+  const easy = fb === "easy" && !pain;
+  if (minV >= cap || (easy && minV >= target && minV >= cap - step)) {
+    if (topLoad != null) {
+      const next = inc ? roundTo(topLoad + inc, inc) : topLoad;
+      return out(next, target, "add_load", [`All sets reached ${fmtV(minV)}: ${fmtN(next)} kg (+${fmtN(inc)}) and back to ${fmtV(target)}.`, ...notes]);
+    }
+    return out(load, cap, "add_load", [`All sets reached ${fmtV(minV)}: add load (vest or plate) or a harder variation, then go back to ${fmtV(target)}.`, ...notes]);
+  }
+  if (minV >= target || (easy && minV >= target - step)) {
+    const next = Math.min(cap, Math.max(target, minV) + step);
+    return out(load, next, measure === "time" ? "add_time" : "add_distance", [`${load != null ? `Stay at ${fmtN(load)} kg, ` : ""}${fmtV(next)} per set (+${step} ${unit}; at ${fmtV(cap)} add load).`, ...notes]);
+  }
+  if (ex.length >= 2 && topLoad != null) {
+    const p = ex[ex.length - 2].sets;
+    const pLoad = Math.max(...p.map((s) => (s.bodyweight ? 0 : num(s.loadKg) || 0)));
+    const pVals = p.map((s) => timedValue(s, measure)).filter((v) => v != null && v > 0);
+    if (pLoad === topLoad && pVals.length && Math.min(...pVals) < target) {
+      const next = roundTo(topLoad * 0.93, inc);
+      return out(next, target, "reduce", [`Short of ${fmtV(target)} twice at ${fmtN(topLoad)} kg: drop to ~${fmtN(next)} kg and rebuild.`, ...notes]);
+    }
+  }
+  return out(load, target, "repeat", [`Repeat ${load != null ? `${fmtN(load)} kg ` : ""}and aim for ${fmtV(target)} on every set.`, ...notes]);
+}
+
 /** trainer.py fmt_sets with ×: "100×5,5,4@1 / 90×8" */
-function fmtSets(sets) {
+function fmtSets(sets, measure = "reps") {
   const out = [];
   let cur, reps = [];
+  const timed = measure === "time" || measure === "distance";
   for (const s of sets) {
     const load = s.bodyweight ? (num(s.loadKg) ? `BW${num(s.loadKg) > 0 ? "+" : ""}${num(s.loadKg)}` : "BW") : String(num(s.loadKg) ?? "-");
-    const rep = `${s.reps}${hasRir(s) ? `@${num(s.rir)}` : ""}`;
+    // time / distance sets: "24×40s,40s" / "60×20m"; an old reps-only set of a timed exercise shows "—" (never reps)
+    const sec = num(s.durationSec), dist = num(s.distanceM);
+    const amt = measure === "reps" && s.reps != null ? `${s.reps}` : measure === "distance" && dist != null ? `${dist}m`
+      : sec != null ? `${sec}s` : dist != null ? `${dist}m` : timed ? "—" : `${s.reps}`;
+    const rep = `${amt}${hasRir(s) ? `@${num(s.rir)}` : ""}`;
     if (load === cur) reps.push(rep);
     else { if (cur !== undefined) out.push(`${cur}×${reps.join(",")}`); cur = load; reps = [rep]; }
   }
@@ -529,23 +674,240 @@ function stallFatigue(series) {
  * @returns {{ exposures: number, last: {date: string, sessionId: string|null, sets: object[], display: string}|null,
  *   bestE1rm: number|null, trend: Array<{date: string, e1rm: number|null, reliability: string}>,
  *   flag: null|"stall"|"fatigue", flags: string[] }} bestE1rm uses reliable estimates only; flag is "fatigue"
- *   when both stall and fatigue apply (flags lists both).
+ *   when both stall and fatigue apply (flags lists both). Time / distance exercises (catalog.measureOf) have no
+ *   e1RM: bestE1rm null, trend e1rm null, no flags; display shows seconds / metres ("24×40s,40s").
  */
 export function exerciseStats(sessions, exerciseId) {
   const ex = exposuresDetailed(sessions, exerciseId);
+  // Time / distance exercises (carries, holds, sleds) have no e1RM: an old `reps: 1` carry set is not a 1RM.
+  const measure = measureOf(exerciseId);
+  const timed = measure === "time" || measure === "distance";
   // Trend and stall/fatigue flags compare like with like: a rep test (a last set taken to "max reps, 1 in reserve")
   // is judged on its regular sets, or the normal sessions after it would read as fatigue. bestE1rm keeps the test.
-  const series = ex.map((x) => sessionE1rmRaw(withoutRepTest(x.sets)));
-  const reliable = ex.map((x) => sessionE1rmRaw(x.sets)).filter((p) => !unreliable(p.tag)).map((p) => p.value);
+  const series = ex.map((x) => (timed ? { value: 0, tag: "none" } : sessionE1rmRaw(withoutRepTest(x.sets))));
+  const reliable = timed ? [] : ex.map((x) => sessionE1rmRaw(x.sets)).filter((p) => !unreliable(p.tag)).map((p) => p.value);
   const flags = stallFatigue(series);
   const last = ex.length ? ex[ex.length - 1] : null;
   return {
     exposures: ex.length,
-    last: last ? { date: last.date, sessionId: last.sessionId, sets: last.sets, display: fmtSets(last.sets) } : null,
+    last: last ? { date: last.date, sessionId: last.sessionId, sets: last.sets, display: fmtSets(last.sets, measure) } : null,
     bestE1rm: reliable.length ? r1(Math.max(...reliable)) : null,
     trend: ex.map((x, i) => ({ date: x.date, e1rm: series[i].tag === "none" ? null : r1(series[i].value), reliability: series[i].tag })),
     flag: flags.includes("fatigue") ? "fatigue" : flags.includes("stall") ? "stall" : null,
     flags,
+  };
+}
+
+// ================================================================== load estimates (CONTRACT-v4 Agent F)
+// "Never 'I don't know the weight'": a start load and a range for every loaded exercise, even on day one.
+// Order: own history → own profile baseline (knownLifts) → a related lift (ratio table, src/load-ratios.js) →
+// the bodyweight / sex / level standard of the related anchor lift. Sources: docs/research/16-load-estimation.md.
+
+const LOAD_TOOLS_ORDER = ["barbell", "safety_squat_bar", "trap_bar", "ez_bar", "landmine", "dumbbells", "kettlebell", "sandbag", "sled", "plates"];
+const PER_HAND = new Set(["dumbbells", "kettlebell"]);
+const BAR_LIKE = new Set(["barbell", "safety_squat_bar", "trap_bar", "ez_bar", "machine", "cable", "plates", "landmine"]);
+/** Range around the point estimate, by how direct the evidence is. */
+const EST_SPREAD = Object.freeze({ history: [0.95, 1.05], profile: [0.93, 1.07], related: [0.88, 1.12], inferred: [0.85, 1.15], standard: [0.75, 1.2] });
+const ratioList = (id) => String(LOAD_RATIOS[id] || "").split(/\s+/).filter(Boolean)
+  .map((t) => { const [a, r] = t.split(":"); return [a, Number(r)]; }).filter(([a, r]) => a && r > 0);
+
+/** The load implement an exercise uses ({ impl, def }: here, and the one its ratio assumes). */
+function implementOf(ex, equip) {
+  const kind = (id) => (LOAD_TOOLS_ORDER.includes(id) ? id : id === "cable_machine" ? "cable"
+    : ["medicine_ball", "wall_ball", "slam_ball"].includes(id) ? "ball" : id === "bands" ? "band"
+      : EQUIPMENT[id]?.group === "machines" ? "machine" : null);
+  const all = (ex.equipment?.all || []).map(kind).filter(Boolean);
+  if (all.length) return { impl: all[0], def: all[0] };
+  const anyIds = ex.equipment?.any || [];
+  if (!anyIds.length) { // lunges, split squats: dumbbells in hand
+    return { impl: equip.has("dumbbells") ? "dumbbells" : equip.has("kettlebell") ? "kettlebell" : "dumbbells", def: "dumbbells" };
+  }
+  const def = anyIds.map(kind).find(Boolean) ?? "dumbbells";
+  const here = anyIds.find((id) => kind(id) && equip.has(id));
+  return { impl: here ? kind(here) : def, def };
+}
+
+/** Best recent 1RM-equivalent (a working load for carries / sleds / swings) of one exercise from the log, or null. */
+function loggedStrength(sessions, id, day) {
+  const ex = exposuresDetailed(sessions, id).filter((x) => !isIso(x.date) || x.date <= day);
+  const working = LOAD_WORKING.has(id) || ["time", "distance"].includes(measureOf(id));
+  let best = null;
+  for (const x of ex.slice(-3)) {
+    const loaded = x.sets.filter((s) => !s.bodyweight && num(s.loadKg) > 0);
+    if (!loaded.length) continue;
+    const top = loaded.reduce((a, s) => (num(s.loadKg) > num(a.loadKg) ? s : a));
+    const value = working ? num(top.loadKg) : sessionE1rmRaw(withoutRepTest(x.sets)).value || sessionE1rmRaw(x.sets).value;
+    const amt = top.durationSec ? `${top.durationSec}s` : top.distanceM ? `${top.distanceM}m` : top.reps ?? "?";
+    if (value > 0 && (!best || value > best.value)) best = { value, label: `${id} ${fmtN(top.loadKg)}×${amt} (logged ${x.date})`, src: "history" };
+  }
+  return best;
+}
+
+/** Every exercise with data: logged history first, then profile.experience.knownLifts (Map id → {value, label, src}). */
+function strengthData(sessions, profile, day) {
+  const map = new Map();
+  const ids = new Set();
+  for (const s of activeSessions(sessions)) for (const e of s.strength || []) { const id = entryId(e); if (id) ids.add(id); }
+  for (const id of ids) { const v = loggedStrength(sessions, id, day); if (v) map.set(id, v); }
+  for (const l of Array.isArray(profile?.experience?.knownLifts) ? profile.experience.knownLifts : []) {
+    const ex = l && typeof l === "object" ? getExercise(l.exerciseId) || findExercise(l.exerciseId || l.name) : null;
+    const load = num(l?.loadKg);
+    if (!ex || !(load > 0) || map.has(ex.id)) continue;
+    const working = LOAD_WORKING.has(ex.id) || ["time", "distance"].includes(measureOf(ex));
+    // a reported working set rarely goes to failure: an unknown RIR counts as 1
+    const value = working ? load : e1rm(load, num(l.reps) || 1, num(l.rir) ?? 1);
+    if (value > 0) map.set(ex.id, { value, label: `${ex.id} ${fmtN(load)}×${num(l.reps) ?? "?"} (profile)`, src: "profile" });
+  }
+  return map;
+}
+
+/** An anchor lift's 1RM from the data: its own, else the median implied by lifts that list it, else a cross-ratio. */
+function anchorFromData(anchor, data) {
+  if (data.has(anchor)) return data.get(anchor);
+  const implied = (a) => {
+    const hits = [];
+    for (const [x, d] of data) for (const [b, r] of ratioList(x)) if (b === a) hits.push({ value: d.value / r, label: d.label, src: d.src });
+    if (!hits.length) return null;
+    const pool = hits.some((h) => h.src === "history") ? hits.filter((h) => h.src === "history") : hits;
+    pool.sort((p, q) => p.value - q.value);
+    return pool[Math.floor((pool.length - 1) / 2)];
+  };
+  const own = implied(anchor);
+  if (own) return own;
+  for (const [b, r] of LOAD_ANCHOR_CROSS[anchor] || []) {
+    const v = data.get(b) || implied(b);
+    if (v) return { value: v.value * r, label: v.label };
+  }
+  return null;
+}
+
+function profileBasics(profile) {
+  const s = String(profile?.sex ?? "").trim().toLowerCase();
+  const sex = /^(m|male|man)$/.test(s) ? "male" : /^(f|female|woman)$/.test(s) ? "female" : "unknown";
+  const bw = num(profile?.weightKg) > 25 ? num(profile.weightKg) : DEFAULT_BODYWEIGHT[sex];
+  const lv = String(profile?.experience?.level ?? "").toLowerCase().replace(/[\s-]+/g, "_");
+  const level = LOAD_LEVELS.includes(lv) ? lv : num(profile?.experience?.trainingAgeYears) >= 2 ? "intermediate" : "novice";
+  return { sex, bw, level };
+}
+function standardOf(anchor, { sex, bw, level }) {
+  const i = LOAD_LEVELS.indexOf(level);
+  const mult = sex === "unknown" ? (STANDARDS.male[anchor][i] + STANDARDS.female[anchor][i]) / 2 : STANDARDS[sex][anchor][i];
+  return mult * bw;
+}
+
+/**
+ * A start load and range for an exercise; never null for a loaded one, so the coach always has a number.
+ * Order: the exercise's own logged sets (best recent e1RM) → its own profile baseline (knownLifts) → a related lift
+ * from the ratio table (src/load-ratios.js; e.g. hang power clean ≈ 0.65 × back squat 1RM, DB thruster per hand ≈
+ * 0.4 × press): the closest related lift with data, else an anchor lift implied by any logged or known lift → the
+ * related anchor lift's bodyweight standard for the owner's sex and level (unknown sex: the average; no weight:
+ * 70-78 kg; no level: novice, or intermediate with ≥ 2 training years). The 1RM becomes a load for `reps` at `rir`
+ * (inverse Epley, as e1rm), rounded to the implement (bar 2.5 kg from 20 kg, DBs 2.5 kg, KBs to the location's
+ * bells, machines 5 kg) and capped by the location's heaviest dumbbell. Dumbbell / kettlebell loads are per hand.
+ * Carries, sleds and swings give a working load directly. Balls (wall ball…) give the standard ball.
+ * Bodyweight exercises (and optional-load ones like split squats without loaded history) return loadKg null with
+ * basis "bodyweight"; band-only setups "band"; unknown ids "unknown".
+ * @param {string} exerciseId catalog id (a name is resolved with findExercise)
+ * @param {{ sessions?: object[], profile?: object|null, reps?: number|string|null, rir?: number|string|null,
+ *   today?: string, locationId?: string }} [opts] reps: "8-12" uses the bottom (default 8); rir default 2;
+ *   locationId: the profile location whose equipment applies (default location when omitted)
+ * @returns {{ loadKg: number|null, lo: number|null, hi: number|null,
+ *   basis: "history"|"profile"|"related_lift"|"bodyweight_standard"|"bodyweight"|"band"|"unknown",
+ *   from: string|null, note: string, implement?: string, perHand?: boolean }} from: the evidence in words ("back_squat 100×5 (profile)",
+ *   "standard: intermediate male 70 kg"); note: one line with the start load, the range and how to pick within it
+ */
+export function estimateLoad(exerciseId, { sessions = [], profile = null, reps = null, rir = null, today, locationId } = {}) {
+  const ex = getExercise(exerciseId) || findExercise(exerciseId);
+  const none = (basis, note) => ({ loadKg: null, lo: null, hi: null, basis, from: null, note });
+  if (!ex) return none("unknown", "Unknown exercise: pick a load that leaves ~2-3 reps in reserve on the first set.");
+  const id = ex.id;
+  const day = isIso(today) ? today : todayISO();
+  const equip = availableEquipment(profile, locationId);
+  const locs = Array.isArray(profile?.equipment?.locations) ? profile.equipment.locations : [];
+  const loc = locs.find((l) => l?.id === (locationId || profile?.equipment?.defaultLocationId)) || (!locationId ? locs[0] : null) || null;
+  const { impl, def } = implementOf(ex, equip);
+  const measure = measureOf(ex);
+  const working = LOAD_WORKING.has(id) || measure === "time" || measure === "distance";
+  const total = Math.min((parseRange(reps)?.lo ?? 8) + (rir == null || rir === "" ? 2 : parseTargetRir(rir)), 30);
+  const atReps = (orm) => (working || total <= 1 ? orm : orm / (1 + total / 30));
+  const basics = profileBasics(profile);
+  const loaded = usesExternalLoad(ex) && ex.unit !== "reps";
+  const own = loggedStrength(sessions, id, day);
+
+  let point = null, spread = null, basis = null, from = null;
+  if (own) { point = atReps(own.value); spread = EST_SPREAD.history; basis = "history"; from = own.label; }
+  else if (!loaded) return none("bodyweight", "Bodyweight: no external load; add a dumbbell or vest only once the top of the rep range is easy.");
+  else if (impl === "band") return none("band", "Band: pick the band that leaves ~2 reps in reserve at the target reps.");
+  else if (FIXED_IMPLEMENTS[id]) {
+    const [l0, l1, l2] = basics.sex === "female" ? FIXED_IMPLEMENTS[id].female : FIXED_IMPLEMENTS[id].male;
+    return { loadKg: l0, lo: l1, hi: l2, basis: "bodyweight_standard", from: `standard ball for ${basics.sex === "female" ? "women" : "men"}`,
+      note: `Start with the ${fmtN(l0)} kg ball (range ${fmtN(l1)}-${fmtN(l2)} kg); go lighter if the first round slows down.` };
+  } else if (id === "assisted_pull_up") {
+    const a = roundTo(basics.bw * { novice: 0.45, late_novice: 0.35, intermediate: 0.2, advanced: 0.1 }[basics.level], 5);
+    const aLo = Math.max(0, a - 10), aHi = a + 10;
+    return { loadKg: a, lo: aLo, hi: aHi, basis: "bodyweight_standard", from: `standard: ${basics.level.replace("_", " ")} ${fmtN(basics.bw)} kg`,
+      note: `Start with ~${fmtN(a)} kg of assistance (range ${fmtN(aLo)}-${fmtN(aHi)} kg); less assistance = harder.` };
+  }
+  if (point == null) {
+    const data = strengthData(sessions, profile, day);
+    const list = ratioList(id);
+    const anchorsOf = [...(LOAD_ANCHORS.includes(id) ? [[id, 1]] : []), ...list.filter(([a]) => LOAD_ANCHORS.includes(a))];
+    if (data.has(id)) { const d = data.get(id); point = atReps(d.value); spread = EST_SPREAD.profile; basis = "profile"; from = d.label; }
+    if (point == null) for (const [a, r] of list) {
+      if (data.has(a)) { const d = data.get(a); point = atReps(d.value * r); spread = EST_SPREAD.related; basis = "related_lift"; from = d.label; break; }
+    }
+    if (point == null) {
+      outer: for (const [x, d] of data) for (const [b, r] of ratioList(x)) {
+        if (b === id) { point = atReps(d.value / r); spread = EST_SPREAD.related; basis = "related_lift"; from = d.label; break outer; }
+      }
+    }
+    if (point == null) for (const [a, r] of anchorsOf) {
+      const v = anchorFromData(a, data);
+      if (v) { point = atReps(v.value * r); spread = EST_SPREAD.inferred; basis = "related_lift"; from = v.label; break; }
+    }
+    if (point == null) {
+      const [a, r] = anchorsOf[0] || ["back_squat", 0.3];
+      point = atReps(standardOf(a, basics) * r);
+      spread = EST_SPREAD.standard; basis = "bodyweight_standard";
+      from = `standard: ${basics.level.replace("_", " ")} ${basics.sex === "unknown" ? "" : `${basics.sex} `}${fmtN(basics.bw)} kg`;
+    }
+    // ratios assume the exercise's default implement: a barbell lift done with dumbbells is ~0.42 per hand, and back
+    if (PER_HAND.has(impl) && BAR_LIKE.has(def)) point *= LOAD_PER_HAND;
+    else if (BAR_LIKE.has(impl) && PER_HAND.has(def)) point /= LOAD_PER_HAND;
+  }
+
+  // round to the implement, then cap by the location's equipment
+  let loadKg, lo, hi, capNote = "";
+  if (impl === "kettlebell") {
+    const listed = (Array.isArray(loc?.kettlebellsKg) ? loc.kettlebellsKg : []).map(num).filter((x) => x > 0);
+    const bells = (listed.length ? listed : [...KETTLEBELL_SIZES]).sort((a, b) => a - b);
+    loadKg = bells.reduce((a, b) => (Math.abs(b - point) < Math.abs(a - point) ? b : a));
+    lo = Math.min(loadKg, [...bells].reverse().find((b) => b <= point * spread[0]) ?? bells[0]);
+    hi = Math.max(loadKg, bells.find((b) => b >= point * spread[1]) ?? bells[bells.length - 1]);
+    if (bells.length === 1) capNote = ` Your only kettlebell is ${fmtN(bells[0])} kg: adjust reps or pace, not the load.`;
+    else if (point > bells[bells.length - 1] * 1.1) capNote = ` Capped at your heaviest kettlebell (${fmtN(bells[bells.length - 1])} kg): add reps or slow the tempo.`;
+  } else {
+    const { step, min } = LOAD_IMPLEMENTS_STEP[impl] || LOAD_IMPLEMENTS_STEP.machine;
+    const r = (x) => Math.max(min, roundTo(x, step));
+    loadKg = r(point);
+    lo = r(point * spread[0]);
+    hi = r(point * spread[1]);
+    if (hi <= loadKg) hi = clean(loadKg + step);
+    if (lo >= loadKg && loadKg - step >= min) lo = clean(loadKg - step);
+    lo = Math.min(lo, loadKg);
+    const max = impl === "dumbbells" ? num(loc?.dumbbellMaxKg) : null;
+    if (max > 0 && hi > max) {
+      if (loadKg > max) capNote = ` Capped at your heaviest dumbbell (${fmtN(max)} kg): add reps, pause or slow the tempo.`;
+      loadKg = Math.min(loadKg, max); hi = max; lo = Math.min(lo, max);
+      if (lo >= hi && hi - step >= min) lo = clean(hi - step);
+    }
+  }
+  const per = !PER_HAND.has(impl) ? "" : SINGLE_IMPLEMENT.has(id) ? ` (one ${impl === "kettlebell" ? "kettlebell" : "dumbbell"})` : " per hand";
+  const how = basis === "history" ? "from your log" : `est. from ${from}`;
+  const range = lo < hi ? `range ${fmtN(lo)}-${fmtN(hi)} kg` : "no other size here";
+  return {
+    loadKg: clean(loadKg), lo: clean(lo), hi: clean(hi), basis, from, implement: impl, perHand: PER_HAND.has(impl) && !SINGLE_IMPLEMENT.has(id),
+    note: `Start at ${fmtN(loadKg)} kg${per}, ${range} (${how}): first set easy (RIR ≥ 4) → go up a step, grindy (RIR ≤ 1) → go down.${capNote}`,
   };
 }
 
@@ -555,9 +917,11 @@ const NON_CONTINUOUS = new Set(["intervals", "strides", "hills", "fartlek"]);
  * PRs set by a session versus prior sessions: strength e1RM (reliable estimates only, never on a first
  * exposure, as trainer.py `log`), reps-at-load (when no e1RM PR for that lift; bodyweight sets count by
  * added load), run distance, and run pace (continuous runs vs prior runs of 90-115 % of the distance).
+ * Time / distance exercises (carries, holds, sleds) never give e1RM or reps PRs; instead "time_at_load" /
+ * "distance_at_load" (more seconds / metres than ever at the same load; value in s / m, loadKg set).
  * @param {object} session Session
  * @param {object[]} priorSessions Session[] (the session itself is skipped by id)
- * @returns {Array<{exerciseId: string|null, kind: "e1rm"|"reps_at_load"|"distance"|"pace", value: number, previous: number, loadKg?: number}>}
+ * @returns {Array<{exerciseId: string|null, kind: "e1rm"|"reps_at_load"|"time_at_load"|"distance_at_load"|"distance"|"pace", value: number, previous: number, loadKg?: number}>}
  */
 export function detectPrs(session, priorSessions) {
   if (!session || session.status === "missed") return [];
@@ -570,8 +934,21 @@ export function detectPrs(session, priorSessions) {
     byEx.set(id, [...(byEx.get(id) || []), ...(entry.sets || []).filter((s) => !isWarmup(s))]);
   }
   for (const [id, sets] of byEx) {
-    const cur = sessionE1rmRaw(sets);
     const hist = exposuresDetailed(prior, id);
+    const measure = measureOf(id);
+    if (measure === "time" || measure === "distance") {
+      const key = (s) => `${s.bodyweight ? "bw" : ""}${num(s.loadKg) ?? 0}`;
+      const best = new Map();
+      for (const x of hist) for (const s of x.sets) { const v = timedValue(s, measure); if (v > 0) best.set(key(s), Math.max(best.get(key(s)) ?? 0, v)); }
+      let cand = null;
+      for (const s of sets) {
+        const prev = best.get(key(s)), v = timedValue(s, measure);
+        if (prev && v > prev && (!cand || (num(s.loadKg) ?? 0) > cand.loadKg)) cand = { exerciseId: id, kind: measure === "time" ? "time_at_load" : "distance_at_load", value: v, previous: prev, loadKg: num(s.loadKg) ?? 0 };
+      }
+      if (cand) prs.push(cand);
+      continue;
+    }
+    const cur = sessionE1rmRaw(sets);
     let hadE1rmPr = false;
     if (!unreliable(cur.tag)) {
       const prev = Math.max(0, ...hist.map((x) => sessionE1rmRaw(x.sets)).filter((p) => !unreliable(p.tag)).map((p) => p.value));
@@ -1184,10 +1561,11 @@ const muscleLabel = (m) => String(m).replace(/_/g, " ");
 
 /**
  * Validate a Plan against the schema, catalog, owner profile and recent history.
- * errors: SCHEMA, UNKNOWN_EXERCISE, EQUIPMENT_MISSING, DISLIKED_EXERCISE, WORKOUT_COUNT, TOO_LONG,
+ * errors: SCHEMA (incl. a time / distance strength item without durationSec / distanceM), UNKNOWN_EXERCISE,
+ *   EQUIPMENT_MISSING, DISLIKED_EXERCISE, WORKOUT_COUNT, TOO_LONG,
  *   RUN_RAMP (planned km > max(base × 1.1, base + 3), base = max(4-week average, last week's km)),
  *   LONG_RUN_SPIKE as an error for gross spikes (a run > 30-day longest × 1.3 and > +3 km).
- * warnings: LONG_RUN_SPIKE (a run > 30-day longest × 1.1 and > +1 km), VOLUME_LOW (< 6 sets, major muscles), VOLUME_HIGH (> 22), INJURY_CONFLICT,
+ * warnings: MEASURE (a time / distance item that also has reps), LONG_RUN_SPIKE (a run > 30-day longest × 1.1 and > +1 km), VOLUME_LOW (< 6 sets, major muscles), VOLUME_HIGH (> 22), INJURY_CONFLICT,
  *   HARD_DAYS_ADJACENT (also last → first of a rotation of ≥ 4 workouts, unless the last one is the long run: 3-day
  *   rotations run on non-consecutive days), PATTERN_FREQUENCY (with ≥ 2 strength workouts, a main pattern group
  *   (legs = squat/lunge/hinge, push, pull; with ≥ 4 also squat and hinge apart) in only one of them; skipped when
@@ -1334,7 +1712,13 @@ export function validatePlan(plan, { profile = null, sessions = [], today, previ
           if (!it || typeof it !== "object") { err("SCHEMA", w.id, ip, "Item must be an object."); return; }
           if (!it.exerciseId && !it.name) err("SCHEMA", w.id, `${ip}.exerciseId`, "exerciseId is required.");
           if (!Number.isInteger(num(it.sets)) || num(it.sets) < 1) err("SCHEMA", w.id, `${ip}.sets`, "sets must be a positive integer.");
-          if (it.reps == null || String(it.reps).trim() === "") err("SCHEMA", w.id, `${ip}.reps`, "reps is required (e.g. \"8-12\", \"5\", \"AMRAP\").");
+          const measure = itemMeasure(it);
+          if (measure === "time" || measure === "distance") {
+            // carries, holds, sleds: seconds or metres per set, never reps (CONTRACT-v3)
+            const field = measure === "time" ? "durationSec" : "distanceM";
+            if (!(num(it[field]) > 0)) err("SCHEMA", w.id, `${ip}.${field}`, `${getExercise(it.exerciseId)?.name || it.name || "This exercise"} is counted in ${measure === "time" ? "seconds" : "metres"}: set ${field} per set (not reps).`);
+            else if (it.reps != null && String(it.reps).trim() !== "") warn("MEASURE", w.id, `${ip}.reps`, `${getExercise(it.exerciseId)?.name || it.name || "This exercise"} is counted in ${measure === "time" ? "seconds" : "metres"}: drop reps.`);
+          } else if (it.reps == null || String(it.reps).trim() === "") err("SCHEMA", w.id, `${ip}.reps`, "reps is required (e.g. \"8-12\", \"5\", \"AMRAP\").");
           if (it.targetRir != null && num(it.targetRir) == null && typeof it.targetRir !== "string") err("SCHEMA", w.id, `${ip}.targetRir`, "targetRir must be a number.");
           if (it.loadKg != null && num(it.loadKg) == null) err("SCHEMA", w.id, `${ip}.loadKg`, "loadKg must be a number or null.");
           if (it.progression != null && !PROGRESSIONS.includes(it.progression)) err("SCHEMA", w.id, `${ip}.progression`, `Invalid progression "${it.progression}".`);
@@ -1506,17 +1890,48 @@ export function validatePlan(plan, { profile = null, sessions = [], today, previ
 
 // ================================================================== session normalization
 const SET_TOKEN = /^(bw(?:[+-]\d+(?:\.\d+)?)?|\d+(?:\.\d+)?)\s*[x×]\s*(\d+)(?:\s*@\s*(\d+(?:\.\d+)?))?(?:\s*\*\s*(\d+))?$/i;
+/** Time / distance set token: "24x40s", "bwx60s", "60s", "100x20m", "32x1:30", "45s@2*3" (s/sec seconds, min minutes, m metres). */
+const TIMED_TOKEN = /^(?:(bw(?:[+-]\d+(?:\.\d+)?)?|\d+(?:\.\d+)?)\s*[x×]\s*)?(\d+(?::\d{2})?(?:\.\d+)?)\s*(s|sec|secs|min|m)?(?:\s*@\s*(\d+(?:\.\d+)?))?(?:\s*\*\s*(\d+))?$/i;
 const MISSED_REASONS = ["travel", "time", "sick", "pain", "motivation", "other"];
 const SESSION_TYPES = [...WORKOUT_TYPES, "other"];
 const clamp = (x, lo, hi) => (x == null ? null : Math.min(hi, Math.max(lo, x)));
+/** Seconds of one set: a number or a numeric string is seconds ("40", "40s"), "1:30" is m:ss, "2 min" minutes. */
+function setSec(v) {
+  if (v == null || v === "") return null;
+  if (typeof v === "number") return Number.isFinite(v) && v > 0 ? Math.round(v) : null;
+  const t = String(v).trim().toLowerCase();
+  const m = /^(\d+(?:\.\d+)?)\s*(s|sec|secs|seconds?)?$/.exec(t);
+  if (m) return Number(m[1]) > 0 ? Math.round(Number(m[1])) : null;
+  const sec = parseDuration(t);
+  return sec > 0 ? sec : null;
+}
+function tokenLoad(raw) {
+  const load = raw.toLowerCase();
+  const bw = load.startsWith("bw");
+  return { loadKg: bw ? (load.length > 2 ? Number(load.slice(2)) : null) : Number(load), bodyweight: bw };
+}
 
-function normSet(s, defaults = {}) {
+/**
+ * One logged set (several for "…*3") from a string token or a loose object. `measure` is the exercise's default
+ * (catalog.measureOf): a time / distance exercise keeps sets as { reps: null, durationSec, distanceM } (an object set
+ * with only a load still counts; "24x1" on a carry is not read as reps); a reps exercise needs reps, or keeps
+ * durationSec / distanceM when that is all it has.
+ */
+function normSet(s, defaults = {}, measure = "reps") {
+  const timed = measure === "time" || measure === "distance";
   if (typeof s === "string") {
     const m = SET_TOKEN.exec(s.trim());
+    const t = !m || timed ? TIMED_TOKEN.exec(s.trim()) : null;
+    if (t && (t[3] || timed)) {
+      const unit = (t[3] || (measure === "distance" ? "m" : "s")).toLowerCase();
+      let amount = unit === "m" ? Math.round(Number(t[2])) : unit === "min" ? Math.round(Number(t[2]) * 60) : setSec(t[2]);
+      if (!t[3] && !(amount >= 5)) amount = null; // "22.5x1" on a carry: a load, not 1 second
+      const one = { type: defaults.type || "work", ...(t[1] ? tokenLoad(t[1]) : { loadKg: null, bodyweight: Boolean(defaults.bodyweight) }), reps: null,
+        durationSec: unit === "m" ? null : amount, distanceM: unit === "m" ? amount : null, rir: t[4] != null ? Number(t[4]) : null };
+      return Array.from({ length: Number(t[5] || 1) }, () => ({ ...one }));
+    }
     if (!m) return [];
-    const load = m[1].toLowerCase();
-    const bw = load.startsWith("bw");
-    const one = { type: defaults.type || "work", loadKg: bw ? (load.length > 2 ? Number(load.slice(2)) : null) : Number(load), bodyweight: bw, reps: Number(m[2]), rir: m[3] != null ? Number(m[3]) : null };
+    const one = { type: defaults.type || "work", ...tokenLoad(m[1]), reps: Number(m[2]), rir: m[3] != null ? Number(m[3]) : null };
     return Array.from({ length: Number(m[4] || 1) }, () => ({ ...one }));
   }
   if (!s || typeof s !== "object") return [];
@@ -1525,25 +1940,36 @@ function normSet(s, defaults = {}) {
   let rir = num(s.rir ?? defaults.rir);
   if (rir == null && num(s.rpe) != null) rir = Math.max(0, 10 - num(s.rpe));
   const reps = num(s.reps ?? defaults.reps);
-  if (reps == null) return [];
-  return [{
+  const durationSec = setSec(s.durationSec ?? s.duration ?? s.timeSec ?? s.seconds ?? defaults.durationSec);
+  const dm = num(s.distanceM ?? s.meters ?? s.metres ?? defaults.distanceM);
+  const distanceM = dm != null && dm > 0 ? Math.round(dm) : null;
+  const base = {
     type: isWarmup(s) ? "warmup" : "work",
     loadKg: bwLoad ? num(loadRaw.trim().slice(2)) : num(loadRaw),
     bodyweight: Boolean(s.bodyweight ?? defaults.bodyweight) || bwLoad,
-    reps: Math.round(reps),
-    rir,
-  }];
+  };
+  if (timed) {
+    if (durationSec == null && distanceM == null && base.loadKg == null && !base.bodyweight && reps == null) return [];
+    return [{ ...base, reps: null, durationSec, distanceM, rir }];
+  }
+  if (reps == null) return durationSec != null || distanceM != null ? [{ ...base, reps: null, durationSec, distanceM, rir }] : [];
+  return [{ ...base, reps: Math.round(reps), rir }];
 }
 function normStrength(entry) {
   if (!entry || typeof entry !== "object") return null;
   const ex = (entry.exerciseId && getExercise(entry.exerciseId)) || findExercise(entry.exerciseId || entry.name, { modality: "strength" });
+  const measure = measureOf(ex);
   let sets = [];
-  if (Array.isArray(entry.sets)) sets = entry.sets.flatMap((s) => normSet(s));
-  else if (typeof entry.sets === "string") sets = entry.sets.split(/[\s,]+/).flatMap((t) => normSet(t));
+  if (Array.isArray(entry.sets)) sets = entry.sets.flatMap((s) => normSet(s, {}, measure));
+  else if (typeof entry.sets === "string") sets = entry.sets.split(/[\s,]+/).flatMap((t) => normSet(t, { bodyweight: Boolean(ex) && !usesExternalLoad(ex) }, measure));
   else {
-    const count = num(entry.sets) || (Array.isArray(entry.reps) ? entry.reps.length : 1);
-    const reps = Array.isArray(entry.reps) ? entry.reps : Array.from({ length: count }, () => entry.reps);
-    sets = reps.flatMap((r) => normSet({ reps: r }, entry));
+    // per-set lists: reps [8, 8, 7], durationSec [40, 40, 35] or distanceM [20, 20]; else `sets` copies of the entry
+    const key = ["reps", "durationSec", "distanceM"].find((k) => Array.isArray(entry[k]));
+    const list = key ? entry[key] : null;
+    const count = num(entry.sets) || 1;
+    const defaults = Object.fromEntries(Object.entries(entry).filter(([k, v]) => !Array.isArray(v) && k !== "sets"));
+    sets = Array.from({ length: list ? list.length : count }, (_, i) => (list ? { [key]: list[i] } : { reps: entry.reps }))
+      .flatMap((one) => normSet(one, defaults, measure));
   }
   return { exerciseId: ex?.id ?? (entry.exerciseId || null), name: String(entry.name || ex?.name || entry.exerciseId || ""), sets, feedback: normalizeFeedback(entry.feedback) };
 }
@@ -1574,6 +2000,7 @@ export function normalizeSession(input, { today, now } = {}) {
       result: { rounds: num(r.rounds), reps: num(r.reps), timeSec: normDurationSec(r.timeSec ?? r.time), calories: num(r.calories), completed: r.completed == null ? true : Boolean(r.completed) },
       scaled: Boolean(c.scaled), rpe: clamp(num(c.rpe), 1, 10), notes: String(c.notes || ""),
       feedback: normalizeFeedback(c.feedback),
+      items: normalizeCondItems(c.items), // CONTRACT-v4: per-movement loads actually used
     };
   });
   let run = null;
@@ -1586,11 +2013,17 @@ export function normalizeSession(input, { today, now } = {}) {
     if (pace == null && typeof r.pace === "string") pace = parseDuration(r.pace.replace(/\/km$/, ""));
     if (pace == null) pace = paceSecPerKm(distanceKm, durationSec);
     if (durationSec == null && pace && distanceKm) durationSec = Math.round(pace * distanceKm);
+    // CONTRACT-v3: a run logged in parts keeps its totals top-level (sum of the parts; pace derived; avgHr time-weighted).
+    const parts = normalizeRunParts(r.parts);
+    const tot = parts.length ? runPartsTotals(parts, { distanceKm, durationSec, avgHr: num(r.avgHr) }) : null;
     run = {
       runType: RUN_TYPES.includes(r.runType) ? r.runType : "easy",
-      distanceKm: distanceKm == null ? null : r2(distanceKm), durationSec, avgPaceSecPerKm: pace ? Math.round(pace) : null,
-      avgHr: num(r.avgHr), elevationM: num(r.elevationM), rpe: clamp(num(r.rpe), 1, 10),
+      distanceKm: tot ? tot.distanceKm : distanceKm == null ? null : r2(distanceKm),
+      durationSec: tot ? tot.durationSec : durationSec,
+      avgPaceSecPerKm: tot ? tot.avgPaceSecPerKm : pace ? Math.round(pace) : null,
+      avgHr: tot ? tot.avgHr : num(r.avgHr), elevationM: num(r.elevationM), rpe: clamp(num(r.rpe), 1, 10),
       splits: (Array.isArray(r.splits) ? r.splits : []).map((x) => (typeof x === "string" ? parseDuration(x) : num(x))).filter((x) => x != null),
+      parts,
     };
   }
   let type = SESSION_TYPES.includes(i.type) ? i.type : null;
@@ -1636,13 +2069,131 @@ export function normalizeSession(input, { today, now } = {}) {
   };
 }
 
+// ================================================================== editing a logged session (CONTRACT-v4, Agent G)
+/**
+ * Clean a logged metcon's per-movement list (Session.conditioning[].items, CONTRACT-v4):
+ * `{ exerciseId, name, reps, calories, distanceM, durationSec, loadKg, notes }` (unused fields null; a DB/KB load is
+ * per hand). Names map to catalog ids; entries with neither id nor name are dropped.
+ * @param {unknown} list
+ * @returns {{ exerciseId: string|null, name: string, reps: number|null, calories: number|null, distanceM: number|null, durationSec: number|null, loadKg: number|null, notes: string }[]}
+ */
+export function normalizeCondItems(list) {
+  return (Array.isArray(list) ? list : []).filter((x) => x && typeof x === "object").map((it) => {
+    const ex = getExercise(it.exerciseId) || (it.name ? findExercise(String(it.name)) : null) || (typeof it.exerciseId === "string" && it.exerciseId ? findExercise(it.exerciseId) : null);
+    return {
+      exerciseId: ex?.id ?? (it.exerciseId || null),
+      name: String(it.name || ex?.name || it.exerciseId || ""),
+      reps: num(it.reps), calories: num(it.calories), distanceM: num(it.distanceM), durationSec: normDurationSec(it.durationSec),
+      loadKg: num(it.loadKg ?? it.kg), notes: String(it.notes || ""),
+    };
+  }).filter((it) => it.exerciseId || it.name);
+}
+
+const FORMAT_WORDS = [
+  [/\bamrap\b|as many rounds/i, "AMRAP"], [/\bemom\b|every minute/i, "EMOM"], [/\btabata\b/i, "TABATA"], [/\bchipper\b/i, "CHIPPER"],
+  [/\brounds? for time\b|\brft\b/i, "RFT"], [/\bfor time\b/i, "FOR_TIME"], [/\bintervals?\b/i, "INTERVALS"],
+];
+/**
+ * The conditioning format a text names ("16 min AMRAP: …" → "AMRAP", "Handstand + power EMOM" → "EMOM"), the first
+ * match in the order AMRAP, EMOM, TABATA, CHIPPER, RFT, FOR_TIME, INTERVALS; null when none. Used for sessions whose
+ * `format` is missing (shown from the description) and to rename a title that names the old format.
+ * @param {unknown} text
+ * @returns {string|null}
+ */
+export function inferCondFormat(text) {
+  const t = String(text ?? "");
+  return FORMAT_WORDS.find(([re]) => re.test(t))?.[1] ?? null;
+}
+
+/** A metcon description with a new shape ("12 min EMOM: 3 Hang power clean…" → "16 min AMRAP: 3 Hang power clean…"). */
+function reshapeDescription(desc, { format, minutes, timeCapMin, items }) {
+  const d = String(desc || "").trim();
+  const colon = d.indexOf(":");
+  const head = colon >= 0 ? d.slice(0, colon) : d;
+  const isShape = head.length > 0 && head.length <= 60 && (Boolean(inferCondFormat(head)) || /^\s*\d+\s*-?\s*min\b/i.test(head));
+  const old = isShape ? head : "";
+  const shape = condShape({
+    format,
+    minutes: num(minutes) ?? num(/(\d+)\s*-?\s*min/i.exec(old.replace(/cap\s*\d+\s*min/i, ""))?.[1]),
+    timeCapMin: num(timeCapMin) ?? num(/cap\s*(\d+)/i.exec(old)?.[1]),
+    rounds: num(/(\d+)\s*rounds/i.exec(old)?.[1]),
+  });
+  const body = isShape ? (colon >= 0 ? d.slice(colon + 1).trim() : "") : d;
+  if (body) return `${shape}: ${body}`;
+  return Array.isArray(items) && items.length ? condDescription({ format, minutes: num(minutes), timeCapMin: num(timeCapMin), items }) : shape;
+}
+
+/**
+ * Apply a partial edit to a logged Session (the update_session tool) with patch semantics: only the fields sent
+ * change. Top-level fields replace, except `run` (merged field by field) and `conditioning` (merged into the logged
+ * metcons by position: each sent field replaces, `result` merges field by field, `items` replaces that metcon's
+ * movements; `[]` removes the metcons). Metcon entries may carry `minutes` / `timeCapMin` (not stored): when the
+ * format, minutes or cap change and no new description is sent, the description's shape follows ("12 min EMOM: …" →
+ * "16 min AMRAP: …"); when the format is set and no title is sent, a title naming another format is renamed with it
+ * ("Handstand + power EMOM" → "Handstand + power AMRAP"). The result is not normalized (run normalizeSession next).
+ * @param {object} existing the stored Session
+ * @param {object} patch Session-named fields (tool aliases already mapped)
+ * @returns {{ session: object, changes: string[] }} the merged session and plain-words notes on derived changes
+ */
+export function mergeSessionPatch(existing, patch) {
+  const base = existing && typeof existing === "object" ? existing : {};
+  const p = patch && typeof patch === "object" ? patch : {};
+  const out = { ...base };
+  const changes = [];
+  for (const [k, v] of Object.entries(p)) if (v !== undefined && k !== "run" && k !== "conditioning") out[k] = v;
+  if (p.run !== undefined) out.run = p.run && typeof p.run === "object" && base.run && typeof base.run === "object" ? { ...base.run, ...p.run } : p.run ?? null;
+  const fmtOf = (f) => { const x = String(f || "").trim().toUpperCase().replace(/[\s-]+/g, "_"); return x || null; };
+  let setFormat = null;
+  if (p.conditioning !== undefined) {
+    const list = Array.isArray(p.conditioning) ? p.conditioning : [];
+    const old = Array.isArray(base.conditioning) ? base.conditioning : [];
+    const merged = list.length ? old.map((c) => (c && typeof c === "object" ? { ...c } : c)) : [];
+    list.forEach((c, i) => {
+      if (!c || typeof c !== "object") return;
+      const prev = old[i] && typeof old[i] === "object" ? old[i] : {};
+      const { result, items, minutes, timeCapMin, ...rest } = c;
+      const entry = { ...prev };
+      for (const [k, v] of Object.entries(rest)) if (v !== undefined) entry[k] = v;
+      entry.result = { ...(prev.result && typeof prev.result === "object" ? prev.result : {}), ...(result && typeof result === "object" ? result : {}) };
+      if (items !== undefined) entry.items = items;
+      const oldFmt = fmtOf(prev.format) || inferCondFormat(prev.description);
+      const newFmt = rest.format !== undefined ? fmtOf(rest.format) : oldFmt;
+      if (rest.format !== undefined) {
+        entry.format = newFmt;
+        if (newFmt && !setFormat) setFormat = newFmt;
+      }
+      const reshaped = (rest.format !== undefined && newFmt !== oldFmt) || num(minutes) != null || num(timeCapMin) != null;
+      if (rest.description === undefined && reshaped) {
+        entry.description = reshapeDescription(prev.description, { format: newFmt, minutes, timeCapMin, items: normalizeCondItems(entry.items) });
+        changes.push(`metcon ${i + 1} description → "${entry.description.slice(0, 80)}"`);
+      }
+      const kept = ["rounds", "reps", "timeSec", "calories"].filter((k) => entry.result[k] != null && !(result && k in result));
+      if (rest.format !== undefined && newFmt !== oldFmt && kept.length) {
+        changes.push(`metcon ${i + 1} result kept (${kept.map((k) => `${k} ${entry.result[k]}`).join(", ")}): send rounds/reps/timeSec if that is not the ${newFmt} score`);
+      }
+      merged[i] = entry;
+    });
+    out.conditioning = merged.filter((c) => c && typeof c === "object");
+  }
+  const title = String(base.title || "");
+  const titleFmt = inferCondFormat(title);
+  if (p.title === undefined && setFormat && titleFmt && titleFmt !== setFormat) {
+    const word = FORMAT_WORDS.find(([, f]) => f === titleFmt)[0];
+    const label = setFormat === "AMRAP" || setFormat === "EMOM" ? setFormat : COND_LABEL[setFormat] || setFormat;
+    out.title = title.replace(word, label);
+    changes.push(`title "${title}" → "${out.title}"`);
+  }
+  return { session: out, changes };
+}
+
 // ================================================================== logging a planned workout
-const LOADING_GROUPS = new Set(["free_weights", "machines"]);
-/** True when an exercise needs no external load (pull-up, push-up, dip…): no free-weight or machine equipment. */
+/**
+ * True when an exercise needs no external load (pull-up, push-up, dip, plank…): no free-weight, machine or load-tool
+ * (sandbag, sled, medicine / wall / slam ball) equipment (catalog.usesExternalLoad).
+ */
 function isBodyweightExercise(ex) {
   if (!ex) return false;
-  const ids = [...(ex.equipment?.all || []), ...(ex.equipment?.any || [])];
-  return !ids.some((id) => LOADING_GROUPS.has(EQUIPMENT[id]?.group));
+  return !usesExternalLoad(ex);
 }
 /** Per-set rep prefill from a target ("9/9/8", "8", "8-12" → bottom, "AMRAP" → null). */
 function repsPerSet(targetReps, prescribed, n) {
@@ -1662,8 +2213,8 @@ function plannedRunKm(b, easy) {
   return km;
 }
 const COND_LABEL = { AMRAP: "AMRAP", EMOM: "EMOM", FOR_TIME: "For time", RFT: "Rounds for time", INTERVALS: "Intervals", TABATA: "Tabata", CHIPPER: "Chipper" };
-/** One-line description of a planned conditioning block: "12 min AMRAP: 10 Wall Ball Shot, 15 cal Row". */
-function condDescription(b) {
+/** The shape part of a conditioning description: "12 min AMRAP", "3 rounds for time (cap 15 min)". */
+function condShape(b) {
   const label = COND_LABEL[b.format] || String(b.format || "Conditioning");
   const minutes = num(b.minutes), rounds = num(b.rounds), cap = num(b.timeCapMin), work = num(b.workSec), rest = num(b.restSec);
   let shape = label;
@@ -1672,12 +2223,22 @@ function condDescription(b) {
   else if (work) shape = `${label} ${rounds ? `${rounds} × ` : ""}${work} s on / ${rest || 0} s off`;
   else if (minutes) shape = `${minutes} min ${label}`;
   if (cap) shape += ` (cap ${cap} min)`;
-  shape = shape[0].toUpperCase() + shape.slice(1);
-  const items = (b.items || []).filter(Boolean).map((it) => {
+  return shape[0].toUpperCase() + shape.slice(1);
+}
+/**
+ * One-line description of a planned conditioning block: "12 min AMRAP: 10 Wall Ball Shot, 15 cal Row"; a planned
+ * item load shows per hand for pairs ("8 Dumbbell Thruster @ 2×17.5 kg"; `loads` = condItemLoads results, for the
+ * count). The loads the sheet logs live in conditioning[].items (CONTRACT-v4).
+ */
+function condDescription(b, loads = null) {
+  const shape = condShape(b);
+  const items = (b.items || []).map((it, i) => {
+    if (!it) return "";
     const name = it.name || getExercise(it.exerciseId)?.name || it.exerciseId || "";
     const amt = [num(it.reps) ? String(num(it.reps)) : null, num(it.calories) ? `${num(it.calories)} cal` : null,
       num(it.distanceM) ? `${num(it.distanceM)} m` : null, num(it.durationSec) ? `${num(it.durationSec)} s` : null].filter(Boolean).join(" ");
-    return [amt, name, num(it.loadKg) ? `@ ${num(it.loadKg)} kg` : null].filter(Boolean).join(" ");
+    const kg = num(it.loadKg) ? `@ ${kgText(num(it.loadKg), loads?.[i]?.count ?? 1, true)}` : null;
+    return [amt, name, kg].filter(Boolean).join(" ");
   }).filter(Boolean);
   return items.length ? `${shape}: ${items.join(", ")}` : shape;
 }
@@ -1685,7 +2246,8 @@ function condDescription(b) {
 /**
  * Prefilled Session draft for logging a planned Workout (the Plan tab's "Mark as done").
  * Strength items become exercises with `sets` work sets at the nextTarget load (else the planned loadKg) and
- * reps (per set for "9/9/8", the bottom of a range, null for AMRAP) @ targetRir; run blocks become one `run`
+ * reps (per set for "9/9/8", the bottom of a range, null for AMRAP) @ targetRir; time / distance items (carries,
+ * holds, sleds) get `reps: null` and `durationSec` / `distanceM` per set instead, and `target.measure`; run blocks become one `run`
  * (summed distance incl. warm-up / cool-down / jog recoveries at easy pace, estimated duration, the main block's
  * runType and target rpe); conditioning blocks become
  * entries with a generated description, an empty result and rpe = targetRpe. Warm-up / cool-down / mobility
@@ -1706,11 +2268,24 @@ export function sessionFromWorkout(workout, { sessions = [], today, planId = nul
     for (const it of Array.isArray(b.items) ? b.items : []) {
       if (!it || (!it.exerciseId && !it.name)) continue;
       const ex = getExercise(it.exerciseId) || findExercise(it.name);
-      const t = nextTarget(sessions, it, { today: day });
+      const t = nextTarget(sessions, it, { today: day, profile, locationId: w.locationId });
       const n = Math.max(1, Math.trunc(num(it.sets) || 1));
       const loadKg = num(t?.loadKg) ?? num(it.loadKg);
       const rir = it.targetRir == null || it.targetRir === "" ? null : parseTargetRir(it.targetRir);
       const bodyweight = isBodyweightExercise(ex);
+      const measure = itemMeasure(it, ex || undefined);
+      if (measure === "time" || measure === "distance") {
+        // seconds / metres per set (carries, holds, sled work), never reps; the target's amount, else the plan's
+        const durationSec = measure === "time" ? num(t?.durationSec) ?? num(it.durationSec) : null;
+        const distanceM = measure === "distance" ? num(t?.distanceM) ?? num(it.distanceM) : null;
+        strength.push({
+          exerciseId: ex?.id ?? it.exerciseId ?? null,
+          name: String(it.name || ex?.name || it.exerciseId || ""),
+          sets: Array.from({ length: n }, () => ({ type: "work", loadKg, bodyweight, reps: null, durationSec, distanceM, rir })),
+          target: { sets: n, reps: "", measure, durationSec, distanceM, targetRir: rir, loadKg, nextReps: null, note: t?.note || "", reason: t?.reason || null, restSec: num(it.restSec), everySec: num(it.everySec), heavy: it.heavy === true },
+        });
+        continue;
+      }
       strength.push({
         exerciseId: ex?.id ?? it.exerciseId ?? null,
         name: String(it.name || ex?.name || it.exerciseId || ""),
@@ -1729,25 +2304,50 @@ export function sessionFromWorkout(workout, { sessions = [], today, planId = nul
     const segs = Array.isArray(main.segments) ? main.segments : [];
     const rpe = segs.map((x) => num(x?.target?.rpe)).find((x) => x != null) ?? null;
     const pace = segs.map((x) => x?.target?.paceSecPerKm).find((x) => Array.isArray(x) && x.length) ?? null;
+    // CONTRACT-v3: prefill the parts (warm-up / segments / strides / cool-down) when the plan has more than one.
+    const planned = runs.flatMap((b) => plannedRunParts(b, { easyPaceSecPerKm: easy, profile }));
+    const parts = planned.length > 1 ? planned : [];
+    const tot = parts.length ? runPartsTotals(parts) : null;
+    const dKm = tot?.distanceKm ?? (km > 0 ? r2(km) : null);
+    const dSec = tot?.durationSec ?? (sec > 0 ? sec : null);
     run = {
       runType: RUN_TYPES.includes(main.runType) ? main.runType : "easy",
-      distanceKm: km > 0 ? r2(km) : null,
-      durationSec: sec > 0 ? sec : null,
-      avgPaceSecPerKm: km > 0 && sec > 0 ? Math.round(sec / km) : null,
-      avgHr: null, elevationM: null, rpe: clamp(rpe, 1, 10), splits: [],
-      target: { distanceKm: km > 0 ? r2(km) : null, durationSec: sec > 0 ? sec : null, paceSecPerKm: pace, rpe, segments: segs.length },
+      distanceKm: dKm,
+      durationSec: dSec,
+      avgPaceSecPerKm: dKm > 0 && dSec > 0 ? Math.round(dSec / dKm) : null,
+      avgHr: null, elevationM: null, rpe: clamp(rpe, 1, 10), splits: [], parts,
+      target: { distanceKm: dKm, durationSec: dSec, paceSecPerKm: pace, rpe, segments: segs.length, hrZone: segs.map((x) => parseHrZone(x?.target?.hrZone)).find((z) => typeof z === "number") ?? null },
     };
   }
 
-  const conditioning = blocks.filter((x) => x.kind === "conditioning").map((b) => ({
-    format: COND_FORMATS.includes(b.format) ? b.format : null,
-    description: condDescription(b),
-    result: { rounds: null, reps: null, timeSec: null, calories: null, completed: true },
-    scaled: false,
-    rpe: clamp(num(b.targetRpe), 1, 10),
-    notes: "",
-    target: { minutes: num(b.minutes), rounds: num(b.rounds), timeCapMin: num(b.timeCapMin), targetRpe: num(b.targetRpe), scaling: textOf(b.scaling) },
-  }));
+  const conditioning = blocks.filter((x) => x.kind === "conditioning").map((b) => {
+    // CONTRACT-v4 (Agent E): per-movement loads (the plan's loadKg, else the owner's load from history, else Rx);
+    // each item carries a `target` { rxKg, advKg, count, rxNote, tier } for the live sheet (normalizeSession drops it)
+    const its = (Array.isArray(b.items) ? b.items : []).filter(Boolean);
+    const loads = its.map((it) => condItemLoads(it, { workout: w, block: b, profile, sessions, today: day }));
+    return {
+      format: COND_FORMATS.includes(b.format) ? b.format : null,
+      description: condDescription({ ...b, items: its }, loads),
+      result: { rounds: null, reps: null, timeSec: null, calories: null, completed: true },
+      scaled: false,
+      rpe: clamp(num(b.targetRpe), 1, 10),
+      notes: "",
+      items: its.map((it, i) => {
+        const ex = getExercise(it.exerciseId);
+        const l = loads[i];
+        return {
+          exerciseId: ex?.id ?? it.exerciseId ?? null, name: String(it.name || ex?.name || it.exerciseId || ""),
+          reps: num(it.reps), calories: num(it.calories), distanceM: num(it.distanceM), durationSec: num(it.durationSec),
+          loadKg: l.loadKg ?? null, notes: "",
+          target: {
+            rxKg: it.rxKg !== undefined ? num(it.rxKg) : l.rxKg, advKg: it.advKg !== undefined ? num(it.advKg) : l.advKg,
+            count: l.count, rxNote: it.rxNote || l.rxNote || null, tier: it.tier || l.tier || null,
+          },
+        };
+      }),
+      target: { minutes: num(b.minutes), rounds: num(b.rounds), timeCapMin: num(b.timeCapMin), targetRpe: num(b.targetRpe), scaling: textOf(b.scaling) },
+    };
+  });
 
   const kinds = [strength.length && "strength", run && "run", conditioning.length && "conditioning"].filter(Boolean);
   const type = SESSION_TYPES.includes(w.type) ? w.type : kinds.length > 1 ? "hybrid" : kinds[0] || "other";
@@ -1853,7 +2453,8 @@ export function liveProgress(live) {
 }
 
 /**
- * Session input (normalizeSession shape) from a live workout draft. Only ticked work is logged: done sets,
+ * Session input (normalizeSession shape) from a live workout draft. Only ticked work is logged: done sets (with reps,
+ * or durationSec / distanceM for a live exercise whose `measure` is "time" / "distance": then reps is null),
  * and the run / conditioning blocks marked done. Status is "done" when everything was ticked, else "partial".
  * Duration: the explicit `durationMin`, else the elapsed time since `startedAt` (when 5-300 min), else the
  * planned estimate.
@@ -1869,22 +2470,31 @@ export function liveSessionInput(live, { now } = {}) {
   const strength = (Array.isArray(l.strength) ? l.strength : []).map((e) => ({
     exerciseId: e?.exerciseId ?? null,
     name: String(e?.name || ""),
-    sets: (Array.isArray(e?.sets) ? e.sets : []).filter((s) => s?.done && num(s.reps) != null).map((s) => {
+    sets: (Array.isArray(e?.sets) ? e.sets : []).filter((s) => s?.done && (num(s.reps) != null || num(s.durationSec) != null || num(s.distanceM) != null)).map((s) => {
       const loadKg = num(s.loadKg);
-      return { type: "work", loadKg, bodyweight: loadKg == null || Boolean(s.bodyweight), reps: Math.trunc(num(s.reps)), rir: num(s.rir) };
+      const base = { type: "work", loadKg, bodyweight: loadKg == null || Boolean(s.bodyweight) };
+      // time / distance sets (carries, holds, sleds): seconds or metres, reps null
+      if (num(s.reps) == null || ["time", "distance"].includes(e?.measure)) {
+        return { ...base, reps: null, durationSec: num(s.durationSec), distanceM: num(s.distanceM), rir: num(s.rir) };
+      }
+      return { ...base, reps: Math.trunc(num(s.reps)), rir: num(s.rir) };
     }),
     feedback: normalizeFeedback(e?.feedback),
   })).filter((e) => e.sets.length);
   const r = l.run && l.run.done ? l.run : null;
+  // CONTRACT-v3: a run logged in 2+ parts takes its totals from them.
+  const runParts = r && Array.isArray(r.parts) && r.parts.length > 1 ? normalizeRunParts(r.parts) : [];
+  const runTot = runParts.length ? runPartsTotals(runParts, { avgHr: num(r.avgHr) }) : null;
   const run = r ? {
     runType: r.runType || "easy",
-    distanceKm: num(r.distanceKm),
-    durationSec: num(r.durationSec),
-    avgPaceSecPerKm: num(r.distanceKm) && num(r.durationSec) ? paceSecPerKm(num(r.distanceKm), num(r.durationSec)) : null,
-    avgHr: num(r.avgHr),
+    distanceKm: runTot ? runTot.distanceKm : num(r.distanceKm),
+    durationSec: runTot ? runTot.durationSec : num(r.durationSec),
+    avgPaceSecPerKm: runTot ? runTot.avgPaceSecPerKm : num(r.distanceKm) && num(r.durationSec) ? paceSecPerKm(num(r.distanceKm), num(r.durationSec)) : null,
+    avgHr: runTot ? runTot.avgHr : num(r.avgHr),
     elevationM: null,
     rpe: num(r.rpe),
     splits: [],
+    parts: runParts,
   } : null;
   const conditioning = (Array.isArray(l.conditioning) ? l.conditioning : []).filter((c) => c?.done).map((c) => ({
     format: c.format ?? null,
@@ -1897,6 +2507,7 @@ export function liveSessionInput(live, { now } = {}) {
     rpe: num(c.rpe),
     notes: String(c.notes || ""),
     feedback: normalizeFeedback(c.feedback),
+    items: normalizeCondItems(c.items), // CONTRACT-v4: the loads used, from the sheet's per-movement steppers
   }));
   return {
     date: l.date,
@@ -1916,4 +2527,286 @@ export function liveSessionInput(live, { now } = {}) {
     conditioning,
     createdBy: "manual",
   };
+}
+
+// ================================================================== run parts & heart rate (CONTRACT-v3, Agent C)
+/** RunPart.kind values (CONTRACT-v3). */
+export const RUN_PART_KINDS = Object.freeze(["warmup", "run", "strides", "interval", "recovery", "cooldown", "other"]);
+/** Default label per RunPart.kind. */
+export const RUN_PART_LABELS = Object.freeze({ warmup: "Warm-up", run: "Run", strides: "Strides", interval: "Intervals", recovery: "Recovery", cooldown: "Cool-down", other: "Other" });
+const PART_KIND_SYNONYMS = [
+  [/^warm/i, "warmup"], [/^cool/i, "cooldown"], [/^stride/i, "strides"], [/^(interval|rep|repeat|hill|surge|sprint)/i, "interval"],
+  [/^(recover|rest|walk|jog|float)/i, "recovery"], [/^(run|easy|main|steady|tempo|threshold|long|continuous)/i, "run"],
+];
+
+function partKind(v) {
+  const s = String(v ?? "").trim();
+  if (RUN_PART_KINDS.includes(s)) return s;
+  return PART_KIND_SYNONYMS.find(([re]) => re.test(s))?.[1] ?? (s ? "other" : "run");
+}
+
+/**
+ * Clean a list of run parts (CONTRACT-v3 RunPart): kind synonyms ("warm-up", "stride", "easy") → RUN_PART_KINDS,
+ * default labels, distance from distanceKm / distanceM, duration from seconds or "19:52", pace (given or derived),
+ * avgHr. Parts with nothing in them are dropped.
+ * @param {unknown} parts
+ * @returns {Array<{label: string, kind: string, reps: number|null, distanceKm: number|null, durationSec: number|null,
+ *   avgPaceSecPerKm: number|null, avgHr: number|null, notes: string}>}
+ */
+export function normalizeRunParts(parts) {
+  if (!Array.isArray(parts)) return [];
+  return parts.filter((p) => p && typeof p === "object").map((p) => {
+    const kind = partKind(p.kind ?? p.label);
+    const distanceKm = num(p.distanceKm) ?? (num(p.distanceM) != null ? num(p.distanceM) / 1000 : null);
+    const durationSec = normDurationSec(p.durationSec ?? p.duration ?? p.time);
+    let pace = typeof p.avgPaceSecPerKm === "string" ? parseDuration(p.avgPaceSecPerKm.replace(/\/km$/, "")) : num(p.avgPaceSecPerKm);
+    if (pace == null) pace = paceSecPerKm(distanceKm, durationSec);
+    const reps = num(p.reps);
+    const hr = num(p.avgHr);
+    return {
+      label: String(p.label || "").trim().slice(0, 40) || RUN_PART_LABELS[kind],
+      kind,
+      reps: reps != null && reps >= 1 ? Math.round(reps) : null,
+      distanceKm: distanceKm != null && distanceKm > 0 ? r2(distanceKm) : null,
+      durationSec: durationSec != null && durationSec > 0 ? durationSec : null,
+      avgPaceSecPerKm: pace > 0 ? Math.round(pace) : null,
+      avgHr: hr != null && hr > 0 ? Math.round(hr) : null,
+      notes: String(p.notes || "").trim().slice(0, 200),
+    };
+  }).filter((p) => p.distanceKm != null || p.durationSec != null || p.reps != null || p.avgHr != null || p.notes);
+}
+
+/**
+ * Whole-run totals from its parts (CONTRACT-v3): distance and time are the sum of the parts; when a part lacks one
+ * (e.g. strides logged without a time) a larger top-level value (the watch total) is kept instead of the partial
+ * sum. Pace is derived from the totals. avgHr is the time-weighted mean of the parts with HR and time; when some
+ * timed parts have no HR, a given top-level avgHr wins over the partial mean.
+ * @param {object[]} parts normalized RunParts
+ * @param {{ distanceKm?: number|null, durationSec?: number|null, avgHr?: number|null }} [top] top-level values
+ * @returns {{ distanceKm: number|null, durationSec: number|null, avgPaceSecPerKm: number|null, avgHr: number|null }}
+ */
+export function runPartsTotals(parts, top = {}) {
+  const list = Array.isArray(parts) ? parts.filter(Boolean) : [];
+  const sum = (key) => {
+    const vals = list.map((p) => num(p[key])).filter((v) => v != null && v > 0);
+    const s = vals.reduce((a, b) => a + b, 0);
+    const topV = num(top?.[key]);
+    if (!vals.length) return topV;
+    if (vals.length < list.length && topV != null && topV > s) return topV;
+    return s;
+  };
+  const km = sum("distanceKm");
+  const sec = sum("durationSec");
+  const timed = list.filter((p) => num(p.durationSec) > 0);
+  const withHr = timed.filter((p) => num(p.avgHr) > 0);
+  let hr = num(top?.avgHr);
+  if (withHr.length && (withHr.length === timed.length || hr == null)) {
+    hr = withHr.reduce((a, p) => a + num(p.avgHr) * num(p.durationSec), 0) / withHr.reduce((a, p) => a + num(p.durationSec), 0);
+  } else if (!timed.length && hr == null) {
+    const hrs = list.map((p) => num(p.avgHr)).filter((v) => v > 0);
+    if (hrs.length) hr = hrs.reduce((a, b) => a + b, 0) / hrs.length;
+  }
+  const distanceKm = km > 0 ? r2(km) : null;
+  const durationSec = sec > 0 ? Math.round(sec) : null;
+  return { distanceKm, durationSec, avgPaceSecPerKm: paceSecPerKm(distanceKm, durationSec), avgHr: hr > 0 ? Math.round(hr) : null };
+}
+
+/**
+ * Heart-rate zone table (CONTRACT-v3). The model sets target.hrZone (1-5, "R" for strides); the app turns it into
+ * bpm. From LTHR: Friel's run zones as % of lactate-threshold HR (Z1 < 85 %, shown from 75 %; Z2 85-89; Z3 90-94;
+ * Z4 = Friel 4 + 5a, 95-102, since threshold/tempo sits at LTHR; Z5 = Friel 5b, 103-106). From max HR: the %HRmax
+ * column of knowledge/plan.js §4.1 (Z1 55-72, Z2 65-79, Z3 80-87, Z4 88-92, Z5 95-100).
+ */
+export const HR_ZONE_PCT = Object.freeze({
+  lthr: Object.freeze({ 1: [0.75, 0.84], 2: [0.85, 0.89], 3: [0.9, 0.94], 4: [0.95, 1.02], 5: [1.03, 1.06] }),
+  maxHr: Object.freeze({ 1: [0.55, 0.72], 2: [0.65, 0.79], 3: [0.8, 0.87], 4: [0.88, 0.92], 5: [0.95, 1.0] }),
+});
+/** Plausible bpm bounds for the profile HR fields; values outside are ignored. */
+export const HR_BOUNDS = Object.freeze({ maxHr: Object.freeze([120, 230]), lthr: Object.freeze([100, 215]), restingHr: Object.freeze([30, 110]) });
+const BETA_BLOCKER = /beta[\s-]?block/i;
+
+/**
+ * Parse a plan hrZone: 1-5 (numbers, "2", "Z2", "zone 2"; 5a/5b/5c → 5) or "R" (strides, sprints).
+ * @param {unknown} z
+ * @returns {1|2|3|4|5|"R"|null}
+ */
+export function parseHrZone(z) {
+  if (z == null || z === "") return null;
+  if (typeof z === "number") return Number.isInteger(z) && z >= 1 && z <= 5 ? z : null;
+  const s = String(z).trim().toLowerCase().replace(/^(zone|z)\s*/, "");
+  if (s === "r" || s === "rep" || s === "repetition") return "R";
+  const m = /^([1-5])[abc]?$/.exec(s);
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * The owner's heart-rate basis from profile.experience.running: LTHR wins over max HR (values outside HR_BOUNDS
+ * are ignored). None when the screening notes or medications mention beta-blockers (RPE only).
+ * @param {object} profile
+ * @returns {{ basis: "lthr"|"maxHr", bpm: number } | null}
+ */
+export function hrBasis(profile) {
+  const run = profile?.experience?.running;
+  const scr = profile?.screening;
+  if (BETA_BLOCKER.test(`${scr?.notes ?? ""} ${typeof scr?.answers?.medications === "string" ? scr.answers.medications : ""}`)) return null;
+  const ok = (k) => { const v = num(run?.[k]); return v != null && v >= HR_BOUNDS[k][0] && v <= HR_BOUNDS[k][1] ? Math.round(v) : null; };
+  const lthr = ok("lthr");
+  if (lthr) return { basis: "lthr", bpm: lthr };
+  const max = ok("maxHr");
+  return max ? { basis: "maxHr", bpm: max } : null;
+}
+
+/**
+ * bpm range of a heart-rate zone for this owner (HR_ZONE_PCT): from LTHR when known, else from max HR, else null.
+ * "R" (strides) and unknown zones give null: too short for HR, run them by feel.
+ * @param {unknown} zone plan hrZone (see parseHrZone)
+ * @param {object} profile
+ * @returns {{ zone: number, lo: number, hi: number, basis: "lthr"|"maxHr" } | null}
+ */
+export function hrZoneBpm(zone, profile) {
+  const z = parseHrZone(zone);
+  const b = hrBasis(profile);
+  if (typeof z !== "number" || !b) return null;
+  const [plo, phi] = HR_ZONE_PCT[b.basis][z];
+  return { zone: z, lo: Math.round(plo * b.bpm), hi: Math.round(phi * b.bpm), basis: b.basis };
+}
+
+/** A rep too short for heart rate to settle (strides, sprints: ≤ 400 m, or ≤ 60 s without a distance). */
+function shortRep(seg) {
+  const d = num(seg?.distanceM), t = num(seg?.durationSec);
+  return (d != null && d > 0 && d <= 400) || (!(d > 0) && t != null && t > 0 && t <= 60);
+}
+
+/**
+ * Heart-rate guidance for one planned run segment: bpm when the zone and the owner's HR basis are known; "by feel"
+ * for strides and short reps (zone "R", ≤ 400 m, ≤ 60 s) whatever the zone.
+ * @param {object} seg plan run Segment
+ * @param {object} profile
+ * @returns {{ zone: number|"R"|null, lo: number|null, hi: number|null, basis: string|null, byFeel: boolean, text: string } | null}
+ *   text: "HR 128-142 bpm" | "by feel" | "" (a zone but no bpm basis); null when there is no zone and no short rep
+ */
+export function segmentHr(seg, profile) {
+  const zone = parseHrZone(seg?.target?.hrZone);
+  if (zone === "R" || shortRep(seg)) return { zone, lo: null, hi: null, basis: null, byFeel: true, text: "by feel" };
+  if (zone == null) return null;
+  const b = hrZoneBpm(zone, profile);
+  return b ? { zone, lo: b.lo, hi: b.hi, basis: b.basis, byFeel: false, text: `HR ${b.lo}-${b.hi} bpm` } : { zone, lo: null, hi: null, basis: null, byFeel: false, text: "" };
+}
+
+/**
+ * Zone-2 (easy) bpm for a run block's warm-up / cool-down, only when its segments carry zones (no zones = an
+ * RPE-only plan, e.g. beta-blockers).
+ * @param {object} b plan run Block
+ * @param {object} profile
+ * @returns {{ zone: number, lo: number, hi: number, basis: string } | null}
+ */
+export function easyHrBpm(b, profile) {
+  const segs = Array.isArray(b?.segments) ? b.segments : [];
+  const zoned = segs.some((s) => typeof parseHrZone(s?.target?.hrZone) === "number");
+  return zoned ? hrZoneBpm(2, profile) : null;
+}
+
+/**
+ * HR text for a run block's warm-up / cool-down (zone 2, easy): "HR 121-147 bpm", or "" when not available.
+ * @param {object} block plan run Block
+ * @param {object} profile
+ * @returns {string}
+ */
+export function easyHrText(block, profile) {
+  const b = easyHrBpm(block, profile);
+  return b ? `HR ${b.lo}-${b.hi} bpm` : "";
+}
+
+/**
+ * Whether the plan asks for heart-rate zones somewhere in a run block but the owner has no HR basis yet (the UI
+ * then shows "Add your max HR in Settings to see bpm").
+ * @param {object} block plan run Block
+ * @param {object} profile
+ * @returns {boolean}
+ */
+export function needsHrBasis(block, profile) {
+  const segs = Array.isArray(block?.segments) ? block.segments : [];
+  return !hrBasis(profile) && segs.some((s) => typeof parseHrZone(s?.target?.hrZone) === "number");
+}
+
+function prettyRunType(t) {
+  const s = String(t || "run");
+  return `${s[0].toUpperCase()}${s.slice(1)}`;
+}
+
+/**
+ * The parts a planned run block is logged in, prefilled with the plan (CONTRACT-v3): warm-up, one part per
+ * segment (a rep segment = one part with its reps, its recoveries included), cool-down. The block's totalKm
+ * remainder (easy running the segments don't spell out) becomes an "Easy run" part when the block has only rep
+ * segments, else goes to the warm-up / cool-down, else to the last rep part (its recoveries), else to the first
+ * part. Durations are estimates (segment time, or distance × target pace, else easy pace). Each part carries a
+ * `target` { hrZone, bpm, byFeel, paceSecPerKm, rpe, text } for display (normalizeRunParts drops it).
+ * @param {object} block plan run Block
+ * @param {{ easyPaceSecPerKm?: number, profile?: object }} [opts]
+ * @returns {object[]} RunPart drafts (one part for a plain run)
+ */
+export function plannedRunParts(block, { easyPaceSecPerKm, profile = null } = {}) {
+  const b = block && typeof block === "object" ? block : {};
+  const easy = num(easyPaceSecPerKm) || num(profile?.experience?.running?.easyPaceSecPerKm) || DEFAULT_PACE;
+  const easyHr = easyHrBpm(b, profile);
+  const easyTarget = () => ({
+    hrZone: easyHr ? 2 : null, bpm: easyHr ? [easyHr.lo, easyHr.hi] : null, byFeel: false, paceSecPerKm: null, rpe: null,
+    text: easyHr ? `easy · HR ${easyHr.lo}-${easyHr.hi} bpm` : "easy",
+  });
+  const parts = [];
+  const timed = (kind, min) => ({ label: RUN_PART_LABELS[kind], kind, reps: null, distanceKm: (min * 60) / easy, durationSec: min * 60, avgHr: null, notes: "", target: easyTarget() });
+  if (num(b.warmupMin) > 0) parts.push(timed("warmup", num(b.warmupMin)));
+  const segs = (Array.isArray(b.segments) ? b.segments : []).filter((s) => s && typeof s === "object" && (num(s.distanceM) > 0 || num(s.durationSec) > 0));
+  const segParts = segs.map((s) => {
+    const n = Math.max(1, Math.round(num(s.reps) || 1));
+    const pace = paceMid(s) || easy;
+    const dist = (num(s.distanceM) || 0) / 1000;
+    const dur = num(s.durationSec) || dist * pace;
+    const rec = num(s.recoverySec) || 0;
+    const jog = (s.recoveryType ?? "jog") === "jog" ? (n * rec) / easy : 0;
+    const hr = segmentHr(s, profile);
+    const kind = n > 1 ? (b.runType === "strides" || hr?.byFeel ? "strides" : "interval") : "run";
+    const label = kind !== "run" ? RUN_PART_LABELS[kind]
+      : b.runType === "long" ? "Long run" : b.runType === "recovery" ? "Recovery run" : EASY_RUNS.has(b.runType) || !b.runType ? "Easy run" : prettyRunType(b.runType);
+    const t = s.target || {};
+    const pacePair = Array.isArray(t.paceSecPerKm) && t.paceSecPerKm.length ? t.paceSecPerKm.map(num).filter(Boolean) : null;
+    const amount = num(s.distanceM) ? (n > 1 || num(s.distanceM) < 1000 ? `${num(s.distanceM)} m` : `${r2(dist)} km`) : formatDuration(num(s.durationSec));
+    const text = [
+      `${n > 1 ? `${n} × ` : ""}${amount}`,
+      pacePair?.length ? `${pacePair.map((x) => formatPace(x).replace("/km", "")).join("-")}/km` : null,
+      typeof hr?.zone === "number" ? `Z${hr.zone}` : null,
+      hr?.text || null,
+      num(t.rpe) ? `RPE ${num(t.rpe)}` : null,
+    ].filter(Boolean).join(" · ");
+    return {
+      label, kind, reps: n > 1 ? n : null,
+      distanceKm: n * (dist || dur / pace) + jog,
+      durationSec: n * (dur + rec),
+      avgHr: null, notes: "",
+      target: { hrZone: hr?.zone ?? null, bpm: hr?.lo != null ? [hr.lo, hr.hi] : null, byFeel: Boolean(hr?.byFeel), paceSecPerKm: pacePair?.length ? pacePair : null, rpe: num(t.rpe), text },
+    };
+  });
+  parts.push(...segParts);
+  if (num(b.cooldownMin) > 0) parts.push(timed("cooldown", num(b.cooldownMin)));
+  const total = num(b.totalKm);
+  const have = parts.reduce((a, p) => a + p.distanceKm, 0);
+  const rest = total > 0 ? total - have : 0;
+  if (!parts.length && total > 0) {
+    parts.push({ label: b.runType === "long" ? "Long run" : RUN_PART_LABELS.run, kind: "run", reps: null, distanceKm: total, durationSec: total * easy, avgHr: null, notes: "", target: easyTarget() });
+  } else if (rest > 0.05) {
+    const sec = rest * easy;
+    const easyParts = parts.filter((p) => p.kind === "warmup" || p.kind === "cooldown");
+    if (segParts.length && segParts.every((p) => p.reps)) {
+      const at = parts.findIndex((p) => p.reps);
+      parts.splice(at, 0, { label: "Easy run", kind: "run", reps: null, distanceKm: rest, durationSec: sec, avgHr: null, notes: "", target: easyTarget() });
+    } else if (easyParts.length) {
+      const w = easyParts.reduce((a, p) => a + p.durationSec, 0);
+      for (const p of easyParts) { p.distanceKm += (rest * p.durationSec) / w; p.durationSec += (sec * p.durationSec) / w; }
+    } else {
+      const p = [...segParts].reverse().find((x) => x.reps) || parts[0];
+      p.distanceKm += rest;
+      p.durationSec += sec;
+    }
+  }
+  return parts.map((p) => ({ ...p, distanceKm: p.distanceKm > 0 ? r2(p.distanceKm) : null, durationSec: p.durationSec > 0 ? Math.round(p.durationSec) : null }));
 }

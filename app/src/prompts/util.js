@@ -1,5 +1,8 @@
 // Shared, deterministic helpers for prompt building (owner: Agent B).
-// Pure functions only: no I/O, no platform calls, no imports of other agents' modules.
+// Pure functions only: no I/O, no platform calls; the only import is the pure catalog (exercise measures).
+
+import { measureOf } from "../catalog.js";
+import { condItemsPromptText } from "../metcon.js"; // pure: metcon loads (CONTRACT-v4)
 
 const encoder = typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
 
@@ -200,13 +203,29 @@ export function fmtNum(n) {
   return String(Math.round(x * 100) / 100);
 }
 
+/** One set's amount: reps, or "40s" / "20m" for time / distance sets ("?s" / "?m" when not logged). */
+function setAmountText(s, measure) {
+  const sec = Number(s.durationSec) > 0 ? Number(s.durationSec) : null;
+  const dist = Number(s.distanceM) > 0 ? Number(s.distanceM) : null;
+  if (measure === "reps" && s.reps !== null && s.reps !== undefined) return s.reps;
+  if (measure === "distance" && dist !== null) return `${dist}m`;
+  if (sec !== null) return `${sec}s`;
+  if (dist !== null) return `${dist}m`;
+  if (measure === "time") return "?s";
+  if (measure === "distance") return "?m";
+  return s.reps ?? "?";
+}
+
 /**
  * Compact text for a list of strength sets: work sets grouped by load,
  * e.g. "100×5,5,4 RIR 2/1/0" or "BW×12,10". Warm-ups are skipped unless no work sets exist.
- * @param {Array<{type?: string, loadKg?: number|null, bodyweight?: boolean, reps?: number, rir?: number|null}>} sets
+ * Time / distance sets (carries, holds, sleds) show seconds / metres: "24×40s,40s", "100×20m"; an old reps-only set
+ * of a time / distance exercise shows "?s" / "?m" (its reps are never read as the amount).
+ * @param {Array<{type?: string, loadKg?: number|null, bodyweight?: boolean, reps?: number, rir?: number|null, durationSec?: number|null, distanceM?: number|null}>} sets
+ * @param {"reps"|"time"|"distance"|"calories"} [measure] the exercise's measure (catalog.measureOf)
  * @returns {string}
  */
-export function fmtSets(sets) {
+export function fmtSets(sets, measure = "reps") {
   const all = Array.isArray(sets) ? sets.filter(Boolean) : [];
   const work = all.filter((s) => s.type !== "warmup");
   const list = work.length ? work : all;
@@ -217,8 +236,9 @@ export function fmtSets(sets) {
       ? (s.loadKg ? `BW+${fmtNum(s.loadKg)}` : "BW")
       : fmtNum(s.loadKg);
     const last = groups[groups.length - 1];
-    if (last && last.load === load) last.reps.push(s.reps ?? "?");
-    else groups.push({ load, reps: [s.reps ?? "?"] });
+    const amt = setAmountText(s, measure);
+    if (last && last.load === load) last.reps.push(amt);
+    else groups.push({ load, reps: [amt] });
   }
   let text = groups.map((g) => `${g.load}×${g.reps.join(",")}`).join(" ");
   const rirs = list.map((s) => (s.rir === null || s.rir === undefined ? null : s.rir));
@@ -252,7 +272,7 @@ export function formatSessionCompact(session, { notesChars = 140, commentChars =
   const lines = [head];
   if (Array.isArray(s.strength) && s.strength.length) {
     lines.push("  " + s.strength
-      .map((ex) => `${ex.exerciseId || clip(ex.name, 30) || "?"} ${fmtSets(ex.sets)}${ex.feedback ? ` [felt ${ex.feedback}]` : ""}`.trim())
+      .map((ex) => `${ex.exerciseId || clip(ex.name, 30) || "?"} ${fmtSets(ex.sets, measureOf(ex.exerciseId || ex.name))}${ex.feedback ? ` [felt ${ex.feedback}]` : ""}`.trim())
       .join("; "));
   }
   if (isPlainObject(s.run)) {
@@ -263,6 +283,14 @@ export function formatSessionCompact(session, { notesChars = 140, commentChars =
       r.durationSec ? fmtDuration(r.durationSec) : null, pace ? `(${fmtPace(pace)})` : null,
       r.avgHr ? `HR ${r.avgHr}` : null, r.rpe ? `RPE ${r.rpe}` : null,
     ].filter(Boolean).join(" "));
+    // v3: a run logged in parts, compactly: "parts: run 3.6 km 19:52 HR 145 + 4× strides 0.62 km 6:14"
+    if (Array.isArray(r.parts) && r.parts.length > 1) {
+      lines.push("  parts: " + r.parts.slice(0, 8).filter(isPlainObject).map((p) => [
+        `${p.reps ? `${p.reps}× ` : ""}${clip(p.label || p.kind || "part", 20).toLowerCase()}`,
+        p.distanceKm ? `${fmtNum(p.distanceKm)} km` : null, p.durationSec ? fmtDuration(p.durationSec) : null,
+        p.avgHr ? `HR ${p.avgHr}` : null,
+      ].filter(Boolean).join(" ")).join(" + "));
+    }
   }
   if (Array.isArray(s.conditioning) && s.conditioning.length) {
     for (const c of s.conditioning.slice(0, 3)) {
@@ -275,6 +303,9 @@ export function formatSessionCompact(session, { notesChars = 140, commentChars =
         res.completed === false ? "not finished" : null,
       ].filter(Boolean).join(" + ");
       lines.push(`  ${c.format || "metcon"}: ${clip(c.description, 120)}${result ? ` → ${result}` : ""}${c.scaled ? " (scaled)" : ""}${c.rpe ? ` RPE ${c.rpe}` : ""}${c.feedback ? ` [felt ${c.feedback}]` : ""}`);
+      // CONTRACT-v4: the loads used per movement, "loads: hang_power_clean 60, dumbbell_thruster 2×17.5 kg"
+      const loads = condItemsPromptText(c.items);
+      if (loads) lines.push(`    loads: ${loads}`);
     }
   }
   if (Array.isArray(s.pain) && s.pain.length) {

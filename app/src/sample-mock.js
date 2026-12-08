@@ -17,6 +17,7 @@ import { checkToolSpec } from "./prompts/tools.js";
 import { ALLOWED_HEADING, PLAN_PROMPT_MARKER, PROFILE_HEADING, REPAIR_PROMPT_MARKER, RUN_CAPS_HEADING, compactPlan } from "./prompts/plan.js";
 import { SUMMARY_PROMPT_MARKER } from "./prompts/summary.js";
 import { COMMENT_PROMPT_MARKER } from "./prompts/comment.js";
+import { measureOf } from "./catalog.js";
 
 /**
  * Exercise ids the mock falls back to when neither the prompt nor the catalog lists any.
@@ -250,8 +251,11 @@ function pickFrom(byPattern, pattern, variant, used) {
 
 function strengthItem(id, byPattern, pattern, main, heavy = false) {
   const alternatives = (byPattern[pattern] ?? []).filter((x) => x !== id).slice(0, 2);
+  const measure = measureOf(id); // planks, carries, holds: seconds; sleds: metres (CONTRACT-v3), never reps
+  const timed = measure === "time" || measure === "distance";
   return {
-    exerciseId: id, name: titleCase(id), sets: heavy ? 4 : 3, reps: main ? "5" : "8-12", targetRir: 2, loadKg: null,
+    exerciseId: id, name: titleCase(id), sets: heavy ? 4 : 3, reps: timed ? null : main ? "5" : "8-12",
+    durationSec: measure === "time" ? 30 : null, distanceM: measure === "distance" ? 20 : null, targetRir: 2, loadKg: null,
     restSec: heavy ? 210 : main ? 150 : 75, heavy, progression: main ? "linear" : "double", incrementKg: main ? 2.5 : 2, tempo: null,
     notes: heavy ? "ramp: bar×8, 50%×5, 70%×3, 85%×1" : "", alternatives, supersetGroup: null,
   };
@@ -319,6 +323,23 @@ function buildMockPlan({ workoutCount, minutes, profile, allowedBlocks, catalogP
       const isLong = longKm && r === runDays;
       const km = isLong ? longKm : otherKm;
       const est = Math.min(len, Math.ceil((km * pace) / 60) + 5);
+      // v3 (Agent C): the first easy run is "easy + strides" with a warm-up and cool-down (run parts, bpm, Garmin guide)
+      const strides = !isLong && r === 1 && km >= 3;
+      if (strides) {
+        const easyKm = Math.max(1, Math.round((km - (15 * 60) / pace - 0.4) * 10) / 10);
+        return {
+          id, title: "Easy run + strides", type, locationId: runLoc, estMinutes: Math.min(len, Math.ceil((km * pace) / 60) + 8),
+          intent: "Easy aerobic volume, then 4 relaxed-fast strides.",
+          blocks: [{
+            kind: "run", runType: "strides", warmupMin: 10, cooldownMin: 5, totalKm: km,
+            segments: [
+              { reps: 1, distanceM: Math.round(easyKm * 1000), durationSec: null, target: { paceSecPerKm: [pace - 15, pace + 15], hrZone: 2, rpe: 3 }, recoverySec: null, recoveryType: null },
+              { reps: 4, distanceM: 100, durationSec: null, target: { paceSecPerKm: null, hrZone: "R", rpe: 8 }, recoverySec: null, recoveryType: "walk" },
+            ],
+            notes: "Strides: relaxed fast, walk back between.",
+          }],
+        };
+      }
       return {
         id, title: isLong ? "Long easy run" : "Easy run", type, locationId: runLoc, estMinutes: est,
         intent: isLong ? "Build aerobic endurance at a conversational pace." : "Easy aerobic volume; you should be able to talk.",
@@ -468,7 +489,27 @@ function parseWellnessInput(text) {
   return Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined));
 }
 
-/** Scripted post-workout review: reads the review snapshot, calls update_plan_workout once, writes a short review. */
+/** A question for one "Possible logging gaps" line of the review snapshot (mock wording). */
+function gapQuestion(gap) {
+  const g = String(gap);
+  let m;
+  if ((m = g.match(/notes mention "([^"]+)"/))) return `Your notes mention ${m[1]}: was that a separate part of the run (e.g. easy km before the strides)? Give me its distance and time.`;
+  if (/run: no time/.test(g)) return "What was the run's total time?";
+  if (/run: no distance/.test(g)) return "How far did you run?";
+  if (/no effort measure/.test(g)) return "How hard did the run feel, RPE 1-10?";
+  if ((m = g.match(/no RIR on ([^(]+)/))) return `How many reps were left in the tank on the last set of ${m[1].trim()}?`;
+  if ((m = g.match(/no load on ([^(]+)/))) return `What load did you use on ${m[1].trim()}?`;
+  if (/metcon/.test(g)) return "What was your metcon result (rounds, reps or time)?";
+  if (/partial/.test(g)) return "What did you leave out, and why?";
+  return `Could you fill in this: ${g}?`;
+}
+
+/**
+ * Scripted post-workout summary (v3 REVIEW_RULES shape): Summary, To log it better (from the snapshot's logging
+ * gaps), Next time (tagged exercises with the app's targets, the up-next workout), This week (one
+ * update_plan_workout call when a remaining workout can be trimmed). "!fail <code>" in the session notes makes the
+ * review fail with that code (dev: try the "Review now" path).
+ */
 async function reviewAnswer(instructions, { write, callTool, tools }) {
   const section = (title) => {
     const i = instructions.indexOf(`## ${title}`);
@@ -477,16 +518,27 @@ async function reviewAnswer(instructions, { write, callTool, tools }) {
     const end = instructions.indexOf("\n## ", start);
     return instructions.slice(start, end < 0 ? undefined : end).replace(INSTRUCTIONS_END, "").trim();
   };
-  const logged = section("Workout just logged").split("\n")[0] ?? "";
+  const loggedBlock = section("Workout just logged");
+  const forced = loggedBlock.match(/!fail\s+([a-z_]+)/);
+  if (forced) throw { code: forced[1], message: `Mock failure requested (${forced[1]}).` };
+  const logged = loggedBlock.split("\n")[0] ?? "";
   const title = logged.split(" · ")[1]?.replace(/\s*\[.*$/, "") || "that session";
   const feedback = section("Owner feedback").split("\n").map((l) => l.match(/^- ([^:]+): (easy|fine|hard)$/)).filter(Boolean).map((m) => ({ id: m[1], fb: m[2] }));
   const targets = new Map(section("Next targets").split("\n").map((l) => l.match(/^- ([a-z0-9_]+): next (.+?)(?: \[| —|$)/)).filter(Boolean).map((m) => [m[1], m[2]]));
+  const gaps = section("Possible logging gaps").split("\n").map((l) => l.match(/^- (.+)$/)?.[1]).filter(Boolean).slice(0, 2);
   const remaining = section("Remaining workouts");
-  const lines = [`**Win:** ${title} is done and logged${feedback.length ? ", and the feedback helps me steer the week" : ""}.`];
-  for (const f of feedback.slice(0, 4)) {
-    const tg = targets.get(f.id);
-    lines.push(`- **${titleCase(f.id)}** felt ${f.fb}: ${f.fb === "hard" ? "we hold the load" : f.fb === "easy" ? "we keep progressing" : "right on track"}${tg ? ` (next ${tg})` : ""}.`);
+  const upNext = remaining.match(/^(\S+) · ([^\n·]+)/m);
+  const lines = [`**Summary:** ${title} is done and logged${feedback.length ? ", and the feedback helps me steer the week" : ""}. Good, honest work.`];
+  if (gaps.length) {
+    lines.push("", "**To log it better:**", ...gaps.map((g, i) => `${i + 1}. ${gapQuestion(g)}`), "Answer here and I'll update the log.");
   }
+  const next = [];
+  for (const f of feedback.slice(0, 3)) {
+    const tg = targets.get(f.id);
+    next.push(`- **${titleCase(f.id)}** felt ${f.fb}: ${f.fb === "hard" ? "we hold the load" : f.fb === "easy" ? "we keep progressing" : "right on track"}${tg ? ` (next ${tg})` : ""}.`);
+  }
+  if (upNext && next.length < 3) next.push(`- Up next is **${upNext[2].replace(/\s*\(.*$/, "").trim()}**: follow the targets on the Plan tab, warm up well.`);
+  if (next.length) lines.push("", "**Next time:**", ...next);
   const blocks = remaining.split(/\n{2,}/).map((b) => ({ wid: b.match(/^(\S+) · /)?.[1], items: [...b.matchAll(/^- ([a-z0-9_]+)(?: \([^)]*\))?: (\d+)×/gm)].map((m) => ({ id: m[1], sets: Number(m[2]) })) }))
     .filter((b) => b.wid && b.items.some((x) => x.sets > 1));
   const hard = feedback.filter((f) => f.fb === "hard").map((f) => f.id);
@@ -496,12 +548,12 @@ async function reviewAnswer(instructions, { write, callTool, tools }) {
     const reason = hard.length ? `${titleCase(hard[0])} felt hard: one set less to recover` : "Keep fatigue in check after today's session";
     const r = asObj(await callTool("update_plan_workout", { workoutId: pick.wid, reason, changes: [{ exerciseId: pick.item.id, sets: pick.item.sets - 1 }] }));
     lines.push("", r.ok
-      ? `**Rest of the week:** I trimmed **${pick.wid}** (${(r.changed ?? []).join(", ")}) so you recover for the next heavy day. Undo it from the card if you'd rather keep it.`
-      : `**Rest of the week:** stays as planned (${(r.issues ?? [r.text ?? "no change"]).join("; ")}).`);
+      ? `**This week:** I trimmed **${pick.wid}** (${(r.changed ?? []).join(", ")}) so you recover for the next heavy day. Undo it from the card if you'd rather keep it.`
+      : `**This week:** stays as planned (${(r.issues ?? [r.text ?? "no change"]).join("; ")}).`);
   } else {
-    lines.push("", "**Rest of the week:** stays as planned.");
+    lines.push("", "**This week:** the rest of the week stays as planned.");
   }
-  if (!feedback.length) lines.push("", "How did the main lift feel: easy, fine or hard?");
+  if (!feedback.length && !gaps.length) lines.push("", "How did the session feel: easy, fine or hard?");
   await write(lines.join("\n"));
 }
 

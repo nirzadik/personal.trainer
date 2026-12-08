@@ -39,7 +39,7 @@ export function buildCommentPrompt(d) {
   const stats = (Array.isArray(d.exerciseStats) ? d.exerciseStats : []).filter(isPlainObject)
     .map((s) => `- ${s.exerciseId}: best e1RM ${s.bestE1rm ? `${fmtNum(s.bestE1rm)} kg` : "n/a"}${s.flag ? `, flag ${s.flag}` : ""}`).join("\n");
   const targets = (Array.isArray(d.nextTargets) ? d.nextTargets : []).filter(isPlainObject)
-    .map((t) => `- ${t.exerciseId}: ${t.loadKg !== null && t.loadKg !== undefined ? `${fmtNum(t.loadKg)} kg` : "no load"}${t.reps ? ` × ${t.reps}` : ""}${t.note ? ` (${clip(t.note, 80)})` : ""}`).join("\n");
+    .map((t) => `- ${t.exerciseId}: ${t.loadKg !== null && t.loadKg !== undefined ? `${fmtNum(t.loadKg)} kg` : "bodyweight"}${t.reps ? ` × ${t.reps}` : ""}${t.note ? ` (${clip(t.note, 80)})` : ""}`).join("\n");
   const prev = (Array.isArray(d.previousSessions) ? d.previousSessions : []).slice(0, 3)
     .map((s) => formatSessionCompact(s, { notesChars: 60, withId: false })).join("\n");
   const rules = String(d.rules ?? "").trim() ||

@@ -134,19 +134,19 @@ export const TOOL_SPECS = {
     startLabel: "Logging workout…",
     description:
       "Save a workout the owner reports (or a missed day with status \"missed\"). Expand set notation: \"100x5,5,4\" = 3 sets; \"3x8 @60\" = 3 sets of 8 at 60 kg. " +
-      "Use exerciseId when known, else name (the app maps names); per set omit loadKg for bodyweight, rir = reps in reserve (omit if not given), warmup true for a warm-up set; conditioning summary = what the workout was. Set workoutId to the planned id, or \"next\" when they did the up-next workout; omit for unplanned sessions. status \"missed\" WITH a workoutId skips that workout (Up next moves on); for a missed day they will still do, omit workoutId. " +
+      "Use exerciseId when known, else name (the app maps names); per set omit loadKg for bodyweight, rir = reps in reserve (omit if not given), warmup true for a warm-up set; conditioning summary = what the workout was, movements = each loaded movement with the kg used. Set workoutId to the planned id, or \"next\" when they did the up-next workout; omit for unplanned sessions. status \"missed\" WITH a workoutId skips that workout (Up next moves on); for a missed day they will still do, omit workoutId. " +
       "Omit any number the owner did not give. feedback = how an exercise or metcon felt overall (easy/fine/hard), only when the owner said so. " +
       "The app computes pace, PRs and the rotation. Returns {id, prs, nextTargets, upNext}. Log only what the owner said; never invent numbers. A duplicate of an already logged session is refused.",
     // Flat (no `session` wrapper) to keep the schema small; brain.js also accepts { session: {...} }.
     inputSchema: {
       type: "object",
       properties: {
-        date: { type: "string", description: "YYYY-MM-DD, default today" },
+        date: DATE,
         workoutTitle: STR,
-        sessionType: strEnum(SESSION_TYPES),
-        status: strEnum(["done", "partial", "missed"]),
+        sessionType: { type: "string", description: SESSION_TYPES.join("|") },
+        status: { type: "string", description: "done|partial|missed" },
         missedReason: { type: "string", description: MISSED_REASONS.join("|") },
-        workoutId: { type: "string", description: "W1…, \"next\", or omit" },
+        workoutId: { type: "string", description: "W1…|next" },
         durationMin: NUM,
         strength: {
           type: "array",
@@ -159,7 +159,7 @@ export const TOOL_SPECS = {
               // inputSchema at 8 JSON levels and strength[].sets[].properties.x made 9.
               sets: {
                 type: "array",
-                description: "one per set: {reps (required), loadKg, rir, warmup: bool}",
+                description: "per set {reps,loadKg,rir,warmup:bool}; holds/carries: durationSec, sleds: distanceM (no reps)",
                 items: { type: "object" },
               },
               feedback: strEnum(FEEDBACK),
@@ -172,6 +172,7 @@ export const TOOL_SPECS = {
             runType: { type: "string", description: RUN_TYPES.join("|") },
             distanceKm: NUM, durationSec: NUM, avgHr: NUM, rpe: NUM,
             splits: { type: "array", items: NUM, description: "sec per km" },
+            parts: { type: "array", items: { type: "object" }, description: "in order {kind:run|strides|warmup|cooldown|interval|recovery|other,reps,distanceKm,durationSec,avgHr}" },
           },
         },
         conditioning: {
@@ -183,6 +184,7 @@ export const TOOL_SPECS = {
               summary: STR,
               rounds: NUM, reps: NUM, timeSec: NUM, calories: NUM,
               completed: BOOL, scaled: BOOL, rpe: NUM, feedback: strEnum(FEEDBACK),
+              movements: { type: "array", items: { type: "object" }, description: "{name,reps,loadKg} used; DB/KB: one" },
             },
           },
         },
@@ -190,7 +192,7 @@ export const TOOL_SPECS = {
           type: "array",
           items: {
             type: "object",
-            properties: { area: STR, score: { type: "number", description: "0-10" }, when: strEnum(["during", "after", "next_morning"]) },
+            properties: { area: STR, score: { type: "number", description: "0-10" }, when: { type: "string", description: "during|after|next_morning" } },
           },
         },
         readiness: { type: "number", description: "1-5" },
@@ -205,7 +207,7 @@ export const TOOL_SPECS = {
     name: "get_plan",
     startLabel: "Checking the plan…",
     description:
-      "Read the training plan. which=\"next\": the up-next workout of the agreed plan in full, with app-computed target load/reps for every strength item (quote these numbers as given). " +
+      "Read the training plan. which=\"next\": the up-next workout of the agreed plan in full, with app-computed target load/reps for every strength item and Rx / your kg for every loaded metcon move (quote these numbers as given). " +
       "which=\"agreed\" or \"draft\": that plan's overview; add workoutId to get one workout in full.",
     inputSchema: {
       type: "object",
@@ -236,7 +238,7 @@ export const TOOL_SPECS = {
             goals: { type: "object", description: "primary, secondary[], why, success12w, targetDate, modalities{strength,running,conditioning: bool}, event{type,distanceKm,date,goalTimeSec}|null" },
             schedule: { type: "object", description: "daysPerWeek, minutesPerSession, preferredDays[], notes" },
             equipment: { type: "object", description: "defaultLocationId, locations[{id,name,items[],dumbbellMaxKg,kettlebellsKg[],notes}]" },
-            experience: { type: "object", description: "level: novice|late_novice|intermediate|advanced, trainingAgeYears, running{currentWeeklyKm,longestRecentRunKm,recentRace{distanceKm,timeSec,date},easyPaceSecPerKm}, conditioning{experience: none|some|regular}, knownLifts[{exerciseId,loadKg,reps,rir,date}]" },
+            experience: { type: "object", description: "level: novice|late_novice|intermediate|advanced, trainingAgeYears, running{currentWeeklyKm,longestRecentRunKm,recentRace{distanceKm,timeSec,date},easyPaceSecPerKm,maxHr,lthr,restingHr (bpm)}, conditioning{experience: none|some|regular}, knownLifts[{exerciseId,loadKg,reps,rir,date}]" },
             preferences: { type: "object", description: "likes[], dislikes[] (exerciseIds or text), tone, logging" },
             onboarded: BOOL,
           },
@@ -267,16 +269,53 @@ export const TOOL_SPECS = {
   update_session: {
     name: "update_session",
     startLabel: "Updating workout…",
+    // CONTRACT-v4 (Agent G): flat fields with log_session's names (no `patch` wrapper, though brain.js still takes
+    // {patch} and {session}); only what is sent changes. Metcon movements are `movements` (`items` is a schema keyword).
     description:
-      "Correct a logged session by sessionId (the id from log_session, history or context), or save coachComment. Top-level fields in `patch` replace; send the full strength array when changing sets. " +
-      "To tag how exercises felt without resending sets, patch {\"feedback\":[{\"exerciseId\":\"back_squat\",\"feedback\":\"hard\"}]} (easy|fine|hard; exerciseId or name; \"metcon\" for the conditioning part). Returns the updated compact line.",
+      "Correct a logged session by sessionId (from log_session, history, the context or a reviewed_session ref), rename it, or save coachComment. Send only what changes: everything else stays. " +
+      "strength and pain: send the full list. conditioning merges into the logged metcon(s) by position, so a fix like " +
+      "{\"conditioning\":[{\"metconFormat\":\"AMRAP\",\"minutes\":16,\"rounds\":6,\"movements\":[{\"name\":\"Hang power clean\",\"loadKg\":60}]}]} keeps the rest; " +
+      "the description's \"12 min EMOM\" part and a title naming the old format follow the new format unless you send summary / workoutTitle. " +
+      "To tag how exercises felt: feedback [{exerciseId, feedback: easy|fine|hard}] (\"metcon\" for the conditioning). " +
+      "Returns the updated session line: check it shows what the owner asked for.",
     inputSchema: {
       type: "object",
       properties: {
         sessionId: STR,
-        patch: { type: "object", description: "Session fields to replace, e.g. {\"sessionRpe\":8} or {\"coachComment\":\"…\"}" },
+        workoutTitle: STR,
+        date: DATE,
+        sessionType: strEnum(SESSION_TYPES),
+        status: strEnum(["done", "partial", "missed"]),
+        durationMin: NUM,
+        sessionRpe: NUM,
+        notes: STR,
+        coachComment: STR,
+        conditioning: {
+          type: "array",
+          description: "merged by position into the logged metcons; [] removes them",
+          items: {
+            type: "object",
+            properties: {
+              metconFormat: { type: "string", description: COND_FORMATS.join("|") },
+              minutes: { type: "number", description: "AMRAP/EMOM length" },
+              timeCapMin: NUM,
+              summary: { type: "string", description: "what was done, e.g. \"16 min AMRAP: 3 hang power clean, 8 DB thrusters, …\"" },
+              rounds: NUM, reps: NUM, timeSec: NUM, calories: NUM,
+              completed: BOOL, scaled: BOOL, rpe: NUM, feedback: strEnum(FEEDBACK),
+              movements: {
+                type: "array",
+                description: "loads used per movement (replaces the list): {exerciseId or name, reps, calories, distanceM, durationSec, loadKg (DB/KB per hand), notes}",
+                items: { type: "object" },
+              },
+            },
+          },
+        },
+        strength: { type: "array", description: "full list: {exerciseId or name, sets:[{reps, loadKg, rir, warmup}], feedback}", items: { type: "object" } },
+        run: { type: "object", description: "run fields to change (merged): runType, distanceKm, durationSec, avgHr, rpe, splits, parts" },
+        pain: { type: "array", description: "full list: {area, score 0-10, when: during|after|next_morning}", items: { type: "object" } },
+        feedback: { type: "array", description: "[{exerciseId or name, feedback}]", items: { type: "object" } },
       },
-      required: ["sessionId", "patch"],
+      required: ["sessionId"],
     },
   },
 
@@ -284,7 +323,7 @@ export const TOOL_SPECS = {
     name: "update_plan_workout",
     startLabel: "Adjusting the plan…",
     description:
-      "Change ONE remaining (not done) workout of the agreed plan: per-item sets/reps/targetRir/loadKg/restSec tweaks, swapTo another exercise id (equipment-checked), drop an item, " +
+      "Change ONE remaining (not done) workout of the agreed plan: per-item sets/reps (or durationSec/distanceM)/targetRir/loadKg/restSec tweaks, swapTo another exercise id (equipment-checked), drop an item, " +
       "shorten its conditioning or run, or move it to another rotation position. Done workouts are refused. The app validates the plan (equipment, time, run ramp) and rejects changes that add errors, " +
       "returning the issues. The owner sees each change with Undo. Use for small adjustments after feedback, readiness or a review; structural changes go through request_plan. " +
       "Returns {ok, workout} or {ok:false, issues}.",
@@ -302,6 +341,8 @@ export const TOOL_SPECS = {
               exerciseId: STR,
               sets: NUM,
               reps: { type: "string", description: "e.g. \"5\" or \"8-10\"" },
+              durationSec: { type: "number", description: "seconds per set (carries, holds), not reps" },
+              distanceM: { type: "number", description: "metres per set (sleds), not reps" },
               targetRir: NUM,
               loadKg: NUM,
               restSec: NUM,
@@ -333,7 +374,7 @@ export const TOOL_SPECS = {
     inputSchema: {
       type: "object",
       properties: {
-        date: { type: "string", description: "YYYY-MM-DD, default today" },
+        date: DATE,
         trainingReadiness: { type: "number", description: "0-100" },
         sleepScore: { type: "number", description: "0-100" },
         sleepHours: NUM,
@@ -383,10 +424,15 @@ export const TOOL_SPECS = {
     name: "get_exercise_info",
     startLabel: "Looking up exercise…",
     description:
-      "Look up an exercise by name or id. Returns the catalog entry (id, pattern, muscles, equipment), whether the owner's equipment allows it at each location (with missing items), and up to 3 allowed substitutes.",
+      "Look up an exercise by name or id. Returns the catalog entry (id, pattern, muscles, equipment), whether the owner's equipment allows it at each location (with missing items), up to 3 allowed substitutes, and startLoad: the app's start weight and range for `reps` at `rir` (kg, lo, hi; DB/KB perHand) from their log, related lifts or strength standards. Use it whenever they ask what weight to use.",
     inputSchema: {
       type: "object",
-      properties: { query: STR },
+      properties: {
+        query: STR,
+        reps: { type: "number", description: "reps per set or per round (default 8)" },
+        rir: { type: "number", description: "reps in reserve (default 2; metcons 3-4)" },
+        locationId: STR,
+      },
       required: ["query"],
     },
   },
@@ -398,8 +444,11 @@ export const CHAT_TOOL_ORDER = [
   "update_profile", "get_history", "request_plan", "add_coach_note", "get_exercise_info",
 ];
 
-/** Post-workout review tools (coach.reviewWorkout): change remaining workouts, check swaps, read history. */
-export const REVIEW_TOOL_ORDER = ["update_plan_workout", "get_exercise_info", "get_history"];
+/**
+ * Post-workout review tools (coach.reviewWorkout): change remaining workouts, fix the reviewed session from the
+ * owner's notes (update_session, refused for any other session id; CONTRACT-v4), check swaps, read history.
+ */
+export const REVIEW_TOOL_ORDER = ["update_plan_workout", "update_session", "get_exercise_info", "get_history"];
 
 /** Onboarding-mode tools: centred on update_profile. */
 export const ONBOARDING_TOOL_ORDER = ["update_profile", "get_exercise_info", "request_plan"];

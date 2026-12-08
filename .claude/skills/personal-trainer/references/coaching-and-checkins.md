@@ -19,7 +19,7 @@ Collect the **minimum viable intake** first (see SKILL.md, Mode 1), then fill th
 | Section | Questions |
 |---|---|
 | **Goals** | Primary goal and any secondary goals. Why does it matter *now*? Target date or event. What does success look like in 12 weeks? |
-| **Training history** | Years of consistent training. Current routine. Known bests or working weights (e.g. 5RM squat). Technique confidence on the main lifts (1-5). Programs that worked or failed, and why. Longest consistent stretch. |
+| **Training history** | Years of consistent training. Current routine. Known bests or working weights (e.g. 5RM squat), ideally one squat or deadlift, one press, one row (CrossFitters: a clean): every other start weight is estimated from these (`programming.md` §4). Technique confidence on the main lifts (1-5). Programs that worked or failed, and why. Longest consistent stretch. |
 | **Schedule** | Days per week they can realistically train. Minutes per session. Preferred days and times. Travel, shifts, seasonal disruptions. |
 | **Equipment** | Gym type (commercial, home, hotel, none). Inventory: barbell, rack, bench, dumbbells (max weight, increments), cables, machines, bands, pull-up bar, kettlebells, cardio equipment. |
 | **Health** | PAR-Q+ items. Current pain (where, 0-10, what aggravates it). Past injuries and surgeries. Medications that affect exercise. Any restrictions from a clinician. |
@@ -60,6 +60,8 @@ Ask conditional follow-ups only when needed. For example, low energy → ask abo
 - Look at e1RM trends for the main lifts, sets per muscle vs target, bodyweight vs the goal rate, and enjoyment.
 - Decide whether to continue, progress, or start a new block. Archive the old `plan.md` to `archive/`.
 - Every ~12 weeks: revisit the goal itself.
+
+**"What weight should I use?"** Always answer with a number: their log, else an estimate from a related lift or bodyweight standards (`programming.md` §4), as a start load plus a range and how to choose ("start at 20 kg per hand, 17.5-22.5: if the first round feels easy go up"). Never "I can't give you weights" or "there's no history yet"; asking the same question twice means the first answer failed. Experienced lifters new to a movement start mid-range, not at the bottom: under-loading wastes the session as much as over-loading.
 
 **Optional per-session readiness:** before the session, readiness 1-5 (or sleep, stress and soreness each 1-5). After, session RPE 1-10 (Foster). Session load = sRPE × minutes. Watch for spikes, and for readiness that stays low.
 

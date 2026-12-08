@@ -10,6 +10,8 @@ import { renderMarkdown, plainText } from "./markdown.js";
 import { removeSession, markDone, exerciseName, equipmentSet, prettifyId } from "./ops.js";
 import { saveLoggedSession, feedbackControl, feedbackLabel, MISSED_REASONS } from "./quicklog.js";
 import { openLiveWorkout } from "./workout.js";
+import { runPartsEditor, runPartsTable, splitRun } from "./runparts.js";
+import { metconMove, kgText } from "../metcon.js";
 
 const FILTER_KEY = "pt.historyFilter";
 const FILTERS = [
@@ -150,21 +152,47 @@ function weekSummary(ss) {
   return parts.join(" · ");
 }
 
-/** Top work set of an exercise: heaviest load, then most reps. */
-function topSet(ex) {
+/** Top work set of an exercise: heaviest load, then most reps (or seconds / metres for a time / distance exercise). */
+function topSet(ex, measure = "reps") {
   const work = (ex.sets || []).filter((s) => s.type !== "warmup");
   const sets = work.length ? work : ex.sets || [];
+  const amt = (s) => Number(s?.[AMOUNT_FIELD[measure]]) || 0;
   let best = null;
   for (const s of sets) {
-    if (!best || (Number(s.loadKg) || 0) > (Number(best.loadKg) || 0) || ((Number(s.loadKg) || 0) === (Number(best.loadKg) || 0) && (s.reps || 0) > (best.reps || 0))) best = s;
+    if (!best || (Number(s.loadKg) || 0) > (Number(best.loadKg) || 0) || ((Number(s.loadKg) || 0) === (Number(best.loadKg) || 0) && amt(s) > amt(best))) best = s;
   }
   return best;
 }
 
-function setText(s) {
+/** The set field a measure is logged in (CONTRACT-v3: carries / holds in seconds, sleds in metres, never reps). */
+const AMOUNT_FIELD = { reps: "reps", time: "durationSec", distance: "distanceM" };
+
+/**
+ * How an exercise entry is counted: "time" / "distance" when its sets carry seconds / metres, else the catalog's
+ * default (catalog.measureOf), else "reps". Old carries logged as `reps: 1` read as "time" with no seconds ("—").
+ */
+function exMeasure(ctx, ex) {
+  const sets = ex?.sets || [];
+  if (sets.some((s) => Number(s?.durationSec) > 0)) return "time";
+  if (sets.some((s) => Number(s?.distanceM) > 0)) return "distance";
+  const m = safe(() => ctx.catalog.measureOf(ex?.exerciseId || ex?.name), "reps");
+  return m === "time" || m === "distance" ? m : "reps";
+}
+
+/** One set's amount for display: reps, "40 s", "1:30 min", "20 m"; "—" for a time / distance set without one. */
+function amountText(s, measure) {
+  const v = s?.[AMOUNT_FIELD[measure]];
+  if (measure === "reps") return v == null ? "?" : String(v);
+  if (v == null || v === "") return "—";
+  if (measure === "distance") return `${v} m`;
+  const n = Math.round(Number(v));
+  return n < 90 ? `${n} s` : n % 60 === 0 ? `${n / 60} min` : `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")} min`;
+}
+
+function setText(s, measure = "reps") {
   if (!s) return "";
   const load = s.bodyweight || s.loadKg == null ? (s.loadKg ? `BW+${fmtKg(s.loadKg)}` : "BW") : fmtKg(s.loadKg);
-  return `${load}×${s.reps ?? "?"}`;
+  return `${load}×${amountText(s, measure)}`;
 }
 
 /** One-line metrics for a session card. */
@@ -174,14 +202,15 @@ export function sessionMetrics(ctx, s) {
   if (s.run) {
     const r = s.run;
     const pace = r.avgPaceSecPerKm || safe(() => ctx.core.paceSecPerKm(r.distanceKm, r.durationSec), null);
-    lines.push([fmtKm(r.distanceKm), pace ? fmtPace(ctx.core, pace) : "", r.durationSec ? fmtClock(r.durationSec) : ""].filter(Boolean).join(" · "));
+    lines.push([fmtKm(r.distanceKm), pace ? fmtPace(ctx.core, pace) : "", r.durationSec ? fmtClock(r.durationSec) : "",
+      (r.parts || []).length > 1 ? r.parts.map((p) => `${p.reps ? `${p.reps} ` : ""}${String(p.label || p.kind || "").toLowerCase()}`).join(" + ") : ""].filter(Boolean).join(" · "));
   }
   if (s.strength?.length) {
-    const parts = s.strength.slice(0, 3).map((ex) => `${shortName(exerciseName(ctx.catalog, ex.exerciseId, ex.name))} ${setText(topSet(ex))}`);
+    const parts = s.strength.slice(0, 3).map((ex) => { const m = exMeasure(ctx, ex); return `${shortName(exerciseName(ctx.catalog, ex.exerciseId, ex.name))} ${setText(topSet(ex, m), m)}`; });
     if (s.strength.length > 3) parts.push(`+${s.strength.length - 3} more`);
     lines.push(parts.join(" · "));
   }
-  for (const c of s.conditioning || []) lines.push(metconText(c));
+  for (const c of s.conditioning || []) lines.push(metconText(c, ctx));
   return lines.filter(Boolean);
 }
 
@@ -194,9 +223,27 @@ function shortName(name) {
   return String(name || "").replace(/^(Barbell|Dumbbell)\s+/i, (m) => (m.toLowerCase().startsWith("d") ? "DB " : "")).replace(/\s*\(.*?\)\s*/g, " ").trim();
 }
 
-function metconText(c) {
+/**
+ * v4 (Agent E): the per-movement loads of a logged metcon (Session.conditioning[].items): "3 Hang power clean ·
+ * 60 kg", DB pairs "8 Dumbbell thruster · 2 × 17.5 kg". Null when none.
+ */
+function condItemsList(ctx, items) {
+  const list = (Array.isArray(items) ? items : []).filter((it) => it && (it.exerciseId || it.name));
+  if (!list.length) return null;
+  return h("ul", { class: "plain-list movements detail-moves" }, list.map((it) => {
+    const amt = [it.reps ? `${it.reps}` : null, it.calories ? `${it.calories} cal` : null, it.distanceM ? `${it.distanceM} m` : null, it.durationSec ? `${it.durationSec} s` : null].filter(Boolean).join(" ");
+    const count = metconMove(it.exerciseId)?.count ?? 1;
+    return h("li", {},
+      amt ? h("span", { class: "mv-amt num" }, amt) : null,
+      h("span", { class: "li-name" }, exerciseName(ctx.catalog, it.exerciseId, it.name)),
+      it.loadKg != null ? h("span", { class: "li-detail num" }, ` · ${kgText(it.loadKg, count, true).replace("2×", "2 × ")}`) : null,
+    );
+  }));
+}
+
+function metconText(c, ctx) {
   const r = c.result || {};
-  const fmt = formatLabel(c.format);
+  const fmt = formatLabel(loggedFormat(ctx, c));
   let res = "";
   if (r.timeSec) res = fmtClock(r.timeSec);
   else if (r.rounds != null) res = `${r.rounds} rds${r.reps ? ` + ${r.reps}` : ""}`;
@@ -204,6 +251,11 @@ function metconText(c) {
   if (r.calories) res = [res, `${r.calories} cal`].filter(Boolean).join(" · ");
   if (r.completed === false) res = [res, "capped"].filter(Boolean).join(" · ");
   return [fmt, res, c.scaled ? "scaled" : "Rx"].filter(Boolean).join(" · ");
+}
+
+/** The logged metcon's format; one saved without a format shows the format its description names (CONTRACT-v4). */
+function loggedFormat(ctx, c) {
+  return c?.format || safe(() => ctx?.core?.inferCondFormat?.(c?.description), null) || null;
 }
 
 function formatLabel(f) {
@@ -394,7 +446,9 @@ function detailBody(ctx, s, localComment, commentJob) {
     parts.push(h("section", { class: "detail-sec" },
       h("h3", { class: "sec-title" }, "Strength"),
       s.strength.map((ex) => {
-        const e1 = safe(() => core.sessionE1rm(ex.sets || []), null);
+        const measure = exMeasure(ctx, ex);
+        // no e1RM for carries / holds / sleds (an old `reps: 1` carry set is not a 1RM)
+        const e1 = measure === "reps" ? safe(() => core.sessionE1rm(ex.sets || []), null) : null;
         return h("div", { class: "ex-block" },
           h("div", { class: "ex-head" },
             h("h4", { class: "ex-name" }, exerciseName(ctx.catalog, ex.exerciseId, ex.name)),
@@ -403,7 +457,7 @@ function detailBody(ctx, s, localComment, commentJob) {
           ),
           h("div", { class: "table-scroll" },
             h("table", { class: "sets-table" },
-              h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Set"), h("th", { scope: "col" }, "kg"), h("th", { scope: "col" }, "Reps"), h("th", { scope: "col" }, "RIR"))),
+              h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Set"), h("th", { scope: "col" }, "kg"), h("th", { scope: "col" }, { reps: "Reps", time: "Time", distance: "Distance" }[measure]), h("th", { scope: "col" }, "RIR"))),
               h("tbody", {}, (() => {
                 let n = 0;
                 return (ex.sets || []).map((st) => {
@@ -412,7 +466,7 @@ function detailBody(ctx, s, localComment, commentJob) {
                   return h("tr", { class: warm ? "is-warmup" : "" },
                     h("td", {}, warm ? "W" : String(n)),
                     h("td", { class: "num" }, st.bodyweight ? (st.loadKg ? `BW+${fmtKg(st.loadKg)}` : "BW") : fmtKg(st.loadKg) || "–"),
-                    h("td", { class: "num" }, st.reps ?? "–"),
+                    h("td", { class: "num" }, measure === "reps" ? st.reps ?? "–" : amountText(st, measure)),
                     h("td", { class: "num" }, st.rir ?? "–"),
                   );
                 });
@@ -439,6 +493,7 @@ function detailBody(ctx, s, localComment, commentJob) {
     parts.push(h("section", { class: "detail-sec" },
       h("h3", { class: "sec-title" }, "Run"),
       h("dl", { class: "facts" }, runFacts.map(([k, v]) => h("div", { class: "fact" }, h("dt", {}, k), h("dd", { class: "num" }, v)))),
+      runPartsTable(core, r.parts),
       r.splits?.length ? h("div", { class: "table-scroll" },
         h("table", { class: "sets-table splits" },
           h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "km"), h("th", { scope: "col" }, "Pace"))),
@@ -450,7 +505,7 @@ function detailBody(ctx, s, localComment, commentJob) {
   for (const c of s.conditioning || []) {
     const r = c.result || {};
     const resFacts = [
-      ["Format", formatLabel(c.format)],
+      ["Format", formatLabel(loggedFormat(ctx, c))],
       r.timeSec ? ["Time", fmtClock(r.timeSec)] : null,
       r.rounds != null ? ["Rounds", String(r.rounds)] : null,
       r.reps != null ? ["Reps", String(r.reps)] : null,
@@ -463,6 +518,7 @@ function detailBody(ctx, s, localComment, commentJob) {
     parts.push(h("section", { class: "detail-sec" },
       h("h3", { class: "sec-title" }, "Conditioning"),
       c.description ? h("p", { class: "detail-text" }, c.description) : null,
+      condItemsList(ctx, c.items),
       h("dl", { class: "facts" }, resFacts.map(([k, v]) => h("div", { class: "fact" }, h("dt", {}, k), h("dd", { class: "num" }, v)))),
       c.notes ? h("p", { class: "detail-text muted" }, c.notes) : null,
     ));
@@ -501,9 +557,14 @@ function detailBody(ctx, s, localComment, commentJob) {
 function prText(ctx, p) {
   const name = exerciseName(ctx.catalog, p.exerciseId, "");
   const fmtVal = (v) => (p.kind === "pace" ? fmtPace(ctx.core, v) : p.kind === "distance" ? fmtKm(v) : `${fmtKg(Math.round(v * 2) / 2)} kg`);
-  const kind = { e1rm: "estimated 1RM", reps_at_load: "reps at load", distance: "longest run", pace: "fastest pace" }[p.kind] || p.kind;
+  const kind = { e1rm: "estimated 1RM", reps_at_load: "reps at load", time_at_load: "longest at load", distance_at_load: "farthest at load", distance: "longest run", pace: "fastest pace" }[p.kind] || p.kind;
   const prev = p.previous != null ? ` (was ${fmtVal(p.previous)})` : "";
   if (p.kind === "reps_at_load") return `${name}: ${p.value} reps${p.previous != null ? ` (was ${p.previous})` : ""}`;
+  if (p.kind === "time_at_load" || p.kind === "distance_at_load") {
+    const m = p.kind === "time_at_load" ? "time" : "distance";
+    const f = (v) => amountText({ [AMOUNT_FIELD[m]]: v }, m);
+    return `${name}: ${f(p.value)}${p.loadKg ? ` at ${fmtKg(p.loadKg)} kg` : ""}${p.previous != null ? ` (was ${f(p.previous)})` : ""}`;
+  }
   return `${name ? `${name} ` : ""}${kind}: ${fmtVal(p.value)}${prev}`;
 }
 
@@ -519,6 +580,14 @@ function formTypeOf(s) {
   if (s.type === "run" || (s.run && !s.strength?.length)) return "run";
   if (s.type === "conditioning" || (s.conditioning?.length && !s.strength?.length)) return "conditioning";
   return "strength";
+}
+
+/** A form set row: every field as text ("" when empty), seconds / metres kept for time / distance exercises. */
+function formSet(st) {
+  return {
+    type: st?.type || "work", loadKg: st?.loadKg ?? "", reps: st?.reps ?? "", durationSec: st?.durationSec ?? "", distanceM: st?.distanceM ?? "",
+    rir: st?.rir ?? "", bodyweight: Boolean(st?.bodyweight),
+  };
 }
 
 function draftFrom(ctx, s) {
@@ -539,7 +608,8 @@ function draftFrom(ctx, s) {
     strength: (s?.strength || []).map((ex) => ({
       exerciseId: ex.exerciseId || null,
       name: exerciseName(ctx.catalog, ex.exerciseId, ex.name),
-      sets: (ex.sets || []).map((st) => ({ type: st.type || "work", loadKg: st.loadKg ?? "", reps: st.reps ?? "", rir: st.rir ?? "", bodyweight: Boolean(st.bodyweight) })),
+      measure: exMeasure(ctx, ex),
+      sets: (ex.sets || []).map(formSet),
       target: ex.target || null,
       feedback: ex.feedback || null,
     })),
@@ -550,11 +620,12 @@ function draftFrom(ctx, s) {
       avgHr: run.avgHr ?? "",
       rpe: run.rpe ?? "",
       target: run.target || null,
+      parts: (run.parts || []).length > 1 ? run.parts.map((p) => ({ ...p })) : [], // v3: run parts
     },
     condExtra: (s?.conditioning || []).slice(1),
     cond: {
       target: c.target || null,
-      format: c.format || "AMRAP",
+      format: loggedFormat(ctx, c) || "AMRAP",
       description: c.description || "",
       rounds: c.result?.rounds ?? "",
       reps: c.result?.reps ?? "",
@@ -564,6 +635,11 @@ function draftFrom(ctx, s) {
       scaled: Boolean(c.scaled),
       rpe: c.rpe ?? "",
       feedback: c.feedback || null,
+      // v4 (Agent E): per-movement loads, as text fields
+      items: (c.items || []).map((it) => ({
+        exerciseId: it.exerciseId || null, name: exerciseName(ctx.catalog, it.exerciseId, it.name),
+        reps: it.reps ?? "", loadKg: it.loadKg ?? "", calories: it.calories ?? null, distanceM: it.distanceM ?? null, durationSec: it.durationSec ?? null, notes: it.notes || "",
+      })),
     },
   };
 }
@@ -677,6 +753,14 @@ function openForm(ctx, existing) {
           const t = sheet.body.querySelector("#wf-title");
           if (t) t.value = w.title;
         }
+        // v3: a planned run in parts (warm-up / run / strides / cool-down) prefills the parts
+        const planned = w && !isEdit && !(draft.run.parts || []).length && sectionsOf().includes("run")
+          ? safe(() => core.sessionFromWorkout(w, { today: draft.date, profile: ctx.data.profile }).run, null) : null;
+        if (planned?.parts?.length > 1) {
+          draft.run.parts = planned.parts.map((p) => ({ ...p }));
+          draft.run.runType = planned.runType || draft.run.runType;
+          render("wf-run-p0-km");
+        }
       }), "Picking one marks it done in your rotation.") : null,
     );
 
@@ -714,7 +798,7 @@ function openForm(ctx, existing) {
         button({ id: `wf-ex-${ei}-remove`, icon: "close", kind: "ghost", small: true, ariaLabel: `Remove ${ex.name}`, onClick: () => { draft.strength.splice(ei, 1); render(); } }),
       ),
       h("div", { class: "set-grid", role: "group", "aria-label": `${ex.name} sets` },
-        h("span", { class: "set-h" }, "#"), h("span", { class: "set-h" }, "kg"), h("span", { class: "set-h" }, "Reps"), h("span", { class: "set-h" }, "RIR"), h("span", { class: "set-h", "aria-hidden": "true" }),
+        h("span", { class: "set-h" }, "#"), h("span", { class: "set-h" }, "kg"), h("span", { class: "set-h" }, { reps: "Reps", time: "Sec", distance: "Metres" }[ex.measure || "reps"]), h("span", { class: "set-h" }, "RIR"), h("span", { class: "set-h", "aria-hidden": "true" }),
         ex.sets.map((st, si) => [
           h("button", {
             type: "button",
@@ -724,7 +808,12 @@ function openForm(ctx, existing) {
             onClick: () => { st.type = st.type === "warmup" ? "work" : "warmup"; render(`wf-ex-${ei}-set-${si}-type`); },
           }, st.type === "warmup" ? "W" : String(ex.sets.slice(0, si + 1).filter((x) => x.type !== "warmup").length)),
           h("input", { id: `wf-ex-${ei}-set-${si}-load`, class: "input input-num", inputmode: "decimal", value: st.loadKg ?? "", placeholder: "BW", "aria-label": `Set ${si + 1} load in kg`, onInput: (e) => { st.loadKg = e.target.value; } }),
-          h("input", { id: `wf-ex-${ei}-set-${si}-reps`, class: "input input-num", inputmode: "numeric", value: st.reps ?? "", placeholder: "0", "aria-label": `Set ${si + 1} reps`, onInput: (e) => { st.reps = e.target.value; } }),
+          // reps, or seconds (carries, holds) / metres (sleds) per set: never reps for those (CONTRACT-v3)
+          (() => {
+            const f = AMOUNT_FIELD[ex.measure || "reps"];
+            const word = { reps: "reps", durationSec: "seconds", distanceM: "metres" }[f];
+            return h("input", { id: `wf-ex-${ei}-set-${si}-reps`, class: "input input-num", inputmode: "numeric", value: st[f] ?? "", placeholder: f === "reps" ? "0" : f === "durationSec" ? "s" : "m", "aria-label": `Set ${si + 1} ${word}`, onInput: (e) => { st[f] = e.target.value; } });
+          })(),
           h("input", { id: `wf-ex-${ei}-set-${si}-rir`, class: "input input-num", inputmode: "numeric", value: st.rir ?? "", placeholder: "–", "aria-label": `Set ${si + 1} reps in reserve`, onInput: (e) => { st.rir = e.target.value; } }),
           button({ id: `wf-ex-${ei}-set-${si}-remove`, icon: "close", kind: "ghost", small: true, ariaLabel: `Remove set ${si + 1}`, onClick: () => { ex.sets.splice(si, 1); render(); } }),
         ]),
@@ -737,7 +826,7 @@ function openForm(ctx, existing) {
         small: true,
         onClick: () => {
           const last = ex.sets[ex.sets.length - 1];
-          ex.sets.push({ type: "work", loadKg: last?.loadKg ?? "", reps: last?.reps ?? "", rir: last?.rir ?? "", bodyweight: false });
+          ex.sets.push({ ...formSet(last), type: "work", bodyweight: false });
           render(`wf-ex-${ei}-set-${ex.sets.length - 1}-reps`);
         },
       }),
@@ -746,7 +835,7 @@ function openForm(ctx, existing) {
 
     return h("fieldset", { class: "fs" },
       h("legend", { class: "fs-legend" }, "Exercises"),
-      h("p", { class: "field-hint" }, "Enter each set as load × reps @ RIR (reps left in the tank). Leave kg empty for bodyweight; tap the set number to mark a warm-up."),
+      h("p", { class: "field-hint" }, "Enter each set as load × reps @ RIR (reps left in the tank); carries and holds take seconds, sleds metres. Leave kg empty for bodyweight; tap the set number to mark a warm-up."),
       rows,
       picker.open ? exercisePicker() : button({ id: "wf-add-exercise", label: "Add exercise", icon: "plus", kind: "secondary", onClick: () => { picker.open = true; render("wf-ex-search"); } }),
     );
@@ -816,9 +905,9 @@ function openForm(ctx, existing) {
   function addExercise(id, name) {
     const last = id ? lastSetsFor(ctx, id) : null;
     const sets = last?.length
-      ? last.map((st) => ({ type: "work", loadKg: st.loadKg ?? "", reps: st.reps ?? "", rir: st.rir ?? "", bodyweight: Boolean(st.bodyweight) }))
-      : [{ type: "work", loadKg: "", reps: "", rir: "", bodyweight: false }];
-    draft.strength.push({ exerciseId: id, name, sets });
+      ? last.map((st) => ({ ...formSet(st), type: "work" }))
+      : [formSet({})];
+    draft.strength.push({ exerciseId: id, name, measure: exMeasure(ctx, { exerciseId: id, name, sets: last || [] }), sets });
     picker = { ...picker, open: false, query: "" };
     render(`wf-ex-${draft.strength.length - 1}-set-0-load`);
   }
@@ -834,9 +923,23 @@ function openForm(ctx, existing) {
       paceEl.textContent = pace ? fmtPace(core, pace) : "–";
     };
     updatePace();
+    if (!Array.isArray(r.parts)) r.parts = [];
+    const typeField = field("Run type", "wf-run-type", select("wf-run-type", r.runType, RUN_TYPES.map((t) => [t, prettifyId(t)]), (v) => { r.runType = v; }));
+    if (r.parts.length > 1) {
+      // v3 (Agent C): the run in parts; totals are their sum
+      return h("fieldset", { class: "fs" },
+        h("legend", { class: "fs-legend" }, "Run"),
+        typeField,
+        runPartsEditor({
+          idBase: "wf-run", run: r, core, onChange: () => {},
+          onStructure: (id) => { if (r.durationSec != null) r.duration = fmtClock(r.durationSec); render(id); },
+        }),
+        field("Run RPE", "wf-run-rpe", select("wf-run-rpe", r.rpe, rpeOptions, (v) => { r.rpe = v; })),
+      );
+    }
     return h("fieldset", { class: "fs" },
       h("legend", { class: "fs-legend" }, "Run"),
-      field("Run type", "wf-run-type", select("wf-run-type", r.runType, RUN_TYPES.map((t) => [t, prettifyId(t)]), (v) => { r.runType = v; })),
+      typeField,
       h("div", { class: "grid-2" },
         field("Distance (km)", "wf-run-km", textInput("wf-run-km", r.distanceKm, (v) => { r.distanceKm = v; updatePace(); }, { inputmode: "decimal", placeholder: "8.0" })),
         field("Time", "wf-run-time", textInput("wf-run-time", r.duration, (v) => { r.duration = v; updatePace(); }, { inputmode: "text", placeholder: "45:30", autocomplete: "off" })),
@@ -846,7 +949,18 @@ function openForm(ctx, existing) {
         field("Avg HR", "wf-run-hr", textInput("wf-run-hr", r.avgHr, (v) => { r.avgHr = v; }, { inputmode: "numeric", placeholder: "bpm" })),
         field("Run RPE", "wf-run-rpe", select("wf-run-rpe", r.rpe, rpeOptions, (v) => { r.rpe = v; })),
       ),
+      button({
+        id: "wf-run-split", label: "Log in parts", icon: "plus", kind: "quiet", small: true, class: "rp-split",
+        onClick: () => { r.parts = splitParts(r); render("wf-run-p1-kind"); },
+      }),
     );
+  }
+
+  /** The two parts "Log in parts" starts with (runparts.splitRun on the form's values). */
+  function splitParts(r) {
+    const tmp = { distanceKm: r.distanceKm, durationSec: parseClock(ctx, r.duration), avgHr: r.avgHr };
+    splitRun(tmp);
+    return tmp.parts;
   }
 
   // ---- conditioning ------------------------------------------------------------------------
@@ -870,6 +984,24 @@ function openForm(ctx, existing) {
         h("label", { class: "check", for: "wf-c-scaled" }, h("input", { id: "wf-c-scaled", type: "checkbox", checked: c.scaled, onChange: (e) => { c.scaled = e.target.checked; } }), h("span", {}, "Scaled")),
       ),
       feedbackControl({ id: "wf-c-fb", label: "This metcon", value: c.feedback, onChange: (v) => { c.feedback = v; } }),
+      condMovesEdit(c),
+    );
+  }
+
+  /** v4 (Agent E): per-movement reps and load (kg; per hand for dumbbells / kettlebells) → conditioning[0].items. */
+  function condMovesEdit(c) {
+    if (!Array.isArray(c.items)) c.items = [];
+    return h("div", { class: "wf-moves", role: "group", "aria-label": "Movements and loads" },
+      h("span", { class: "field-label" }, "Movements and loads"),
+      c.items.length ? h("div", { class: "wf-moves-head", "aria-hidden": "true" }, h("span", {}, "Movement"), h("span", {}, "Reps"), h("span", {}, "kg"), h("span", {})) : null,
+      c.items.map((it, k) => h("div", { class: "wf-move" },
+        h("input", { id: `wf-c-m${k}-name`, class: "input", type: "text", value: it.name, placeholder: "Hang power clean", "aria-label": `Movement ${k + 1}`, autocomplete: "off", onInput: (e) => { it.name = e.target.value; it.exerciseId = null; } }),
+        h("input", { id: `wf-c-m${k}-reps`, class: "input input-num", type: "text", inputmode: "numeric", value: it.reps, placeholder: "reps", "aria-label": `Movement ${k + 1} reps`, autocomplete: "off", onInput: (e) => { it.reps = e.target.value; } }),
+        h("input", { id: `wf-c-m${k}-kg`, class: "input input-num", type: "text", inputmode: "decimal", value: it.loadKg, placeholder: "kg", "aria-label": `Movement ${k + 1} load in kg (per hand for dumbbells)`, autocomplete: "off", onInput: (e) => { it.loadKg = e.target.value; } }),
+        button({ id: `wf-c-m${k}-remove`, icon: "close", kind: "ghost", small: true, ariaLabel: `Remove movement ${k + 1}`, onClick: () => { c.items.splice(k, 1); render(); } }),
+      )),
+      h("p", { class: "field-hint" }, "Dumbbells and kettlebells: the load of one."),
+      button({ id: "wf-c-m-add", label: "Add movement", icon: "plus", kind: "quiet", small: true, onClick: () => { c.items.push({ exerciseId: null, name: "", reps: "", loadKg: "", notes: "" }); render(`wf-c-m${c.items.length - 1}-name`); } }),
     );
   }
 
@@ -914,21 +1046,31 @@ function openForm(ctx, existing) {
         exerciseId: ex.exerciseId,
         name: ex.name,
         sets: ex.sets
-          .filter((st) => num(st.reps) != null)
-          .map((st) => ({ type: st.type, loadKg: num(st.loadKg), bodyweight: num(st.loadKg) == null || Boolean(st.bodyweight), reps: num(st.reps), rir: num(st.rir) })),
+          .filter((st) => num(st[AMOUNT_FIELD[ex.measure || "reps"]]) != null
+            || ((ex.measure === "time" || ex.measure === "distance") && num(st.loadKg) != null))
+          .map((st) => {
+            const set = { type: st.type, loadKg: num(st.loadKg), bodyweight: num(st.loadKg) == null || Boolean(st.bodyweight) };
+            // time / distance exercises: seconds / metres, reps null
+            if (ex.measure === "time" || ex.measure === "distance") return { ...set, reps: null, durationSec: num(st.durationSec), distanceM: num(st.distanceM), rir: num(st.rir) };
+            return { ...set, reps: num(st.reps), rir: num(st.rir) };
+          }),
         feedback: ex.feedback || null,
       })).filter((ex) => ex.sets.length);
     }
     if (secs.includes("run")) {
       const r = draft.run;
-      const km = num(r.distanceKm);
-      const sec = parseClock(ctx, r.duration);
+      // v3: with 2+ parts the totals are their sum (core.runPartsTotals; normalizeSession recomputes them)
+      const parts = (r.parts || []).length > 1 ? safe(() => core.normalizeRunParts(r.parts), []) : [];
+      const tot = parts.length ? safe(() => core.runPartsTotals(parts), null) : null;
+      const km = tot ? tot.distanceKm : num(r.distanceKm);
+      const sec = tot ? tot.durationSec : parseClock(ctx, r.duration);
       base.run = {
+        parts,
         runType: r.runType,
         distanceKm: km,
         durationSec: sec,
         avgPaceSecPerKm: km && sec ? safe(() => core.paceSecPerKm(km, sec), null) || Math.round(sec / km) : null,
-        avgHr: num(r.avgHr),
+        avgHr: tot ? tot.avgHr : num(r.avgHr),
         elevationM: null,
         rpe: num(r.rpe),
         splits: existing?.run?.splits || [],
@@ -938,6 +1080,7 @@ function openForm(ctx, existing) {
     if (secs.includes("conditioning")) {
       const c = draft.cond;
       base.conditioning = [{
+        ...(existing?.conditioning?.[0] || {}), // keeps what this form doesn't edit (the movements and loads logged)
         format: c.format,
         description: c.description.trim(),
         result: { rounds: num(c.rounds), reps: num(c.reps), timeSec: parseClock(ctx, c.time), calories: num(c.calories), completed: Boolean(c.completed) },
@@ -945,6 +1088,10 @@ function openForm(ctx, existing) {
         rpe: num(c.rpe),
         notes: existing?.conditioning?.[0]?.notes || "",
         feedback: c.feedback || null,
+        items: (c.items || []).filter((it) => String(it.name || "").trim() || it.exerciseId).map((it) => ({
+          exerciseId: it.exerciseId || null, name: String(it.name || "").trim(), reps: num(it.reps), calories: it.calories ?? null,
+          distanceM: it.distanceM ?? null, durationSec: it.durationSec ?? null, loadKg: num(it.loadKg), notes: it.notes || "",
+        })),
       }, ...(draft.condExtra || [])];
     }
     return base;
@@ -954,8 +1101,8 @@ function openForm(ctx, existing) {
     const secs = sectionsOf();
     if (!input.date) return "Pick a date.";
     if (secs.includes("strength") && !input.strength?.length && secs.length === 1) return "Add at least one exercise with reps.";
-    if (secs.includes("run") && !input.run?.distanceKm && !input.run?.durationSec) return "Enter a distance or a time.";
-    if (secs.includes("run") && String(draft.run.duration || "").trim() && !input.run.durationSec) return "Write the time as 45:30 or 1:02:10.";
+    if (secs.includes("run") && !input.run?.distanceKm && !input.run?.durationSec) return (draft.run.parts || []).length > 1 ? "Enter a distance or a time for the parts." : "Enter a distance or a time.";
+    if (secs.includes("run") && !((draft.run.parts || []).length > 1) && String(draft.run.duration || "").trim() && !input.run.durationSec) return "Write the time as 45:30 or 1:02:10.";
     if (secs.includes("conditioning") && !input.conditioning[0].description) return "Describe the workout.";
     return "";
   }
@@ -996,7 +1143,7 @@ function openForm(ctx, existing) {
         sheet.close();
         toast({ text: "Changes saved" });
       } else {
-        await saveLoggedSession(ctx, input, { toastText: session.prs?.length ? `Saved · ${plural(session.prs.length, "PR")}` : "Workout saved" });
+        await saveLoggedSession(ctx, input, { toastText: session.prs?.length ? `Saved · ${plural(session.prs.length, "PR")}` : "Workout saved", review: true, source: "history" });
         sheet.close();
       }
     } catch (err) {

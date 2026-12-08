@@ -9,12 +9,14 @@ import {
   localISODate, sortSessionsAsc, sundayOf, truncateBytes, utf8Bytes, weekdayName,
 } from "./prompts/util.js";
 import { CHAT_TOOL_ORDER, NOTE_KINDS, ONBOARDING_TOOL_ORDER, REVIEW_TOOL_ORDER, TOOL_ENUMS, TOOL_SPECS, checkToolSpec } from "./prompts/tools.js";
-import { buildContextSnapshot, buildReviewSnapshot, formatMemory, formatPlanOverview, formatWellnessEntry, formatWorkout } from "./prompts/context.js";
+import { buildContextSnapshot, buildReviewSnapshot, formatMemory, formatPlanOverview, formatWellnessEntry, formatWorkout, reviewGaps } from "./prompts/context.js";
 import {
   CHAT_BUDGETS, ONBOARDING_START_TURN, REVIEW_START_TURN, buildChatTurns, buildInstructionsTurn, isClearCommand, normalizeTurns,
 } from "./prompts/chat.js";
 import { PLAN_BUDGETS, buildPlanPrompt, buildRepairPrompt, expandPlan, formatPaces, normalizePlanBlock } from "./prompts/plan.js";
 import { progressionDigest } from "./progress.js";
+import { swapMeasureFields } from "./swap.js";
+import { fillWorkoutCondLoads } from "./metcon.js";
 import { SUMMARY_STALE_AFTER, buildSummaryPrompt, composeSummary, parseSummary } from "./prompts/summary.js";
 import { buildCommentPrompt, clampWords } from "./prompts/comment.js";
 
@@ -116,7 +118,8 @@ const ERROR_DETAIL_CHARS = 300;
  *   rejects { code, message, text?, detail: PlanError, cutOff: boolean }
  * @property {(instruction: string, opts?: { signal?: AbortSignal, onProgress?: (p: PlanProgress) => void, modelTier?: "complex"|"default" }) => Promise<{ plan: object, validation: object|null, undo?: Function }>} reviseDraft
  * @property {(sessionId: string, opts?: { signal?: AbortSignal }) => Promise<string>} commentOnSession
- * @property {(sessionId: string, opts?: { signal?: AbortSignal, onText?: Function, onTool?: Function }) => Promise<SendResult>} reviewWorkout
+ * @property {(sessionId: string, opts?: { signal?: AbortSignal, onText?: Function, onTool?: Function, source?: ReviewSource }) => Promise<SendResult>} reviewWorkout
+ *   never silent: a failure is stored in the chat with a review_retry ("Review now") action
  * @property {(opts?: { signal?: AbortSignal }) => Promise<{ summarized: number }>} rememberChat fold unsummarized chat into CoachMemory.summary (call from the "Clear chat" tap, before store.chat.clear)
  * @property {(ref: string) => Promise<{ plan: object, undo?: Function }>} undoPlanChange
  * @property {(ref: string, plans?: object[]) => boolean} planChangeActive
@@ -328,15 +331,35 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
     return isPlainObject(ex) ? ex.name : null;
   }
   function withTargets(workout, sessionsAsc, t) {
-    const w = cloneJson(workout);
+    // v4 (Agent E): metcon items carry Rx / the owner's load (filled for plans saved before 2026-12)
+    const w = cloneJson(attempt(() => fillWorkoutCondLoads(workout, { profile: profileCache, sessions: sessionsAsc, today: t }), workout));
     for (const b of Array.isArray(w?.blocks) ? w.blocks : []) {
+      // v3: the app's bpm range per run segment (from max HR / LTHR), so the coach quotes the same numbers
+      if (b?.kind === "run" && Array.isArray(b.segments) && typeof C.segmentHr === "function") {
+        for (const sg of b.segments) {
+          const hr = isPlainObject(sg?.target) ? attempt(() => C.segmentHr(sg, profileCache)) : null;
+          if (hr?.lo != null) sg.target.bpm = [hr.lo, hr.hi];
+          else if (hr?.byFeel) sg.target.byFeel = true;
+        }
+      }
       if (b?.kind !== "strength" || !Array.isArray(b.items)) continue;
       for (const item of b.items) {
-        const target = attempt(() => C.nextTarget(sessionsAsc, item, { today: t }));
-        if (isPlainObject(target)) item.target = { loadKg: target.loadKg ?? null, reps: target.reps ?? null, note: target.note ?? target.reason ?? "" };
+        const target = attempt(() => C.nextTarget(sessionsAsc, item, { today: t, profile: profileCache ?? null, locationId: w?.locationId }));
+        if (isPlainObject(target)) item.target = { loadKg: target.loadKg ?? null, reps: target.reps ?? null, ...timedTarget(target), note: target.note ?? target.reason ?? "" };
       }
     }
     return w;
+  }
+  /**
+   * durationSec / distanceM of a time / distance target (carries, holds, sleds), only when set (CONTRACT-v3), and
+   * the lo / hi range of a first-exposure estimate (CONTRACT-v4), only when it is a real range.
+   */
+  function timedTarget(target) {
+    return {
+      ...(target.durationSec != null ? { durationSec: target.durationSec } : {}),
+      ...(target.distanceM != null ? { distanceM: target.distanceM } : {}),
+      ...(target.lo != null && target.hi != null && target.lo < target.hi ? { lo: target.lo, hi: target.hi } : {}),
+    };
   }
   function strengthItems(plan) {
     const map = new Map();
@@ -354,8 +377,8 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
     const out = [];
     for (const item of items) {
       if (out.length >= max) break;
-      const target = attempt(() => C.nextTarget(sessionsAsc, item, { today: t }));
-      if (isPlainObject(target)) out.push({ exerciseId: item.exerciseId, loadKg: target.loadKg ?? null, reps: target.reps ?? null, note: clip(target.note ?? "", 90) });
+      const target = attempt(() => C.nextTarget(sessionsAsc, item, { today: t, profile: profileCache ?? null }));
+      if (isPlainObject(target)) out.push({ exerciseId: item.exerciseId, loadKg: target.loadKg ?? null, reps: target.reps ?? null, ...timedTarget(target), note: clip(target.note ?? "", 90) });
     }
     return out;
   }
@@ -536,6 +559,14 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
     if (isPlainObject(run)) {
       if ("easyPaceSecPerKm" in run) run.easyPaceSecPerKm = toSec(run.easyPaceSecPerKm);
       if (isPlainObject(run.recentRace) && "timeSec" in run.recentRace) run.recentRace.timeSec = toSec(run.recentRace.timeSec);
+      // v3: heart-rate basis for the app's bpm ranges ("186", "186 bpm"); implausible values are refused with a note
+      const HB = C.HR_BOUNDS ?? { maxHr: [120, 230], lthr: [100, 215], restingHr: [30, 110] };
+      for (const k of ["maxHr", "lthr", "restingHr"]) {
+        if (!(k in run) || run[k] === null) continue;
+        const v = Math.round(Number(String(run[k]).replace(/\s*bpm\s*$/i, "").replace(",", ".")));
+        if (Number.isFinite(v) && v >= HB[k][0] && v <= HB[k][1]) run[k] = v;
+        else { notes.push(`experience.running.${k} "${run[k]}" ignored (${HB[k][0]}-${HB[k][1]} bpm)`); delete run[k]; }
+      }
     }
     if (isPlainObject(patch.goals?.event) && "goalTimeSec" in patch.goals.event) patch.goals.event.goalTimeSec = toSec(patch.goals.event.goalTimeSec);
     if (Array.isArray(patch.experience?.knownLifts)) {
@@ -630,10 +661,15 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
             throw new Error(`${ex.id} isn't possible with the equipment at ${w.locationId || "this location"}${Array.isArray(subs) && subs.length ? `; allowed swaps: ${subs.join(", ")}` : ""}`);
           }
           const old = item.exerciseId;
-          item.alternatives = [old, ...(Array.isArray(item.alternatives) ? item.alternatives : [])].filter((x, i, a) => x && x !== ex.id && a.indexOf(x) === i).slice(0, 4);
+          if (isStrength) Object.assign(item, attempt(() => swapMeasureFields(item, ex, cat), {}) ?? {}); // reps ↔ seconds / metres
+          item.alternatives =[old, ...(Array.isArray(item.alternatives) ? item.alternatives : [])].filter((x, i, a) => x && x !== ex.id && a.indexOf(x) === i).slice(0, 4);
           item.exerciseId = ex.id;
           item.name = ex.name;
           if (isStrength && numOr(ch.loadKg) === undefined) item.loadKg = null; // recalibrate on the new exercise
+          if (!isStrength) { // v4: a metcon swap recomputes Rx and the owner's load for the new movement
+            delete item.rxKg; delete item.advKg; delete item.rxNote;
+            if (numOr(ch.loadKg) === undefined) item.loadKg = null;
+          }
           parts.push(`${label} → ${clip(ex.name, 28)}`);
         }
       }
@@ -650,6 +686,14 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
           const v = clampInt(ch.reps, 1, 500, item.reps);
           if (v !== item.reps) { parts.push(`${nameOf(item)} ${item.reps ?? "?"}→${v} reps`); item.reps = v; }
         }
+      }
+      // seconds / metres per set for timed exercises (carries, holds, sleds; CONTRACT-v3): the amount replaces reps
+      for (const [key, unit, max] of [["durationSec", "s", 3600], ["distanceM", "m", 10000]]) {
+        const amt = numOr(ch[key]);
+        if (amt === undefined || !(amt > 0)) continue;
+        const v = clampInt(amt, 1, max, item[key]);
+        if (v !== item[key]) { parts.push(`${nameOf(item)} ${item[key] ?? "?"}→${v} ${unit}`); item[key] = v; }
+        if (isStrength) item.reps = null;
       }
       const rir = numOr(ch.targetRir);
       if (rir !== undefined && isStrength) {
@@ -974,7 +1018,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         const stats = attempt(() => C.exerciseStats(sortSessionsAsc(all), id));
         return {
           label: `Read ${ex?.name ?? id} history`,
-          result: { exerciseId: id, count: matching.length, sessions: matching.slice(0, limit).map(line), stats: compactStats(stats) },
+          result: { exerciseId: id, count: matching.length, sessions: matching.slice(0, limit).map(line), stats: compactStats(stats, attempt(() => cat.measureOf?.(id)) ?? "reps") },
         };
       }
       const list = ((await store.sessions.list({ ...query, limit })) ?? []).filter(inRange).slice(0, limit);
@@ -1053,27 +1097,34 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
     async update_session(input, ctx, signal) {
       const id = String(input.sessionId ?? input.id ?? "").trim();
       if (!id) throw new Error("sessionId is required");
-      if (!isPlainObject(input.patch)) throw new Error("patch must be an object");
+      // CONTRACT-v4: the post-workout review may fix only the session it reviews
+      if (ctx.mode === "review" && ctx.sessionId && id !== ctx.sessionId) throw new Error(`In the review you can only fix the session just reviewed (sessionId ${ctx.sessionId})`);
       const existing = await store.sessions.get(id);
       if (!isPlainObject(existing)) throw new Error(`No session with id ${id}`);
       const clean = {};
       const ignored = [];
-      const { feedback: fbPatch, ...restPatch } = input.patch;
+      const { feedback: fbPatch, ...restPatch } = sessionPatchFromToolInput(input);
       for (const [k, v] of Object.entries(restPatch)) (SESSION_PATCH_KEYS.includes(k) ? (clean[k] = cloneJson(v)) : ignored.push(k));
+      if ("coachComment" in clean) clean.coachComment = clampWords(String(clean.coachComment ?? ""), 120);
+      // patch semantics (CONTRACT-v4): only what was sent changes; a metcon edit merges into the logged one
+      const mergedIn = attempt(() => C.mergeSessionPatch(existing, clean), null);
+      const raw = isPlainObject(mergedIn?.session) ? mergedIn.session : { ...existing, ...clean };
+      const derived = Array.isArray(mergedIn?.changes) ? mergedIn.changes : [];
+      const keys = new Set(Object.keys(clean));
+      if (raw.title !== existing.title) keys.add("title");
       let fbNote = null;
       if (fbPatch !== undefined) {
-        const r = applyFeedbackPatch({ ...existing, ...clean }, fbPatch);
+        const r = applyFeedbackPatch(raw, fbPatch);
         if (!r.applied.length) throw new Error(`No exercise matched the feedback${r.unknown.length ? ` (${r.unknown.join(", ")})` : ""}. Exercises: ${(existing.strength ?? []).map((e) => e.exerciseId || e.name).join(", ") || "none"}`);
-        if (r.strength) clean.strength = r.strength;
-        if (r.conditioning) clean.conditioning = r.conditioning;
+        if (r.strength) { raw.strength = r.strength; keys.add("strength"); }
+        if (r.conditioning) { raw.conditioning = r.conditioning; keys.add("conditioning"); }
         fbNote = { tagged: r.applied, ...(r.unknown.length ? { unmatched: r.unknown } : {}) };
       }
-      if (!Object.keys(clean).length) throw new Error(`Nothing to update (allowed: ${SESSION_PATCH_KEYS.join(", ")})`);
-      if ("coachComment" in clean) clean.coachComment = clampWords(String(clean.coachComment ?? ""), 120);
-      const merged = attempt(() => C.normalizeSession({ ...existing, ...clean }, { today: ctx.today }), { ...existing, ...clean });
+      if (!keys.size) throw new Error(`Nothing to update (fields: workoutTitle, ${SESSION_PATCH_KEYS.filter((k) => k !== "title").join(", ")}, feedback)${ignored.length ? `; not editable: ${ignored.join(", ")}` : ""}`);
+      const merged = attempt(() => C.normalizeSession(raw, { today: ctx.today }), raw);
       const patch = {};
-      for (const k of Object.keys(clean)) patch[k] = merged[k] ?? clean[k];
-      if ("strength" in clean || "run" in clean) {
+      for (const k of keys) patch[k] = merged[k] ?? raw[k];
+      if (keys.has("strength") || keys.has("run")) {
         const prior = sortSessionsAsc(await soft(() => store.sessions.list({ limit: SESSIONS_FETCH_LIMIT }), []))
           .filter((s) => s.id !== id && String(s.date) <= String(merged.date));
         const prs = attempt(() => C.detectPrs({ ...merged, id }, prior));
@@ -1082,14 +1133,15 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       patch.updatedAt = nowIso();
       guard(signal);
       const res = await store.sessions.update(id, patch);
-      const title = clip(existing.title || existing.type || "session", 30);
-      const label = Object.keys(clean).length === 1 && "coachComment" in clean ? `Comment saved · ${title}`
+      const title = clip(patch.title || existing.title || existing.type || "session", 30);
+      const label = keys.size === 1 && keys.has("coachComment") ? `Comment saved · ${title}`
         : fbNote && Object.keys(restPatch).length === 0 ? `Feedback · ${title} · ${clip(fbNote.tagged.join(", "), 50)}` : `Updated · ${title}`;
       ctx.actions.push({ type: "updated_session", label, ref: id, undo: res?.undo });
       return {
         label,
         result: {
-          id, updated: Object.keys(clean), session: formatSessionCompact({ ...existing, ...patch }, { notesChars: 80, commentChars: 80 }),
+          id, updated: [...keys], session: formatSessionCompact({ ...existing, ...patch }, { notesChars: 80, commentChars: 80 }),
+          ...(derived.length ? { alsoChanged: derived } : {}),
           ...(fbNote ? { feedback: fbNote } : {}), ...(ignored.length ? { ignored } : {}),
           ...(fbNote ? { nextTargets: await feedbackTargets({ ...existing, ...patch, id }, ctx.today) } : {}),
         },
@@ -1184,12 +1236,22 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       });
       const defLoc = profile?.equipment?.defaultLocationId ?? locs[0].id;
       const subs = attempt(() => C.findSubstitutes(ex.id, equipmentSet(profile, defLoc), profile, { limit: 3 }), []);
+      // CONTRACT-v4: always a start load + range (own log → related lifts → standards), so the coach never says "no data"
+      const sessionsForLoad = typeof C.estimateLoad === "function" ? await loadSessionsAsc() : [];
+      const est = typeof C.estimateLoad === "function" ? attempt(() => C.estimateLoad(ex.id, {
+        sessions: sessionsForLoad, profile, reps: input.reps ?? null, rir: input.rir ?? null, today: today(),
+        locationId: locs.some((l) => l.id === input.locationId) ? input.locationId : undefined,
+      })) : null;
+      const startLoad = isPlainObject(est) && est.loadKg != null
+        ? { kg: est.loadKg, lo: est.lo, hi: est.hi, basis: est.basis, from: est.from, perHand: est.perHand === true, note: clip(est.note ?? "", 220) }
+        : isPlainObject(est) ? { kg: null, basis: est.basis, note: clip(est.note ?? "", 160) } : undefined;
       return {
         label: `Looked up ${clip(ex.name, 30)}`,
         result: {
           id: ex.id, name: ex.name, pattern: ex.pattern, modality: ex.modality, primary: ex.primary, secondary: ex.secondary,
           equipment: ex.equipment, unit: ex.unit, skill: ex.skill, jointStress: ex.jointStress, allowed,
           substitutes: (Array.isArray(subs) ? subs : []).slice(0, 3).map((id) => (exerciseName(id) ? `${id} (${exerciseName(id)})` : String(id))),
+          ...(startLoad ? { startLoad } : {}),
         },
       };
     },
@@ -1289,7 +1351,8 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
     const message = { role: "assistant", text: String(text ?? ""), actions: actions.map(({ type, label, ref }) => ({ type, label, ref: ref ?? null })), error: error ?? null };
     const errorDetail = errorDetailOf(error, detail);
     if (errorDetail) message.errorDetail = errorDetail;
-    await soft(() => store.chat.append(message));
+    // true when stored (reviewWorkout only marks a session reviewed once its reply is in the chat)
+    return soft(async () => { await store.chat.append(message); return true; }, false);
   }
   function toolCount(lim) {
     if (!isPlainObject(lim?.tools) || toolsBlocked) return 0;
@@ -1404,7 +1467,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
 
   // ---------- plans ----------
 
-  function normalizePlan(raw, { id, weekStart, profile, block = null }) {
+  function normalizePlan(raw, { id, weekStart, profile, block = null, sessions = [], today: t = null }) {
     const defLoc = profile?.equipment?.defaultLocationId || profileLocations(profile)[0].id;
     // the reply is compact (PLAN_JSON_SPEC: defaults and nulls omitted): restore the CONTRACT §4 shape first;
     // an omitted "block" ("block"?=digest.block) takes the app's count (`block`: the draft's, else the digest's)
@@ -1426,7 +1489,10 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         if (b.kind === "conditioning") return { ...b, items: (Array.isArray(b.items) ? b.items : []).map(fillName) };
         return b;
       });
-      return { ...w, id: wid, locationId: w.locationId || defLoc, blocks };
+      const out = { ...w, id: wid, locationId: w.locationId || defLoc, blocks };
+      // v4 (Agent E): the model writes the movement and tier; code writes rxKg (CrossFit Rx table), advKg (history)
+      // and loadKg = advKg ?? rxKg on every metcon item, overriding any number the model wrote
+      return attempt(() => fillWorkoutCondLoads(out, { profile, sessions, today: t ?? today() }, { force: true }), out);
     });
     return {
       id, status: "draft", weekStart, createdAt: nowIso(), approvedAt: null,
@@ -1529,7 +1595,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         onText: ({ text }) => { streamedChars = text.length; progress(phaseNow, { chars: text.length }); },
       };
       const raw = await callJson(prompt, jsonOpts);
-      let plan = normalizePlan(raw, { id, weekStart, profile, block: defaultBlock });
+      let plan = normalizePlan(raw, { id, weekStart, profile, block: defaultBlock, sessions: sessionsAsc, today: t });
 
       progress("validating");
       phaseNow = "validating";
@@ -1544,7 +1610,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
           const raw2 = await callJson(buildRepairPrompt({
             ...common, plan, errors: validation.errors, locationIds: profileLocations(profile).map((l) => l.id), defaultLocationId,
           }), jsonOpts);
-          const plan2 = normalizePlan(raw2, { id, weekStart, profile, block: plan.block ?? defaultBlock });
+          const plan2 = normalizePlan(raw2, { id, weekStart, profile, block: plan.block ?? defaultBlock, sessions: sessionsAsc, today: t });
           const v2 = validate(plan2);
           if (plan2.workouts.length && errorCount(v2) <= errorCount(validation)) {
             plan = plan2;
@@ -1637,23 +1703,29 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
   // ---------- post-workout review ----------
 
   /**
-   * Post-workout review (CONTRACT-v2): started by the owner's save tap on a Plan quick-log. One sample call
-   * (default tier, cache false) with the review tools: Claude reviews the session and its feedback and may change
-   * remaining workouts with update_plan_workout. The reply is stored as an assistant chat message (with plan_change
-   * actions) after an event line, and session.reviewedAt is set. Always resolves { text, actions, error }.
+   * Post-workout review (CONTRACT-v2, v3 §B): started by the owner's save tap on any finishing save path (Plan
+   * "Done as planned", the live workout sheet's Finish, History "Add workout") or by a "Review now" tap. One sample
+   * call (default tier, cache false) with the review tools: Claude summarizes the session, asks what would log it
+   * better, gives insights for the next workout and may change remaining workouts with update_plan_workout. The reply
+   * is stored as an assistant chat message (plan_change actions + a reviewed_session action whose ref is the session
+   * id, so a later chat turn can fix the session with update_session) after an event line, and session.reviewedAt
+   * is set. A failure (also Stop, a cut-off call or a reply that could not be stored) is stored too, as an assistant
+   * message carrying the error code and a review_retry action ("Review now", ref = session id), so it never
+   * vanishes. Always resolves { text, actions, error }.
    * @param {string} sessionId
-   * @param {{ signal?: AbortSignal, onText?: Function, onTool?: Function }} [opts]
+   * @param {{ signal?: AbortSignal, onText?: Function, onTool?: Function, source?: ReviewSource }} [opts]
    * @returns {Promise<SendResult>}
    */
-  async function reviewWorkout(sessionId, { signal, onText, onTool } = {}) {
+  async function reviewWorkout(sessionId, { signal, onText, onTool, source = "plan" } = {}) {
     const actions = [];
     if (!store) return { text: "", actions, error: "no_user" };
     const blocked = unavailableCode();
     if (blocked) return { text: "", actions, error: blocked };
     let partial = "";
+    let session = null;
+    const id = String(sessionId ?? "");
     try {
-      const id = String(sessionId ?? "");
-      const session = await store.sessions.get(id);
+      session = await store.sessions.get(id);
       if (!isPlainObject(session)) return { text: "", actions, error: "not_found" };
       const t = today();
       const [profile, coachMem, state, agreed, sessionsDesc, wellness, planList] = await Promise.all([
@@ -1670,7 +1742,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       const items = strengthItems(plan);
       const exercises = (session.strength ?? []).filter(isPlainObject).slice(0, 10).map((e) => {
         const item = items.get(e.exerciseId) ?? (e.exerciseId ? { exerciseId: e.exerciseId, reps: String(e.sets?.find((x) => x?.type !== "warmup")?.reps ?? ""), progression: "double" } : null);
-        const target = item ? attempt(() => C.nextTarget(sessionsAsc, item, { today: t })) : null;
+        const target = item ? attempt(() => C.nextTarget(sessionsAsc, item, { today: t, profile, locationId: planned?.locationId })) : null;
         return { exerciseId: e.exerciseId ?? null, name: e.name, feedback: e.feedback ?? null, target: isPlainObject(target) ? target : null };
       });
       const wl = Array.isArray(wellness) ? wellness : [];
@@ -1678,27 +1750,25 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         sessions: sessionsAsc, plans: [...(Array.isArray(planList) ? planList : []), plan].filter(isPlainObject), wellness: wl, profile, today: t, weeks: 2,
       }));
       const lim = await getLimits();
-      const ctx = { mode: "review", actions, onTool, today: t };
-      const tools = plan ? makeTools("review", ctx, toolCount(lim)) : [];
+      // CONTRACT-v4: update_session is offered for THIS session only (the impl refuses other ids), with or without a plan
+      const ctx = { mode: "review", actions, onTool, today: t, sessionId: id };
+      const tools = makeTools("review", ctx, toolCount(lim)).filter((x) => plan || x.name === "update_session");
       const toolNames = tools.map((x) => x.name);
       const head = buildInstructionsTurn({ mode: "review", rules: K.REVIEW_RULES, snapshot: "", toolNames });
       const snapshot = buildReviewSnapshot({
         today: t, weekday: weekdayName(t), profile, coach: memoryForPrompt(coachMem),
         equipmentNames: isPlainObject(cat.EQUIPMENT) ? cat.EQUIPMENT : {},
-        session, plannedWorkout: planned, exercises, plan,
+        session, plannedWorkout: planned ? attempt(() => fillWorkoutCondLoads(planned, { profile, sessions: sessionsAsc.filter((x) => x?.id !== id), today: t }), planned) : null, exercises, plan,
         remaining: workouts.filter((w) => !locked.has(w.id)).map((w) => withTargets(w, sessionsAsc, t)),
         doneWorkouts: workouts.filter((w) => locked.has(w.id)),
         digest, wellness: wl,
         trainingSummary: attempt(() => C.trainingSummary(sessionsAsc, profile, { weeks: 4, today: t })),
         pacesText: pacesFor(profile),
+        gaps: attempt(() => reviewGaps(session, { plannedWorkout: planned }), []),
       }, { maxBytes: Math.max(2000, Math.min(26000, CHAT_BUDGETS.instructionsBytes - utf8Bytes(head))) });
       const instructions = buildInstructionsTurn({ mode: "review", rules: K.REVIEW_RULES, snapshot, toolNames });
       const tagged = exercises.filter((e) => e.feedback).map((e) => `${clip(e.name || e.exerciseId, 24)} ${e.feedback}`);
-      await soft(() => store.chat.append({
-        role: "event",
-        text: clip(`Logged ${session.title || "a workout"} from the Plan tab${tagged.length ? ` (felt: ${tagged.join(", ")})` : ""}; the coach reviews it.`, 280),
-        actions: [], error: null,
-      }));
+      await soft(() => store.chat.append({ role: "event", text: reviewEventText(session, source, tagged, t), actions: [], error: null }));
       const res = await callSample([{ role: "user", content: instructions }, { role: "user", content: REVIEW_START_TURN }], {
         cache: false,
         modelTier: tierFor("default", lim),
@@ -1706,16 +1776,19 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         tools: tools.length ? tools : undefined,
         onText: typeof onText === "function" ? (u) => { partial = u.text; emit(onText, { text: u.text, delta: u.delta }); } : undefined,
       });
-      const reply = String(res?.text ?? "");
-      await persistReply(reply, actions, null);
+      const reply = String(res?.text ?? "").trim();
+      if (!reply) throw { code: "empty_completion", message: "the review came back empty" };
+      // reviewedAt only once the reply is stored: otherwise "Review now" must stay available
+      const stored = await persistReply(reply, [...actions, reviewedAction(session, t)], null);
+      if (!stored) throw { code: "store_error", message: "the review could not be saved to the chat", text: reply };
       await soft(() => store.sessions.update(id, { reviewedAt: nowIso() }));
       return { text: reply, actions, error: null };
     } catch (e) {
       const err = isPlainObject(e) && typeof e.code === "string" ? e : anyError(e);
       const kept = err.code === "refused" ? "" : (typeof err.text === "string" ? err.text : partial);
       const errorDetail = errorDetailOf(err.code, err.message);
-      // keep what the tools already changed visible (with Undo); a plain failure is reported by the UI only
-      if (actions.length) await persistReply(kept, actions, err.code, err.message);
+      // never silent: the failure (with what the tools already changed, each with Undo) and a "Review now" action
+      if (isPlainObject(session)) await persistReply(kept, [...actions, reviewRetryAction(session, today())], err.code, err.message);
       return { text: kept, actions, error: err.code, ...(errorDetail ? { errorDetail } : {}) };
     }
   }
@@ -1779,6 +1852,57 @@ export function isCutOff(code, message, text, streamedChars) {
   return code === "upstream_error" && Number(streamedChars) > 0;
 }
 
+/**
+ * Where a post-workout review was started: the save tap that finished the workout ("plan": Plan "Done as planned",
+ * "workout": the live workout sheet's Finish, "history": History "Add workout") or a "Review now" tap ("retry").
+ * @typedef {"plan"|"workout"|"history"|"retry"} ReviewSource
+ */
+
+/** ChatMessage action types of the post-workout review (v3): the reviewed session, and "Review now" after a failure. */
+export const REVIEW_ACTION_TYPES = Object.freeze({ reviewed: "reviewed_session", retry: "review_retry" });
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** "Easy run + strides (Dec 4)" for chat lines; the bare title for today's session. */
+function reviewSessionLabel(session, today) {
+  const title = clip(String(session?.title || "your workout"), 60);
+  const d = String(session?.date ?? "");
+  if (!isIsoDate(d) || d === today) return title;
+  const [y, m, day] = d.split("-").map(Number);
+  return `${title} (${MONTHS[m - 1]} ${day}${String(y) !== String(today).slice(0, 4) ? ` ${y}` : ""})`;
+}
+
+/**
+ * The chat event line written when a post-workout review starts (shown to the owner and, as an "[App event]", to
+ * the chat coach later).
+ * @param {object} session
+ * @param {ReviewSource} source
+ * @param {string[]} [tagged] "Back squat hard" per exercise the owner tagged
+ * @param {string} [today] YYYY-MM-DD
+ * @returns {string}
+ */
+export function reviewEventText(session, source, tagged = [], today = "") {
+  const label = reviewSessionLabel(session, today);
+  const felt = tagged.length ? ` (felt: ${tagged.join(", ")})` : "";
+  const head = {
+    plan: `Logged ${label} from the Plan tab`,
+    workout: `Finished ${label}`,
+    history: `Added ${label} in History`,
+    retry: `Review of ${label} requested`,
+  }[source] ?? `Logged ${label}`;
+  return clip(`${head}${felt}; the coach reviews it.`, 280);
+}
+
+/** The reviewed_session action stored with a review reply: ref = session id (the chat coach's handle for update_session). */
+function reviewedAction(session, today) {
+  return { type: REVIEW_ACTION_TYPES.reviewed, label: `Reviewed · ${reviewSessionLabel(session, today)}`, ref: String(session.id ?? "") || null };
+}
+
+/** The "Review now" action stored with a failed review: ref = session id. */
+function reviewRetryAction(session, today) {
+  return { type: REVIEW_ACTION_TYPES.retry, label: `Review now · ${reviewSessionLabel(session, today)}`, ref: String(session.id ?? "") || null };
+}
+
 /** `ChatMessage.errorDetail`: the platform's developer message for a failed call (≤ 300 chars), for debugging. */
 function errorDetailOf(code, message) {
   if (!code || code === "cancelled") return "";
@@ -1813,13 +1937,63 @@ export function sessionFromToolInput(input) {
     }));
   }
   if (Array.isArray(s.conditioning)) {
-    s.conditioning = s.conditioning.filter(isPlainObject).map(({ metconFormat, summary, rounds, reps, timeSec, calories, completed, ...c }) => {
+    s.conditioning = s.conditioning.filter(isPlainObject).map(({ metconFormat, summary, rounds, reps, timeSec, calories, completed, movements, moves, loads, ...c }) => {
       const result = isPlainObject(c.result) ? { ...c.result } : {};
       for (const [k, v] of Object.entries({ rounds, reps, timeSec, calories, completed })) if (v !== undefined) result[k] = v;
+      // v4: `movements` (the schema can't name a property "items"; moves/loads accepted) = Session.conditioning[].items
+      const mv = [movements, moves, loads].find(Array.isArray);
+      if (mv && !Array.isArray(c.items)) c.items = mv;
       return { ...c, format: metconFormat ?? c.format ?? null, description: String(summary ?? c.description ?? ""), result };
     });
   }
   return s;
+}
+
+/** update_session aliases for a metcon's movements (the schema can't name a property `items`). */
+const MOVEMENT_KEYS = ["movements", "moves", "loads", "items"];
+
+/**
+ * Map update_session's tool input to a Session-named PATCH for core.mergeSessionPatch (CONTRACT-v4, Agent G).
+ * Accepts the flat fields, `{ patch: {...} }` and `{ session: {...} }` (flat fields win), and log_session's names:
+ * workoutTitle → title, sessionType → type; per metcon metconFormat → format, summary → description, flat
+ * rounds/reps/timeSec/calories/completed → result, movements (or moves/loads/items) → items; minutes / timeCapMin
+ * are kept for the description's shape. Unlike sessionFromToolInput, a field that was not sent stays absent, so it
+ * keeps its logged value: nothing is reset to a default.
+ * @param {object} input
+ * @returns {object}
+ */
+export function sessionPatchFromToolInput(input) {
+  const i = isPlainObject(input) ? input : {};
+  const { sessionId, id, patch, session, ...flat } = i;
+  let inner = isPlainObject(patch) ? patch : isPlainObject(session) ? session : {};
+  if (isPlainObject(inner.session)) inner = { ...inner.session, ...Object.fromEntries(Object.entries(inner).filter(([k]) => k !== "session")) };
+  const src = { ...inner, ...flat };
+  const out = {};
+  for (const [k, v] of Object.entries(src)) {
+    if (v === undefined) continue;
+    const key = k === "workoutTitle" ? "title" : k === "sessionType" ? "type" : k;
+    if (key === "title" && src.title !== undefined && k === "workoutTitle") continue; // plain `title` wins
+    out[key] = v;
+  }
+  if (Array.isArray(out.strength)) out.strength = sessionFromToolInput({ strength: out.strength }).strength;
+  if (out.missedReason != null && !TOOL_ENUMS.MISSED_REASONS.includes(out.missedReason)) out.missedReason = "other";
+  if (Array.isArray(out.conditioning)) {
+    out.conditioning = out.conditioning.map((c) => {
+      if (!isPlainObject(c)) return null;
+      const { metconFormat, summary, rounds, reps, timeSec, time, calories, completed, result, ...rest } = c;
+      const e = {};
+      for (const [k, v] of Object.entries(rest)) if (v !== undefined && !MOVEMENT_KEYS.includes(k)) e[k] = v;
+      if (metconFormat !== undefined || rest.format !== undefined) e.format = metconFormat ?? rest.format;
+      if (summary !== undefined || rest.description !== undefined) e.description = String(summary ?? rest.description ?? "");
+      const r = isPlainObject(result) ? { ...result } : {};
+      for (const [k, v] of Object.entries({ rounds, reps, timeSec: timeSec ?? time, calories, completed })) if (v !== undefined) r[k] = v;
+      if (Object.keys(r).length) e.result = r;
+      const mk = MOVEMENT_KEYS.find((k) => Array.isArray(rest[k]));
+      if (mk) e.items = rest[mk];
+      return e;
+    });
+  }
+  return out;
 }
 
 /**
@@ -1859,7 +2033,7 @@ export function sameSessionContent(a, b) {
   if (!isPlainObject(a) || !isPlainObject(b)) return false;
   if (a.date !== b.date || a.type !== b.type || (a.status ?? "done") !== (b.status ?? "done")) return false;
   const key = (s) => JSON.stringify({
-    st: (s.strength ?? []).map((e) => [e?.exerciseId ?? e?.name ?? null, (e?.sets ?? []).map((x) => [x?.type ?? "work", x?.loadKg ?? null, x?.reps ?? null, x?.rir ?? null])]),
+    st: (s.strength ?? []).map((e) => [e?.exerciseId ?? e?.name ?? null, (e?.sets ?? []).map((x) => [x?.type ?? "work", x?.loadKg ?? null, x?.reps ?? null, x?.rir ?? null, x?.durationSec ?? null, x?.distanceM ?? null])]),
     run: s.run ? [s.run.runType ?? null, s.run.distanceKm ?? null, s.run.durationSec ?? null] : null,
     cond: (s.conditioning ?? []).map((c) => [c?.format ?? null, c?.description ?? "", c?.result?.rounds ?? null, c?.result?.reps ?? null, c?.result?.timeSec ?? null, c?.result?.calories ?? null]),
   });
@@ -1880,9 +2054,9 @@ function sessionLabel(s) {
   return `Logged · ${clip(s.title, 30)}${detail ? ` · ${detail}` : ""}`;
 }
 
-function compactStats(stats) {
+function compactStats(stats, measure = "reps") {
   if (!isPlainObject(stats)) return null;
-  const last = isPlainObject(stats.last) ? `${stats.last.date ?? ""} ${fmtSets(stats.last.sets)}`.trim() : stats.last ?? null;
+  const last = isPlainObject(stats.last) ? `${stats.last.date ?? ""} ${fmtSets(stats.last.sets, measure)}`.trim() : stats.last ?? null;
   return {
     exposures: Array.isArray(stats.exposures) ? stats.exposures.length : stats.exposures ?? null,
     last,

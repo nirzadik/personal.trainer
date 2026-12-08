@@ -5,6 +5,8 @@ import {
   clip, compactJson, compactValue, fmtDuration, fmtNum, fmtPace, formatSessionCompact,
   isPlainObject, joinSections, selectNotes, truncateBytes, utf8Bytes,
 } from "./util.js";
+import { itemAmount } from "../catalog.js";
+import { condLoadPromptText } from "../metcon.js";
 
 /** Byte budgets of the snapshot sections (the total is capped separately). */
 export const CONTEXT_BUDGETS = Object.freeze({
@@ -19,15 +21,19 @@ export const CONTEXT_BUDGETS = Object.freeze({
 
 /**
  * Text lines for one strength item, e.g.
- * "- back_squat (Back squat): 3×5 @RIR 2, rest 180s → target 102.5 kg × 5 (+2.5 kg) | alt front_squat".
+ * "- back_squat (Back squat): 3×5 @RIR 2, rest 180s → target 102.5 kg × 5 (+2.5 kg) | alt front_squat";
+ * a time / distance item: "- farmer_carry: 3×40s @RIR 2 → target 24 kg × 50s".
  * @param {object} item StrengthItem (optionally with `target` = core.nextTarget result)
  * @returns {string}
  */
 export function formatStrengthItem(item) {
   if (!isPlainObject(item)) return "";
   const name = item.name && item.name.toLowerCase() !== String(item.exerciseId).replace(/_/g, " ") ? ` (${clip(item.name, 40)})` : "";
+  // time / distance exercises (carries, holds, sleds) are dosed in seconds / metres per set, never reps (CONTRACT-v3)
+  const amount = itemAmount(item);
+  const timed = amount.measure === "time" || amount.measure === "distance";
   const dose = [
-    `${item.sets ?? "?"}×${item.reps ?? "?"}`,
+    `${item.sets ?? "?"}×${timed ? amount.text.replace(/ (s|m|min)$/, "$1") : item.reps ?? "?"}`,
     item.targetRir !== null && item.targetRir !== undefined ? `@RIR ${item.targetRir}` : null,
     item.loadKg ? `${fmtNum(item.loadKg)} kg planned` : null,
   ].filter(Boolean).join(" ");
@@ -40,7 +46,12 @@ export function formatStrengthItem(item) {
   const t = item.target;
   if (isPlainObject(t) && (t.loadKg !== undefined || t.reps !== undefined || t.note)) {
     const hasLoad = t.loadKg !== null && t.loadKg !== undefined;
-    const tl = hasLoad ? `${fmtNum(t.loadKg)} kg${t.reps ? ` × ${t.reps}` : ""}` : `${t.reps ? `${t.reps} reps, ` : ""}no load yet`;
+    // CONTRACT-v4: a first exposure carries an estimate and its range; never print "no load"
+    const kg = hasLoad ? `${fmtNum(t.loadKg)} kg${t.lo != null && t.hi != null && t.lo < t.hi ? ` (range ${fmtNum(t.lo)}-${fmtNum(t.hi)})` : ""}` : null;
+    const tAmt = t.durationSec ? `${t.durationSec}s` : t.distanceM ? `${t.distanceM}m` : null;
+    const tl = tAmt
+      ? `${kg ?? "bodyweight"} × ${tAmt}`
+      : kg ? `${kg}${t.reps ? ` × ${t.reps}` : ""}` : `${t.reps ? `${t.reps} reps, ` : ""}bodyweight or by feel`;
     line += ` → target ${tl}${t.note ? ` (${clip(t.note, 90)})` : ""}`;
   }
   if (item.notes) line += ` — ${clip(item.notes, 80)}`;
@@ -69,7 +80,9 @@ export function formatBlock(block) {
     const items = (Array.isArray(b.items) ? b.items : []).map((it) => {
       if (!isPlainObject(it)) return "";
       const amount = it.reps ? `${it.reps} ` : it.calories ? `${it.calories} cal ` : it.distanceM ? `${it.distanceM} m ` : it.durationSec ? `${it.durationSec}s ` : "";
-      return `${amount}${it.exerciseId ?? clip(it.name, 30)}${it.loadKg ? ` @${fmtNum(it.loadKg)} kg` : ""}`;
+      // CONTRACT-v4: "3 hang_power_clean [heavy] Rx 84 / you 55 kg" when the item carries Rx / personal loads
+      const loads = it.rxKg !== undefined || it.advKg !== undefined ? condLoadPromptText(it) : "";
+      return `${amount}${it.exerciseId ?? clip(it.name, 30)}${loads ? ` ${loads}` : it.loadKg ? ` @${fmtNum(it.loadKg)} kg` : ""}`;
     }).filter(Boolean).join(", ");
     const tail = [b.targetRpe ? `target RPE ${b.targetRpe}` : null, b.scaling ? `scaling: ${clip(b.scaling, 100)}` : null]
       .filter(Boolean).join("; ");
@@ -81,7 +94,9 @@ export function formatBlock(block) {
       const what = s.distanceM ? `${s.distanceM} m` : s.durationSec ? fmtDuration(s.durationSec) : "";
       const pace = Array.isArray(s.target?.paceSecPerKm) && s.target.paceSecPerKm.length === 2
         ? ` @ ${fmtDuration(s.target.paceSecPerKm[0])}-${fmtPace(s.target.paceSecPerKm[1])} (${Math.round(s.target.paceSecPerKm[0])}-${Math.round(s.target.paceSecPerKm[1])} s/km)` : "";
-      const effort = [s.target?.hrZone ? `Z${s.target.hrZone}` : null, s.target?.rpe ? `RPE ${s.target.rpe}` : null].filter(Boolean).join(" ");
+      const effort = [s.target?.hrZone ? `Z${s.target.hrZone}` : null,
+        Array.isArray(s.target?.bpm) ? `HR ${s.target.bpm[0]}-${s.target.bpm[1]} bpm` : s.target?.byFeel ? "by feel" : null,
+        s.target?.rpe ? `RPE ${s.target.rpe}` : null].filter(Boolean).join(" ");
       const rec = s.recoverySec ? `, ${s.recoverySec}s ${s.recoveryType || "rec"}` : "";
       return `${s.reps && s.reps > 1 ? `${s.reps}× ` : ""}${what}${pace}${effort ? ` ${effort}` : ""}${rec}`;
     }).filter(Boolean).join("; ");
@@ -289,6 +304,76 @@ export function buildContextSnapshot(data, { maxBytes = 26000 } = {}) {
   return joinSections(sections, maxBytes);
 }
 
+/** Notes that mention a distance, a time or strides ("3.6 km easy + 4 strides", "20 min"). */
+const NOTE_NUMBERS_RE = /\b\d+(?:[.,]\d+)?\s*(?:km|k|mi|m|min|mins|minutes|sec|s)\b|\b\d+\s*(?:x\s*)?strides?\b/i;
+/** A metcon format named in the notes ("done 16min amrap and not emom" → AMRAP: the first one written wins). */
+const NOTE_FORMATS = [[/\bamrap\b/i, "AMRAP"], [/\bemom\b/i, "EMOM"], [/\btabata\b/i, "TABATA"], [/\bchipper\b/i, "CHIPPER"], [/\brounds? for time\b|\brft\b/i, "RFT"], [/\bfor time\b/i, "FOR_TIME"]];
+/** A load in the notes: "60kg", "2X17.5", "2 x 22.5". */
+const NOTE_LOADS_RE = /\b(\d+(?:[.,]\d+)?)\s*kg\b|\b2\s*x\s*(\d+(?:[.,]\d+)?)\b/gi;
+
+/**
+ * What the post-workout review may ask about (v3 §B): data that is missing or ambiguous in a logged session, in
+ * plain words, so the coach asks only about real gaps. Pure; never invents values. At most 5 lines.
+ * - a run without time or without distance, or without any effort measure (RPE or average HR);
+ * - run numbers that are only in the notes (e.g. a 3.6 km part next to strides) when the run has no parts;
+ * - strength work sets with reps but no RIR, or a loaded exercise without a load;
+ * - a metcon without a result; a partial session whose notes don't say what was left out.
+ * @param {object} session
+ * @param {{ plannedWorkout?: object|null }} [opts]
+ * @returns {string[]}
+ */
+export function reviewGaps(session, { plannedWorkout = null } = {}) {
+  if (!isPlainObject(session) || session.status === "missed") return [];
+  const out = [];
+  const notes = String(session.notes ?? "").trim();
+  const r = isPlainObject(session.run) ? session.run : null;
+  if (r) {
+    if (r.distanceKm && !r.durationSec) out.push("run: no time, so no pace");
+    if (r.durationSec && !r.distanceKm) out.push("run: no distance");
+    if (!r.rpe && !r.avgHr && !session.sessionRpe) out.push("run: no effort measure (RPE or average HR)");
+    const hasParts = Array.isArray(r.parts) && r.parts.length > 0;
+    const m = notes.match(NOTE_NUMBERS_RE);
+    if (!hasParts && m) out.push(`run: the notes mention "${clip(m[0], 20)}", which is not in the run data (maybe a part of the run, e.g. easy km before strides)`);
+  }
+  const plannedRir = new Map();
+  for (const b of Array.isArray(plannedWorkout?.blocks) ? plannedWorkout.blocks : []) {
+    for (const it of Array.isArray(b?.items) ? b.items : []) if (it?.exerciseId) plannedRir.set(it.exerciseId, it.targetRir ?? null);
+  }
+  const noRir = [];
+  const noLoad = [];
+  for (const ex of Array.isArray(session.strength) ? session.strength.filter(isPlainObject) : []) {
+    const work = (Array.isArray(ex.sets) ? ex.sets : []).filter((st) => isPlainObject(st) && st.type !== "warmup");
+    const name = clip(ex.name || ex.exerciseId || "an exercise", 30);
+    if (work.length && work.some((st) => st.reps != null) && work.every((st) => st.rir == null || st.rir === "")
+      && (plannedRir.get(ex.exerciseId) != null || !plannedWorkout)) noRir.push(name);
+    if (work.length && work.every((st) => st.reps != null && st.loadKg == null && !st.bodyweight)) noLoad.push(name);
+  }
+  if (noRir.length) out.push(`no RIR on ${noRir.slice(0, 2).join(", ")}${noRir.length > 2 ? ` (+${noRir.length - 2} more)` : ""}`);
+  if (noLoad.length) out.push(`no load on ${noLoad.slice(0, 2).join(", ")}${noLoad.length > 2 ? ` (+${noLoad.length - 2} more)` : ""}`);
+  for (const c of Array.isArray(session.conditioning) ? session.conditioning.filter(isPlainObject).slice(0, 2) : []) {
+    const res = isPlainObject(c.result) ? c.result : {};
+    if (![res.rounds, res.reps, res.timeSec, res.calories].some((v) => v != null && v !== "") && !res.completed) {
+      out.push(`metcon (${c.format || "conditioning"}): no result (rounds, reps or time)`);
+    }
+  }
+  // CONTRACT-v4: notes that say the metcon was done differently, or hold its loads, are fixed, not asked about
+  const c0 = (Array.isArray(session.conditioning) ? session.conditioning : []).find(isPlainObject);
+  if (c0 && notes) {
+    const said = NOTE_FORMATS.map(([re, f]) => [notes.search(re), f]).filter(([at]) => at >= 0).sort((a, b) => a[0] - b[0])[0]?.[1];
+    const logged = String(c0.format || "").toUpperCase();
+    if (said && said !== logged) out.unshift(`metcon: the notes say ${said} but it is logged as ${logged || "no format"}: fix the session with update_session (don't ask)`);
+    // the live sheet pre-fills each movement with the planned load (Agent E), so the notes' loads count as saved
+    // only when a logged movement load matches one of them
+    const itemKg = (Array.isArray(c0.items) ? c0.items : []).filter(isPlainObject).map((it) => Number(it.loadKg)).filter((x) => x > 0);
+    const noted = [...notes.matchAll(NOTE_LOADS_RE)].map((m) => Number(String(m[1] ?? m[2]).replace(",", ".")));
+    if (noted.length && !noted.some((kg) => itemKg.includes(kg))) {
+      out.push("metcon: the loads used are only in the notes: save them as movements with update_session");
+    }
+  }
+  if (session.status === "partial" && !notes) out.push("saved as partial, and the notes don't say what was left out or why");
+  return out.slice(0, 5);
+}
+
 /**
  * Context snapshot for the post-workout review (coach.reviewWorkout): the session just logged with its feedback,
  * app-computed next targets, the agreed plan's remaining (changeable) and done (locked) workouts, the progression
@@ -309,6 +394,7 @@ export function buildContextSnapshot(data, { maxBytes = 26000 } = {}) {
  * @param {object[]} [data.wellness]
  * @param {object} [data.trainingSummary]
  * @param {string} [data.pacesText]
+ * @param {string[]} [data.gaps] reviewGaps(session) (computed here when omitted)
  * @param {{ maxBytes?: number }} [opts]
  * @returns {string}
  */
@@ -324,12 +410,15 @@ export function buildReviewSnapshot(data, { maxBytes = 26000 } = {}) {
   ];
   const targetLines = exercises.filter((e) => isPlainObject(e.target)).map((e) => {
     const t = e.target;
-    const load = t.loadKg !== null && t.loadKg !== undefined ? `${fmtNum(t.loadKg)} kg` : "no load";
-    return `- ${e.exerciseId}: next ${load}${t.reps ? ` × ${t.reps}` : ""}${t.reason ? ` [${t.reason}]` : ""}${t.note ? ` — ${clip(t.note, 140)}` : ""}`;
+    const load = t.loadKg !== null && t.loadKg !== undefined
+      ? `${fmtNum(t.loadKg)} kg${t.lo != null && t.hi != null && t.lo < t.hi ? ` (range ${fmtNum(t.lo)}-${fmtNum(t.hi)})` : ""}` : "bodyweight";
+    const amt = t.durationSec ? `${t.durationSec}s` : t.distanceM ? `${t.distanceM}m` : t.reps ? t.reps : null;
+    return `- ${e.exerciseId}: next ${load}${amt ? ` × ${amt}` : ""}${t.reason ? ` [${t.reason}]` : ""}${t.note ? ` — ${clip(t.note, 140)}` : ""}`;
   });
   const remaining = Array.isArray(d.remaining) ? d.remaining.filter(isPlainObject) : [];
   const done = Array.isArray(d.doneWorkouts) ? d.doneWorkouts.filter(isPlainObject) : [];
   const plan = isPlainObject(d.plan) ? d.plan : null;
+  const gaps = Array.isArray(d.gaps) ? d.gaps.filter((g) => typeof g === "string" && g.trim()) : reviewGaps(s, { plannedWorkout: d.plannedWorkout });
   const sections = [
     { title: "Today", body: `${d.today ?? "?"} (${d.weekday ?? ""})` },
     { title: "Owner profile (JSON)", body: truncateBytes(profileForPrompt(d.profile, "chat"), B.profile) },
@@ -338,9 +427,14 @@ export function buildReviewSnapshot(data, { maxBytes = 26000 } = {}) {
     { title: "Workout just logged", body: formatSessionCompact(s, { notesChars: 300, commentChars: 0 }), maxBytes: 3000 },
     { title: "Planned version of it", body: isPlainObject(d.plannedWorkout) ? formatWorkout(d.plannedWorkout) : "", maxBytes: 3000 },
     { title: "Owner feedback (how each part felt)", body: fbLines.length ? fbLines.join("\n") : "None given." },
+    {
+      title: "Possible logging gaps (found by the app; ask about at most 2, only where the answer changes the log)",
+      body: gaps.length ? gaps.map((g) => `- ${clip(g, 200)}`).join("\n") : "None found.",
+      maxBytes: 1200,
+    },
     { title: "Next targets (computed by the app after this session, feedback included; quote as given)", body: targetLines.join("\n"), maxBytes: 2500 },
     {
-      title: `Remaining workouts of plan ${plan?.id ?? ""} (not done: the only ones update_plan_workout may change)`,
+      title: `Remaining workouts of plan ${plan?.id ?? ""} (not done: the only ones update_plan_workout may change; rotation order, the first is up next)`,
       body: plan ? (remaining.length ? remaining.map(formatWorkout).join("\n\n") : "None: this was the last workout of the week.") : "No agreed plan.",
       maxBytes: 9000,
     },

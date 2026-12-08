@@ -12,8 +12,10 @@ import {
   plural, safe, lsGet, lsSet, errorText,
 } from "./components.js";
 import { exerciseName, prettifyId } from "./ops.js";
-import { swapOptions, swappableItems } from "../swap.js";
+import { swapOptions, swappableItems, swapMeasureFields } from "../swap.js";
 import { saveLoggedSession, workoutDraft, feedbackControl, actionToast } from "./quicklog.js";
+import { runPartsEditor, splitRun, garminSection, hrHint } from "./runparts.js";
+import { condLoadParts } from "../metcon.js";
 
 const STORE_KEY = "pt.liveWorkouts.v1";
 const MAX_AGE_MS = 7 * 24 * 3600 * 1000;
@@ -142,11 +144,12 @@ function newLive(ctx, plan, workout) {
       heavy: slots[i]?.item?.heavy === true,
       incKg: Number(slots[i]?.item?.incrementKg) > 0 ? Number(slots[i].item.incrementKg) : 2.5,
       bw: Boolean(ex.sets?.[0]?.bodyweight),
+      measure: liveMeasure(ex),
       target: ex.target || null,
       feedback: null,
       open: i === 0,
       swappedFrom: null,
-      sets: (ex.sets || []).map((st) => ({ loadKg: st.loadKg ?? null, reps: st.reps ?? null, rir: st.rir ?? null, bodyweight: Boolean(st.bodyweight), done: false, edited: false })),
+      sets: (ex.sets || []).map(liveSet),
     })),
     checks: {}, // warm-up / cool-down / mobility checklists: { [blockIndex]: [bool per item] }
     run: s.run ? {
@@ -157,6 +160,7 @@ function newLive(ctx, plan, workout) {
       avgHr: null,
       rpe: s.run.rpe ?? null,
       target: s.run.target || null,
+      parts: (s.run.parts || []).map((p) => ({ ...p })), // v3: prefilled from the plan when it has 2+ parts
       done: false,
     } : null,
     conditioning: (s.conditioning || []).map((c, k) => ({ ...c, blockIndex: condBlocks[k] ?? null, result: { ...(c.result || {}) }, feedback: null, done: false })),
@@ -182,6 +186,32 @@ function blockHeading(b) {
   }
   const title = { warmup: "Warm-up", cooldown: "Cool-down", mobility: "Mobility" }[b.kind] || prettifyId(b.kind);
   return [title, b.minutes ? `${b.minutes} min` : ""];
+}
+
+/**
+ * How a live exercise is counted: "time" (seconds per set: carries, planks, holds), "distance" (metres per set:
+ * sleds) or "reps" (CONTRACT-v3). Drafts saved before 2026-12 have no `measure`: their target's, else "reps".
+ */
+function liveMeasure(ex) {
+  const m = ex?.measure || ex?.target?.measure;
+  return m === "time" || m === "distance" ? m : "reps";
+}
+/** The set field the measure's stepper edits. */
+const AMOUNT_FIELD = { reps: "reps", time: "durationSec", distance: "distanceM" };
+/** A live set from a session draft set (seconds / metres kept for time / distance exercises). */
+function liveSet(st) {
+  return {
+    loadKg: st.loadKg ?? null, reps: st.reps ?? null, durationSec: st.durationSec ?? null, distanceM: st.distanceM ?? null,
+    rir: st.rir ?? null, bodyweight: Boolean(st.bodyweight), done: false, edited: false,
+  };
+}
+/** "40 s", "1:30 min", "20 m", or the reps; "—" when missing. */
+function amountText(v, measure) {
+  if (v == null || v === "") return "—";
+  if (measure === "distance") return `${v} m`;
+  if (measure !== "time") return String(v);
+  const n = Math.round(Number(v));
+  return n < 90 ? `${n} s` : n % 60 === 0 ? `${n / 60} min` : `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")} min`;
 }
 
 function parseNum(v) {
@@ -437,7 +467,9 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
   function rxText(ex) {
     const t = ex.target;
     if (!t) return "";
-    const rx = [`${t.sets} × ${t.reps || "?"}`, t.targetRir != null ? `@ RIR ${t.targetRir}` : null].filter(Boolean).join(" ");
+    const m = liveMeasure(ex);
+    const amt = m === "reps" ? t.reps || "?" : amountText(t[AMOUNT_FIELD[m]], m);
+    const rx = [`${t.sets} × ${amt}`, t.targetRir != null ? `@ RIR ${t.targetRir}` : null].filter(Boolean).join(" ");
     const load = t.loadKg != null ? `${fmtKg(t.loadKg)} kg` : ex.bw ? "bodyweight" : "pick a load";
     return `${rx} · ${load}`;
   }
@@ -447,14 +479,17 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
     return [
       h("span", { class: "ws-v-load" }, load, st.loadKg != null ? h("small", {}, "kg") : null),
       h("span", { class: "ws-v-x", "aria-hidden": "true" }, "×"),
-      h("span", { class: "ws-v-reps" }, st.reps != null ? String(st.reps) : "—"),
+      h("span", { class: "ws-v-reps" }, liveMeasure(ex) === "reps" ? (st.reps != null ? String(st.reps) : "—") : amountText(st[AMOUNT_FIELD[liveMeasure(ex)]], liveMeasure(ex))),
       st.rir != null ? h("span", { class: "ws-v-rir" }, `RIR ${fmtKg(st.rir)}`) : null,
     ];
   }
 
   function setSpeech(ex, st) {
-    const load = st.loadKg != null ? `${fmtKg(st.loadKg)} kg` : ex.bw ? "bodyweight" : "no load yet";
-    return `${load} × ${st.reps != null ? `${st.reps} reps` : "no reps yet"}${st.rir != null ? `, RIR ${st.rir}` : ""}`;
+    const load = st.loadKg != null ? `${fmtKg(st.loadKg)} kg` : ex.bw ? "bodyweight" : "load not set";
+    const m = liveMeasure(ex), v = st[AMOUNT_FIELD[m]];
+    const amt = m === "time" ? (v != null ? `${v} seconds` : "no time yet") : m === "distance" ? (v != null ? `${v} metres` : "no distance yet")
+      : st.reps != null ? `${st.reps} reps` : "no reps yet";
+    return `${load} × ${amt}${st.rir != null ? `, RIR ${st.rir}` : ""}`;
   }
 
   function refreshSetRows(ei) {
@@ -534,7 +569,7 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
           editing = isEditing ? null : { ei, si };
           // Steppers first: focusing a field would pop the keyboard over the sheet on every edit. Only a value
           // that is still missing gets the field (and the keyboard) straight away.
-          const missing = st.loadKg == null && !ex.bw ? "load" : st.reps == null ? "reps" : null;
+          const missing = st.loadKg == null && !ex.bw ? "load" : st[AMOUNT_FIELD[liveMeasure(ex)]] == null ? "reps" : null;
           rerenderEx(ei, isEditing ? `ws-${ei}-${si}-val` : `ws-${ei}-${si}-${missing || "ok"}`);
         },
       }, setLabel(ex, st)),
@@ -563,7 +598,12 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
     };
     return h("div", { class: "ws-editor", id: editorId, role: "group", "aria-label": `Edit set ${si + 1}` },
       stepper({ id: `${pre}-load`, label: "Load", unit: "kg", value: st.loadKg, step: ex.incKg, min: 0, max: 1000, inputmode: "decimal", placeholder: ex.bw ? "BW" : "kg", onSet: (v) => onSet("loadKg", v) }),
-      stepper({ id: `${pre}-reps`, label: "Reps", value: st.reps, step: 1, min: 0, max: 200, inputmode: "numeric", placeholder: "0", onSet: (v) => onSet("reps", v == null ? null : Math.trunc(v)) }),
+      // the second stepper counts what the exercise measures: reps, seconds (carries, holds) or metres (sleds)
+      liveMeasure(ex) === "time"
+        ? stepper({ id: `${pre}-reps`, label: "Time", unit: "s", value: st.durationSec, step: 5, min: 0, max: 3600, inputmode: "numeric", placeholder: "s", onSet: (v) => onSet("durationSec", v == null ? null : Math.round(v)) })
+        : liveMeasure(ex) === "distance"
+          ? stepper({ id: `${pre}-reps`, label: "Distance", unit: "m", value: st.distanceM, step: 5, min: 0, max: 10000, inputmode: "numeric", placeholder: "m", onSet: (v) => onSet("distanceM", v == null ? null : Math.round(v)) })
+          : stepper({ id: `${pre}-reps`, label: "Reps", value: st.reps, step: 1, min: 0, max: 200, inputmode: "numeric", placeholder: "0", onSet: (v) => onSet("reps", v == null ? null : Math.trunc(v)) }),
       stepper({ id: `${pre}-rir`, label: "RIR", unit: "opt.", value: st.rir, step: 1, min: 0, max: 10, inputmode: "decimal", placeholder: "–", onSet: (v) => onSet("rir", v) }),
       editing?.hint ? h("p", { class: "ws-edit-hint", role: "alert" }, editing.hint) : null,
       h("div", { class: "ws-editor-actions" },
@@ -617,9 +657,11 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
       rerenderEx(ei, `ws-${ei}-${si}-check`);
       return;
     }
-    const miss = st.reps == null ? "reps" : !ex.bw && st.loadKg == null ? "load" : null;
+    const m = liveMeasure(ex);
+    const miss = st[AMOUNT_FIELD[m]] == null ? "reps" : !ex.bw && st.loadKg == null ? "load" : null;
     if (miss) {
-      editing = { ei, si, hint: miss === "reps" ? "Enter the reps you did, then tick the set." : "Enter the load you used (0 for an empty machine), then tick the set." };
+      const what = { reps: "the reps you did", time: "the seconds you held or carried", distance: "the metres you covered" }[m];
+      editing = { ei, si, hint: miss === "reps" ? `Enter ${what}, then tick the set.` : "Enter the load you used (0 for an empty machine), then tick the set." };
       rerenderEx(ei, `ws-${ei}-${si}-${miss}`);
       return;
     }
@@ -641,7 +683,11 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
   function addSet(ei) {
     const ex = live.strength[ei];
     const last = ex.sets[ex.sets.length - 1];
-    ex.sets.push({ loadKg: last?.loadKg ?? ex.target?.loadKg ?? null, reps: last?.reps ?? null, rir: last?.rir ?? null, bodyweight: ex.bw, done: false, edited: false });
+    ex.sets.push({
+      loadKg: last?.loadKg ?? ex.target?.loadKg ?? null, reps: last?.reps ?? null,
+      durationSec: last?.durationSec ?? ex.target?.durationSec ?? null, distanceM: last?.distanceM ?? ex.target?.distanceM ?? null,
+      rir: last?.rir ?? null, bodyweight: ex.bw, done: false, edited: false,
+    });
     persist();
     say(`Set ${ex.sets.length} added`);
     rerenderEx(ei, `ws-${ei}-${ex.sets.length - 1}-check`);
@@ -709,7 +755,7 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
   function applySwapToday(ei, planItem, exerciseId) {
     const ex = live.strength[ei];
     const name = exerciseName(catalog, exerciseId);
-    const one = safe(() => core.sessionFromWorkout({ id: workout.id, title: live.title, blocks: [{ kind: "strength", items: [{ ...planItem, exerciseId, name, loadKg: null, alternatives: [] }] }] }, {
+    const one = safe(() => core.sessionFromWorkout({ id: workout.id, title: live.title, locationId: workout.locationId, blocks: [{ kind: "strength", items: [{ ...planItem, exerciseId, name, loadKg: null, alternatives: [], ...safe(() => swapMeasureFields(planItem, catalog.getExercise(exerciseId), catalog), {}) }] }] }, {
       sessions: ctx.data.sessions, today: ctx.today(), planId: plan.id, profile: ctx.data.profile,
     }).strength[0], null);
     if (!one) return;
@@ -718,7 +764,8 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
     ex.name = name;
     ex.bw = Boolean(one.sets?.[0]?.bodyweight);
     ex.target = one.target;
-    ex.sets = one.sets.map((st) => ({ loadKg: st.loadKg ?? null, reps: st.reps ?? null, rir: st.rir ?? null, bodyweight: Boolean(st.bodyweight), done: false, edited: false }));
+    ex.measure = liveMeasure(one);
+    ex.sets = one.sets.map(liveSet);
     ex.open = true;
     editing = null;
     persist();
@@ -755,6 +802,12 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
     const tPace = Array.isArray(t.paceSecPerKm) && t.paceSecPerKm.length
       ? `${t.paceSecPerKm.filter(Boolean).map((p) => fmtPace(core, p).replace("/km", "")).join("–")}/km` : null;
     const rx = [t.distanceKm ? fmtKm(t.distanceKm) : null, t.durationSec ? `~${fmtClock(t.durationSec)}` : null, tPace, t.rpe ? `RPE ${t.rpe}` : null].filter(Boolean).join(" · ");
+    // v3 (Agent C): the bpm range for the run's zone (core.hrZoneBpm), or a hint to add max HR in Settings
+    const zoneBpm = t.hrZone != null ? safe(() => core.hrZoneBpm(t.hrZone, ctx.data.profile), null) : null;
+    const needHr = (workout.blocks || []).some((b) => b?.kind === "run" && safe(() => core.needsHrBasis(b, ctx.data.profile), false));
+    if (!Array.isArray(r.parts)) r.parts = [];
+    const multi = () => r.parts.length > 1;
+    const hasData = () => (multi() ? r.parts.some((p) => p.distanceKm > 0 || p.durationSec > 0) : r.distanceKm > 0 || r.durationSec > 0);
     const paceEl = h("output", { class: "ws-pace num", id: "ws-run-pace" });
     const updatePace = () => {
       const pace = r.distanceKm > 0 && r.durationSec > 0 ? core.paceSecPerKm(r.distanceKm, r.durationSec) : null;
@@ -762,17 +815,18 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
     };
     updatePace();
     const card = h("article", { class: ["ws-card", "ws-block", r.done && "is-complete"], id: "ws-run" });
-    const fill = () => replaceChildren(card,
+    const fill = (focusId) => replaceChildren(card,
       h("div", { class: "ws-block-head" },
         h("div", { class: "ws-ex-text" },
           h("p", { class: "ws-mini-label" }, "Target"),
           h("p", { class: "ws-run-rx num" }, rx || prettifyId(r.runType)),
+          zoneBpm ? h("p", { class: "ws-run-hr num" }, `Zone ${zoneBpm.zone} · HR ${zoneBpm.lo}-${zoneBpm.hi} bpm`) : null,
         ),
         blockCheck("ws-run-check", r.done, r.done ? "Run done. Tap to undo" : "Run done", () => {
           showError("");
-          if (!r.done && !(r.distanceKm > 0) && !(r.durationSec > 0)) {
-            showError("Enter the run distance or time, then tick it.");
-            focusSoon("ws-run-km");
+          if (!r.done && !hasData()) {
+            showError(multi() ? "Enter a distance or time for a part, then tick the run." : "Enter the run distance or time, then tick it.");
+            focusSoon(multi() ? "ws-run-p0-km" : "ws-run-km");
             return;
           }
           r.done = !r.done;
@@ -784,6 +838,12 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
           focusSoon("ws-run-check");
         }),
       ),
+      needHr ? hrHint(ctx, "ws-run-hr-settings") : null,
+      multi() ? runPartsEditor({ idBase: "ws-run", run: r, core, onChange: persist, onStructure: (id) => { fill(); if (id) focusSoon(id); } }) : simpleRun(),
+      stepper({ id: "ws-run-rpe", label: "RPE", value: r.rpe, step: 1, min: 1, max: 10, inputmode: "numeric", placeholder: "–", onSet: (v) => { r.rpe = v; persist(); } }),
+      garminSection(ctx, workout, "ws-run"),
+    );
+    const simpleRun = () => [
       h("div", { class: "ws-grid" },
         h("div", { class: "field" },
           h("label", { class: "field-label", for: "ws-run-km" }, "Distance", h("small", { class: "ws-unit" }, " km")),
@@ -798,8 +858,8 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
           h("input", { id: "ws-run-hr", class: "input input-num", type: "text", inputmode: "numeric", autocomplete: "off", placeholder: "bpm", value: r.avgHr ?? "", onInput: (e) => { r.avgHr = parseNum(e.target.value); persist(); } }),
         ),
       ),
-      stepper({ id: "ws-run-rpe", label: "RPE", value: r.rpe, step: 1, min: 1, max: 10, inputmode: "numeric", placeholder: "–", onSet: (v) => { r.rpe = v; persist(); } }),
-    );
+      button({ id: "ws-run-split", label: "Log in parts", icon: "plus", kind: "quiet", small: true, class: "rp-split", onClick: () => { splitRun(r); persist(); fill(); focusSoon("ws-run-p1-kind"); } }),
+    ];
     fill();
     return card;
   }
@@ -816,17 +876,23 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
       h("input", { id, class: "input input-num", type: "text", inputmode: "numeric", autocomplete: "off", placeholder, value: res[key] ?? "", onInput: (e) => { res[key] = parseNum(e.target.value); persist(); }, onFocus: (e) => safe(() => e.target.select(), null) }),
     );
     const timed = TIMED_FORMATS.has(c.format);
+    const items = condItems(c, block);
     const card = h("article", { class: ["ws-card", "ws-block", c.done && "is-complete"], id: pre });
     const fill = () => replaceChildren(card,
       h("div", { class: "ws-block-head" },
         (block?.items || []).length
-          ? h("ul", { class: "plain-list movements ws-moves" }, block.items.map((it) => h("li", {},
-            [it.reps ? `${it.reps}` : null, it.calories ? `${it.calories} cal` : null, it.distanceM ? `${it.distanceM} m` : null, it.durationSec ? `${it.durationSec} s` : null].some(Boolean)
-              ? h("span", { class: "mv-amt num" }, [it.reps ? `${it.reps}` : null, it.calories ? `${it.calories} cal` : null, it.distanceM ? `${it.distanceM} m` : null, it.durationSec ? `${it.durationSec} s` : null].filter(Boolean).join(" "))
-              : null,
-            h("span", { class: "li-name" }, it.name || exerciseName(catalog, it.exerciseId)),
-            it.loadKg ? h("span", { class: "li-detail num" }, ` · ${fmtKg(it.loadKg)} kg`) : null,
-          )))
+          ? h("ul", { class: "plain-list movements ws-moves" }, block.items.map((it, k) => {
+            const amt = [it.reps ? `${it.reps}` : null, it.calories ? `${it.calories} cal` : null, it.distanceM ? `${it.distanceM} m` : null, it.durationSec ? `${it.durationSec} s` : null].filter(Boolean).join(" ");
+            const li = items[k];
+            const t = li?.target || {};
+            // v4 (Agent E): "Rx 43 kg · You 40 kg", the load used now (the stepper) as "You"
+            const { rx, you } = condLoadParts({ rxKg: t.rxKg, advKg: t.advKg, loadKg: li?.loadKg, rxNote: t.rxNote, count: t.count });
+            return h("li", {},
+              amt ? h("span", { class: "mv-amt num" }, amt) : null,
+              h("span", { class: "li-name" }, it.name || exerciseName(catalog, it.exerciseId)),
+              rx || you ? loadLineEl(`${pre}-m${k}-load`, rx, you) : null,
+            );
+          }))
           : h("div", { class: "ws-ex-text" }, h("p", { class: "ws-desc" }, c.description || head[0])),
         blockCheck(`${pre}-check`, c.done, c.done ? `${head[0]} done. Tap to undo` : `${head[0]} done`, () => {
           showError("");
@@ -840,6 +906,7 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
         }),
       ),
       t.scaling ? h("p", { class: "ws-hint" }, h("strong", {}, "Scaling "), t.scaling) : null,
+      loadSteppers(items, pre),
       c.format === "AMRAP"
         ? h("div", { class: "ws-grid" }, numField(`${pre}-rounds`, "Rounds", "rounds", "0"), numField(`${pre}-reps`, "+ Reps", "reps", "0"))
         : timed
@@ -857,6 +924,48 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
     );
     fill();
     return card;
+  }
+
+  /**
+   * v4 (Agent E): the live conditioning entry's per-movement items (loads logged into Session.conditioning[].items),
+   * one per plan item. Drafts saved before 2026-12 have none: built from the block (core.sessionFromWorkout).
+   */
+  function condItems(c, block) {
+    if (Array.isArray(c.items) && c.items.length === (block?.items || []).length) return c.items;
+    const s = block ? safe(() => core.sessionFromWorkout({ ...workout, blocks: [block] }, { sessions: ctx.data.sessions, today: ctx.today(), profile: ctx.data.profile }), null) : null;
+    c.items = s?.conditioning?.[0]?.items || [];
+    return c.items;
+  }
+
+  function loadLineEl(id, rx, you) {
+    return h("span", { class: "mv-load num", id }, rx ? h("span", { class: "mv-rx" }, rx) : null, rx && you ? " · " : null, you ? h("strong", { class: "mv-you" }, you) : null);
+  }
+
+  /** One load stepper per loaded movement, prefilled with the prescribed load (kg per hand for DB / KB). */
+  function loadSteppers(items, pre) {
+    const rows = items.map((it, k) => {
+      const t = it?.target || {};
+      if (!it || (t.rxKg == null && t.advKg == null && it.loadKg == null)) return null;
+      const name = it.name || exerciseName(catalog, it.exerciseId);
+      const step = /kettlebell/.test(String(it.exerciseId)) ? 4 : 2.5;
+      return h("div", { class: "ws-load-row" },
+        stepper({
+          id: `${pre}-m${k}-kg`, label: name, unit: t.count === 2 ? "kg each" : "kg", value: it.loadKg, step, min: 0, max: 500, inputmode: "decimal", placeholder: "kg",
+          onSet: (v) => {
+            it.loadKg = v;
+            persist();
+            const el = document.getElementById(`${pre}-m${k}-load`);
+            const p = condLoadParts({ rxKg: t.rxKg, advKg: t.advKg, loadKg: v, rxNote: t.rxNote, count: t.count });
+            if (el) el.replaceWith(loadLineEl(`${pre}-m${k}-load`, p.rx, p.you));
+          },
+        }),
+      );
+    }).filter(Boolean);
+    if (!rows.length) return null;
+    return h("div", { class: "ws-loads", role: "group", "aria-label": "Loads used" },
+      h("p", { class: "ws-mini-label" }, "Loads used"),
+      rows,
+    );
   }
 
   // ---- wrap-up -------------------------------------------------------------------------------
@@ -959,7 +1068,7 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
     saving = true;
     actionsEl.querySelectorAll("button").forEach((b) => { b.disabled = true; });
     try {
-      await saveLoggedSession(ctx, input, { view: true, review: true });
+      await saveLoggedSession(ctx, input, { view: true, review: true, source: "workout" });
       finished = true;
       discardLiveDraft(live.planId, live.workoutId);
       sheet.close();

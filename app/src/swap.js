@@ -164,6 +164,25 @@ export function swapOptions(item, { profile = null, plan = null, core, catalog, 
 }
 
 /**
+ * Dose fields for a strength item swapped to another exercise when the way it is counted changes (CONTRACT-v3):
+ * to a time exercise (carry, hold) → durationSec (kept, else 30 s) and reps null; to a distance exercise (sled) →
+ * distanceM (kept, else 20 m); from a time / distance exercise to a reps exercise → reps "8-12". Same measure → {}.
+ * @param {object} oldItem StrengthItem before the swap
+ * @param {object} newExercise catalog Exercise
+ * @param {object} catalog catalog module (needs measureOf / itemMeasure; returns {} without them)
+ * @returns {object} fields to merge into the swapped item
+ */
+export function swapMeasureFields(oldItem, newExercise, catalog) {
+  if (typeof catalog?.measureOf !== "function" || typeof catalog?.itemMeasure !== "function") return {};
+  const from = catalog.itemMeasure(oldItem || {});
+  const to = catalog.measureOf(newExercise);
+  if (from === to || to === "calories") return {};
+  if (to === "time") return { reps: null, durationSec: Number(oldItem?.durationSec) > 0 ? oldItem.durationSec : 30, distanceM: null };
+  if (to === "distance") return { reps: null, distanceM: Number(oldItem?.distanceM) > 0 ? oldItem.distanceM : 20, durationSec: null };
+  return from === "time" || from === "distance" ? { reps: "8-12", durationSec: null, distanceM: null } : {};
+}
+
+/**
  * A new plan with one item's exercise replaced. Sets, reps, RIR, rest, tempo, notes and the
  * conditioning amounts stay; `loadKg` becomes null (recalibrate on the new exercise); the old id goes
  * first in `alternatives` (so it is one tap to swap back). `swappedFrom` records the originally
@@ -191,7 +210,8 @@ export function applySwap(plan, workoutId, itemIndex, newExerciseId, { catalog }
   const oldId = typeof old.exerciseId === "string" && old.exerciseId ? old.exerciseId : null;
   const alternatives = [oldId, ...(Array.isArray(old.alternatives) ? old.alternatives : [])]
     .filter((id, i, arr) => typeof id === "string" && id && id !== ex.id && arr.indexOf(id) === i);
-  const replaced = { ...old, exerciseId: ex.id, name: ex.name, loadKg: null, alternatives };
+  const replaced = { ...old, exerciseId: ex.id, name: ex.name, loadKg: null, alternatives, ...(slot.kind === "strength" ? swapMeasureFields(old, ex, catalog) : {}) };
+  if (slot.kind !== "strength") { delete replaced.rxKg; delete replaced.advKg; delete replaced.rxNote; } // v4: refilled for the new movement
   const original = old.swappedFrom || oldId;
   if (original && original !== ex.id) replaced.swappedFrom = original;
   else delete replaced.swappedFrom;

@@ -1,6 +1,6 @@
 # Conditioning: HIIT, Metcons & the Hybrid Week
 
-Rules for building HIIT/CrossFit-style metcons for a non-competitive hybrid athlete (gym + running + HIIT, often limited equipment) and scheduling them with strength and runs. Evidence is thin (small acute studies, retrospective injury surveys, case-based rhabdomyolysis data), so **safety rules are conservative**; logged results and RPE override population rules. Tags: **[MA]** meta-analysis/systematic review · **[RCT]** trial · **[OBS]** observational/case series · **[PS]** guideline or standard text · **[CF]** CrossFit's own published method or practice (L1 guide, CrossFit.com) · **[P]** practitioner heuristic. Sources: `docs/research/07-conditioning.md`, `10-crossfit-programming.md`, `12-crossfit-wod-analysis.md` (90-day coded sample of CrossFit.com, Aug-Nov 2026).
+Rules for building HIIT/CrossFit-style metcons for a non-competitive hybrid athlete (gym + running + HIIT, often limited equipment) and scheduling them with strength and runs. Evidence is thin (small acute studies, retrospective injury surveys, case-based rhabdomyolysis data), so **safety rules are conservative**; logged results and RPE override population rules. Tags: **[MA]** meta-analysis/systematic review · **[RCT]** trial · **[OBS]** observational/case series · **[PS]** guideline or standard text · **[CF]** CrossFit's own published method or practice (L1 guide, CrossFit.com) · **[P]** practitioner heuristic. Sources: `docs/research/07-conditioning.md`, `10-crossfit-programming.md`, `12-crossfit-wod-analysis.md` (coded sample of CrossFit.com) and `14-crossfit-refresh-2026-12.md` (its refresh: 117 days, Aug-Dec 2026, 84 training days).
 
 ## Contents
 1. Principles
@@ -21,8 +21,8 @@ Rules for building HIIT/CrossFit-style metcons for a non-competitive hybrid athl
 ## 1. Principles
 
 1. **Stimulus first.** Name the job (sprint, short glycolytic, medium "classic", long aerobic, intervals), then pick format, time, movements and load to hit it. Scaling protects that stimulus. [CF]
-2. **Write it down.** Every metcon gets a one-line stimulus with a time target and a load cue ("6-8 min; KB swings in 1-2 sets"). CrossFit.com attaches stimulus notes and intermediate + beginner versions to 100% of its workouts; 71% of conditioning pieces give a numeric time or split target. [CF]
-3. **Varied ≠ random.** Rotate time domain, format and leading modality across days; never repeat the same shape back to back (0 of 38 consecutive mainsite day-pairs repeated format + modalities + time domain). [CF]
+2. **Write it down.** Every metcon gets a one-line stimulus with a time target and a load cue ("6-8 min; KB swings in 1-2 sets"). CrossFit.com attaches stimulus notes and intermediate + beginner versions to 100% of its workouts; 75% of conditioning pieces give a numeric time or split target. [CF]
+3. **Varied ≠ random.** Rotate time domain, format and leading modality across days; never repeat the same shape back to back (0 of 50 consecutive mainsite day-pairs repeated format + modalities + time domain). [CF]
 4. **Mechanics → consistency → intensity.** Intensity is earned; newcomers train scaled for ≥1 month. [CF]
 5. **Fatigue goes on simple movements** (erg, run, rope, KB/DB, bodyweight). Heavy or complex lifts go in the strength block, fresh. [P]
 6. **A metcon at RPE ≥8 is a hard day** (§10).
@@ -41,7 +41,7 @@ Run these steps in order for every metcon.
 | Long | >20 min | 3-5 | AMRAP, RFT, chipper, erg piece | Moderate, never stop moving |
 | Intervals | bout sets the domain (§4) | 1-3 | EMOM / every X min / work:rest | Repeatable output each round |
 
-Mainsite (55 pieces): ≤5 min 5%, 6-10 min 18%, 11-20 min 55%, >20 min 22%; median 15 min. [CF]
+Mainsite (71 pieces): ≤5 min 6%, 6-10 min 17%, 11-20 min 55%, >20 min 23%; median 15 min. [CF]
 
 **Step 2. Priority.** *Task* (fixed work, score = time; cap 1.25-1.5× expected) or *time* (fixed clock, score = rounds; self-limiting, best for newcomers).
 
@@ -57,7 +57,7 @@ Mainsite (55 pieces): ≤5 min 5%, 6-10 min 18%, 11-20 min 55%, >20 min 22%; med
 | Moderate | 6-19 reps | Short couplets, some medium | "2-3 sets per round" |
 | Heavy | ≤5 reps | Short couplets now and then; EMOM; strength days | "singles or doubles, rest ≤20 s" |
 
-Mainsite conditioning loads: unloaded 27%, light 29%, moderate 33%, heavy 11%. Default to light/unloaded; ≤1 heavy-loaded metcon per week, and not on a heavy strength day for the same pattern.
+Mainsite conditioning loads: unloaded 27%, light 28%, moderate 34%, heavy 11%. Default to light/unloaded; ≤1 heavy-loaded metcon per week, and not on a heavy strength day for the same pattern.
 
 **Step 6. Scaling** (§7): write a scaled line that keeps the same clock and feel.
 
@@ -83,7 +83,7 @@ Part A is practice, not a second workout. Short on time: trim A to 8 min or drop
 
 **Make the metcon interesting:**
 - Give it one clear feel ("fast couplet", "steady grind", "intervals that bite").
-- Change something every time: rep scheme (21-15-9, ascending ladder, buy-in or cash-out), structure (E3MOM × 5, every-4-min rounds, AMRAP pairs with rest), implements (DB, KB, barbell, wall ball, sandbag, box, rope) and erg (row, bike, ski, run).
+- Change something every time: rep scheme (21-15-9, ascending ladder, buy-in or cash-out, a load that climbs each round as the reps fall), structure (E3MOM × 5, every-4-min rounds, AMRAP pairs with rest, fixed rounds then max calories or reps in the time left), implements (DB, KB, barbell, wall ball, sandbag, box, rope) and erg (row, bike, ski, run).
 - ≥2 modal elements (M, G, W) in most metcons; 2-4 movements from different families. Not the same burpee + swing + row trio every week.
 - Across the week: no loaded or gymnastics movement in more than half the metcons; change each slot vs last week (format, time domain, lead element or movements). Exact repeats only as a benchmark (§11).
 
@@ -126,7 +126,7 @@ Ratios: NSCA table; Buchheit & Laursen 2013 [PS]. No interval structure clearly 
 
 ## 6. Movement selection and limited-equipment substitutions
 
-**Modalities:** **M** monostructural (run, row, bike, ski, jump rope); **G** gymnastics/bodyweight (pull-up, push-up, burpee, air squat, sit-up, box jump, lunge, HSPU, T2B); **W** external load (barbell, DB, KB, med ball, sandbag, carries). Mainsite days: W 77%, G 59%, M 47%; couplets 42%, triplets 25%, singles 17%, 4+ movements 16%.
+**Modalities:** **M** monostructural (run, row, bike, ski, jump rope); **G** gymnastics/bodyweight (pull-up, push-up, burpee, air squat, sit-up, box jump, lunge, HSPU, T2B); **W** external load (barbell, DB, KB, med ball, sandbag, carries). Mainsite days: W 77%, G 58%, M 46%; couplets 42%, triplets 24%, singles 20%, 4+ movements 14%.
 
 **Pattern rules:**
 - Complement functions; avoid unplanned stacks: hinge + hinge + grip (swings + deadlifts + rowing), pull + pull + grip (pull-ups + row + T2B), quad × 3 (thrusters + wall balls + box jumps), overhead × 2 (push press + HSPU). CrossFit uses deliberate "redundancy" as a named, occasional stimulus; for a hybrid athlete, avoid it on the day before or after a leg day or a quality run.
@@ -153,7 +153,7 @@ Ratios: NSCA table; Buchheit & Laursen 2013 [PS]. No interval structure clearly 
 
 ## 7. Scaling and skill gates
 
-**How the mainsite scales** [CF]: every day had an intermediate and a beginner version. Intermediate was "as Rx" on 27% of days (heavy days with relative loads, erg/run intervals, some benchmarks); otherwise ≈60-70% of Rx load with modest volume cuts. Beginner versions changed volume 81% of the time, swapped the movement 70%, cut load 63%, and changed range or standard 7%. Beginner loads ran ≈35-45% of Rx, with volume about 30-70% of Rx. Time targets stayed the same.
+**How the mainsite scales** [CF]: every day had an intermediate and a beginner version. Intermediate was "as Rx" on 29% of days (heavy days with relative loads, erg/run intervals, some benchmarks); otherwise ≈60-70% of Rx load with modest volume cuts. Beginner versions changed volume 81% of the time, swapped the movement 71%, cut load 67%, and changed range or standard 8%. Beginner loads ran ≈35-45% of Rx, with volume about 30-70% of Rx. Time targets stayed the same.
 
 **Ladder (in order):**
 1. **Load first**, set by unbroken-set size (§2): the first round must be completed without failure or broken form. Newcomers usually start at <50% of Rx. When unsure, scale more. [CF L1]
@@ -163,7 +163,36 @@ Ratios: NSCA table; Buchheit & Laursen 2013 [PS]. No interval structure clearly 
 5. **Cap:** score at the cap is fine.
 - **No progressive scaling** for beginners or intermediates (lowering the weight mid-workout so an exhausted athlete never stops): let them rest instead. [CF L1]
 - Write `scaling` as change + target ("2 rounds, 12 kg KB: still ≤10 min").
-- Rx loads (24/16 kg KB, 9/6 kg wall ball, 43/30 kg barbell, 22.5/15 kg DB) are for experienced athletes, not defaults.
+- Rx loads (24/16 kg KB, 9/6 kg wall ball, 43/29 kg barbell, 22.5/15 kg DB) are for experienced athletes, not defaults.
+
+**Write both loads for every loaded move: "Rx · You"** (owner request 2026-12; full table and sources in docs/research/15-crossfit-loads.md).
+
+- **Rx** is CrossFit's standard for the movement's tier (§2: light ≥20 unbroken, moderate 6-19, heavy ≤5), in men/women kg, per hand for DB/KB:
+
+  | Implement | light | moderate | heavy |
+  |---|---|---|---|
+  | Barbell | 43/29 | 61/43 | 84/57 |
+  | Snatch, jerk, push press | 34/25 | 61/43 | 84/57 |
+  | Deadlift | 61/43 | 84/57 | 102/70 |
+  | DB | 15/10 | 22.5/15 | 32/22.5 |
+  | KB | 16/12 | 24/16 | 32/24 |
+  | Ball | 6/4 | 9/6 | 14/9 |
+
+  - Box: 61/51 cm.
+  - Wall ball: to 3.05/2.74 m.
+  - A named benchmark keeps its own load:
+    - Fran: 43/29
+    - Grace, Isabel, Elizabeth: 61/43
+    - Diane: 102/70
+    - DT: 70/47.5
+    - Karen: 9/6 kg ball
+- **You** is the client's load:
+  1. Their last logged load for that movement in a metcon.
+  2. Else a load from their lifts (`trainer.py estimate`, the ratio method in programming.md §4) at the metcon's reps with 3-4 reps in reserve.
+  3. Else Rx × 0.8 for a regular CrossFitter, 0.65 for some experience, 0.45 for a beginner.
+
+  Then cap it at Rx and at the heaviest DB or KB they own, and round to real plates and bells.
+- Write the loads in the workout: "3 hang power clean (Rx 84 · you 60 kg)", "8 DB thrusters (Rx 2×22.5 · you 2×17.5 kg)". When logging, record the load used for each movement so the next metcon starts from it.
 
 **Skill gates** (before the movement goes into a timed piece):
 
@@ -190,7 +219,7 @@ HIFT injuries: 3.2/1,000 h, spine 27%, shoulder 26%, knee 16% (2021 meta-analysi
 | Weeks 3-4 | 2 | 12-20 min | RPE ≤8 | ≤75 (≤40-50 eccentric-heavy) | chippers, GHD |
 | Week 5+ | §5 | any | any | session volume +≤20-30%/week | new movements start ≤20-30 reps |
 
-Caps are heuristics [P], consistent with CrossFit's rule: halve intensity and volume for ≥2 weeks, scale for ≥1 month, "multiple months" scaled is normal [CF L1]. CrossFit.com beginner options sometimes still list 25-30 jumping pull-ups or 50 sit-ups: our caps win.
+Caps are heuristics [P], consistent with CrossFit's rule: halve intensity and volume for ≥2 weeks, scale for ≥1 month, "multiple months" scaled is normal [CF L1]. CrossFit.com beginner options sometimes still list 25-36 jumping pull-ups or 50 sit-ups: our caps win.
 
 **Risk drivers** (Hopkins 2019 case series: 11 of 523 CrossFit-injured patients at one centre [OBS]; 26-study review of 63 HIFT cases [MA]; CHAMP 2025 guideline [PS]): unaccustomed volume, eccentric emphasis (jumping pull-ups, GHD), heat, dehydration, recent illness, alcohol, stimulants, statins, sickle-cell trait, return after a layoff. Cases occur in both first-timers and experienced athletes.
 
@@ -198,7 +227,7 @@ Caps are heuristics [P], consistent with CrossFit's rule: halve intensity and vo
 
 ## 9. Weekly rotation (1-4 sessions)
 
-A mainsite week had ≈1 heavy day, ≈1 long or interval piece, 0-2 short pieces and 2-4 medium couplets/triplets, matching CrossFit's GPP template (1 heavy, 1 short, 1 long, 3 classic) [CF]. In a hybrid plan the **strength days are the heavy day** and **the long run/easy cardio is the long day**, so metcon slots carry short, medium and interval work.
+A mainsite week had ≈1 heavy day (a standalone heavy day in 13 of 17 weeks), ≈1 long or interval piece, 0-2 short pieces and 2-4 medium couplets/triplets, matching CrossFit's GPP template (1 heavy, 1 short, 1 long, 3 classic) [CF]. In a hybrid plan the **strength days are the heavy day** and **the long run/easy cardio is the long day**, so metcon slots carry short, medium and interval work.
 
 | Metcons/week | Slot A | Slot B | Slot C | Slot D |
 |---|---|---|---|---|
@@ -255,6 +284,6 @@ Example, 2/week: W1 A = DB thruster + burpee 8 min (W), B = row + push-up + air 
 
 - Use only movement standards the person already owns. Teach: **"If form breaks, rest or scale mid-workout."** End the piece if form stays unsafe [CF L1]. Cap fatigued hinge reps for non-experts at ≤30-50 at moderate load; no high-rep loaded spinal flexion. Traffic-light pain rules apply mid-metcon.
 - **Log:** format, movements with load/reps, result (time, rounds + reps, calories, or "capped at X"), scaled (how), session RPE.
-- **Benchmarks/retests:** the mainsite retested something on 31% of training days (~1.5/week); median gap ~8.5 months; the shortest were a strength lift (8 weeks) and Fight Gone Bad (~10 weeks). Named benchmarks: 20% of days. [CF] Here: retest one logged metcon every 6-12 weeks, outside the ramp-in, done exactly as before (same movements, loads, standards, cap). Build them from the person's kit, using the *shape* of a named one (a short couplet like Fran, a 20-min bodyweight AMRAP like Cindy).
+- **Benchmarks/retests:** the mainsite retested something on 32% of training days (~1.6/week); median gap ~7 months; the shortest were strength lifts (8-16 weeks) and Fight Gone Bad (~10 weeks). Named benchmarks: 19% of days. [CF] Here: retest one logged metcon every 6-12 weeks, outside the ramp-in, done exactly as before (same movements, loads, standards, cap). Build them from the person's kit, using the *shape* of a named one (a short couplet like Fran, a 20-min bodyweight AMRAP like Cindy).
 - **Progress:** same work, same RPE, faster or more rounds; less scaling. **Fatigue:** RPE +1-2 for the same work, scores falling 2+ sessions, poor sleep, joint aches → cut conditioning volume or deload (§5).
 - **Warm-up:** general raise → the day's movements light → 1-2 build-ups.
