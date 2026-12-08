@@ -230,7 +230,7 @@ test("rules: always a number or a range, never 'no history'; budgets kept", () =
   assert.match(knowledge.CHAT_RULES, /A weight is always a number\.\*\* Never say you can't give one, don't know it, or have no history/);
   assert.match(knowledge.CHAT_RULES, /get_exercise_info with reps and rir/);
   assert.doesNotMatch(knowledge.CHAT_RULES, /Missing → say so/);
-  assert.match(knowledge.REVIEW_RULES, /a weight is always a number or range, never "no data"/);
+  assert.match(knowledge.REVIEW_RULES, /weights as numbers or ranges, never "no data"/);
   assert.match(knowledge.PLAN_RULES, /no load is ever "unknown"/);
   assert.doesNotMatch(knowledge.PLAN_RULES, /a calibration note\./);
   assert.match(knowledge.COMMENT_RULES, /never say a weight is unknown/);
