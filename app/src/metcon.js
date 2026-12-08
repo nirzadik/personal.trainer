@@ -582,36 +582,6 @@ export function condLoadPromptText(item) {
 }
 
 /**
- * Session.conditioning[].items in the stored shape: { exerciseId, name, reps, calories, distanceM, durationSec,
- * loadKg, notes } (numbers or null); names resolve to catalog ids; entries with neither id nor name are dropped.
- * Load strings like "2x17.5" or "60 kg" are read (a "2x" prefix marks a pair; the load stays per hand).
- * @param {unknown} items
- * @returns {object[]}
- */
-export function normalizeCondItems(items) {
-  if (!Array.isArray(items)) return [];
-  const pos = (v) => { const n = num(v); return n != null && n >= 0 ? n : null; };
-  const load = (v) => {
-    if (typeof v === "string") {
-      const m = /(\d+(?:[.,]\d+)?)\s*(?:kg)?\s*$/i.exec(v.trim());
-      return m ? pos(m[1].replace(",", ".")) : null;
-    }
-    return pos(v);
-  };
-  return items.filter(isObj).map((it) => {
-    const raw = it.exerciseId || it.name || "";
-    const ex = (it.exerciseId && getExercise(it.exerciseId)) || (raw ? findExercise(String(raw)) : null);
-    return {
-      exerciseId: ex?.id ?? (it.exerciseId ? String(it.exerciseId) : null),
-      name: String(it.name || ex?.name || it.exerciseId || ""),
-      reps: pos(it.reps), calories: pos(it.calories), distanceM: pos(it.distanceM), durationSec: pos(it.durationSec),
-      loadKg: load(it.loadKg ?? it.kg ?? it.load),
-      notes: String(it.notes || ""),
-    };
-  }).filter((it) => it.exerciseId || it.name);
-}
-
-/**
  * Compact text of logged metcon loads for prompts: "hang_power_clean 60, dumbbell_thruster 2×17.5 kg"
  * (only items with a load), or "".
  * @param {object[]} items Session.conditioning[].items

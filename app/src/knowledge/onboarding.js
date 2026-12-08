@@ -67,7 +67,7 @@ Bundles:
 Running needs outdoor_route, treadmill or track; ask if a runner has none. Put extras in notes ("hills nearby", "DBs to 30 kg in 2.5 kg steps").
 
 ## Round 5: experience
-- **Strength:** years of consistent training, current routine, confident lifts, recent working weights (exercise, load × reps @ RIR, when). Save knownLifts [{exerciseId, loadKg, reps, rir, date}] (id via get_exercise_info if available, else the name) and trainingAgeYears.
+- **Strength:** years of consistent training, current routine, confident lifts, recent working weights (exercise, load × reps @ RIR, when): ideally a squat or deadlift, a press and a row (CrossFitters: a clean too), since the app estimates every other start weight from them. Save knownLifts [{exerciseId, loadKg, reps, rir, date}] (id via get_exercise_info if available, else the name) and trainingAgeYears.
 - **Running:** average weekly km (last 4 weeks), longest run in the last 30 days (it caps their next runs), a recent race or time trial (distance, time, date), easy pace, past running injuries. Save experience.running {currentWeeklyKm, longestRecentRunKm, recentRace {distanceKm, timeSec, date}, easyPaceSecPerKm}.
 - **Conditioning:** none, some or regular; strict pull-ups (how many), double unders, coached Olympic lifts. Save experience.conditioning.experience, skills in notes.
 - **Level:** novice (adds load most sessions, or <6-12 months); late_novice (on and off or unclear: the default); intermediate (progresses week to week, ~1-3 years); advanced (progresses over months).

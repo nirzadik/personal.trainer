@@ -607,6 +607,25 @@ def cmd_pct(args):
               f"(increment {fmt(args.inc)})")
 
 
+def cmd_estimate(args):
+    """Start load + range for a lift with no history, from a related lift (programming.md §4 ratio table)."""
+    anchor = epley(args.load, args.reps, args.rir)
+    one_rm = anchor * args.ratio
+    total = args.target_reps + args.target_rir
+    point = one_rm / (1 + total / 30.0) if total > 1 else one_rm
+    spread = {"related": (0.88, 1.12), "standard": (0.75, 1.2)}[args.basis]
+    start = max(args.min, round_to(point, args.inc))
+    lo = max(args.min, round_to(point * spread[0], args.inc))
+    hi = round_to(point * spread[1], args.inc)
+    if args.max:
+        start, lo, hi = min(start, args.max), min(lo, args.max), min(hi, args.max)
+    print(f"Related lift e1RM ≈ {fmt(anchor)}; × {fmt(args.ratio, 2)} → est. 1RM ≈ {fmt(one_rm)}")
+    print(f"Start at {fmt(start)} kg for {fmt(args.target_reps)} reps @ RIR {fmt(args.target_rir)} "
+          f"(range {fmt(lo)}-{fmt(hi)}): first set easy (RIR ≥ 4) → go up a step, grindy (RIR ≤ 1) → go down.")
+    if args.max and point > args.max:
+        print(f"Capped at {fmt(args.max)} kg (heaviest available): add reps, pause or slow the tempo.")
+
+
 def cmd_next(args):
     home = home_dir(args)
     sets = read_rows(home / "sets.csv")
@@ -1049,6 +1068,18 @@ def main():
     pc.add_argument("percents", type=float, nargs="+", help="e.g. 80 90")
     pc.add_argument("--inc", type=float, default=2.5, help="smallest available increment")
 
+    es = sub.add_parser("estimate", help="start load + range from a related lift (no history yet)")
+    es.add_argument("load", type=float, help="related lift load (e.g. back squat 100)")
+    es.add_argument("reps", type=float, help="related lift reps")
+    es.add_argument("--rir", type=float, default=1.0, help="related lift RIR (default 1)")
+    es.add_argument("--ratio", type=float, required=True, help="target 1RM / related 1RM (programming.md §4 table; DB/KB per hand)")
+    es.add_argument("--target-reps", type=float, default=8.0)
+    es.add_argument("--target-rir", type=float, default=2.0, help="metcons: 3-4")
+    es.add_argument("--inc", type=float, default=2.5)
+    es.add_argument("--min", type=float, default=0.0, help="e.g. 20 for an empty barbell")
+    es.add_argument("--max", type=float, help="heaviest available (e.g. home DBs)")
+    es.add_argument("--basis", choices=["related", "standard"], default="related", help="standard: from a bodyweight standard (wider range)")
+
     pv = sub.add_parser("plan-volume", help="weekly sets per muscle + session time of plan.md")
     pv.add_argument("--file", help="plan file (default <home>/plan.md)")
 
@@ -1058,7 +1089,8 @@ def main():
 
     args = p.parse_args()
     {"init": cmd_init, "status": cmd_status, "log": cmd_log, "session": cmd_session, "body": cmd_body,
-     "e1rm": cmd_e1rm, "next": cmd_next, "pct": cmd_pct, "plan-volume": cmd_plan_volume, "report": cmd_report}[args.cmd](args)
+     "e1rm": cmd_e1rm, "next": cmd_next, "pct": cmd_pct, "estimate": cmd_estimate, "plan-volume": cmd_plan_volume,
+     "report": cmd_report}[args.cmd](args)
 
 
 if __name__ == "__main__":

@@ -88,6 +88,7 @@ export function buildAppPreamble({ mode, toolNames = [] }) {
     lines.push(toolNames.length
       ? `Tools you can call: ${toolNames.join(", ")}. update_plan_workout changes one remaining workout per call; each change is saved at once and shown to the owner with Undo. Never change done workouts.`
       : "Tools are unavailable in this view: suggest changes in words only and say the owner can ask you in chat to apply them.");
+    if (toolNames.includes("update_session")) lines.push("update_session fixes the workout just logged (its id is in \"Workout just logged\"; other sessions are refused) when the owner's notes say it went differently.");
     return lines.join("\n");
   }
   if (toolNames.length) {

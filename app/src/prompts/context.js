@@ -46,10 +46,12 @@ export function formatStrengthItem(item) {
   const t = item.target;
   if (isPlainObject(t) && (t.loadKg !== undefined || t.reps !== undefined || t.note)) {
     const hasLoad = t.loadKg !== null && t.loadKg !== undefined;
+    // CONTRACT-v4: a first exposure carries an estimate and its range; never print "no load"
+    const kg = hasLoad ? `${fmtNum(t.loadKg)} kg${t.lo != null && t.hi != null && t.lo < t.hi ? ` (range ${fmtNum(t.lo)}-${fmtNum(t.hi)})` : ""}` : null;
     const tAmt = t.durationSec ? `${t.durationSec}s` : t.distanceM ? `${t.distanceM}m` : null;
     const tl = tAmt
-      ? `${hasLoad ? `${fmtNum(t.loadKg)} kg` : "no load yet"} × ${tAmt}`
-      : hasLoad ? `${fmtNum(t.loadKg)} kg${t.reps ? ` × ${t.reps}` : ""}` : `${t.reps ? `${t.reps} reps, ` : ""}no load yet`;
+      ? `${kg ?? "bodyweight"} × ${tAmt}`
+      : kg ? `${kg}${t.reps ? ` × ${t.reps}` : ""}` : `${t.reps ? `${t.reps} reps, ` : ""}bodyweight or by feel`;
     line += ` → target ${tl}${t.note ? ` (${clip(t.note, 90)})` : ""}`;
   }
   if (item.notes) line += ` — ${clip(item.notes, 80)}`;
@@ -304,6 +306,10 @@ export function buildContextSnapshot(data, { maxBytes = 26000 } = {}) {
 
 /** Notes that mention a distance, a time or strides ("3.6 km easy + 4 strides", "20 min"). */
 const NOTE_NUMBERS_RE = /\b\d+(?:[.,]\d+)?\s*(?:km|k|mi|m|min|mins|minutes|sec|s)\b|\b\d+\s*(?:x\s*)?strides?\b/i;
+/** A metcon format named in the notes ("done 16min amrap and not emom" → AMRAP: the first one written wins). */
+const NOTE_FORMATS = [[/\bamrap\b/i, "AMRAP"], [/\bemom\b/i, "EMOM"], [/\btabata\b/i, "TABATA"], [/\bchipper\b/i, "CHIPPER"], [/\brounds? for time\b|\brft\b/i, "RFT"], [/\bfor time\b/i, "FOR_TIME"]];
+/** A load in the notes: "60kg", "2X17.5", "2 x 22.5". */
+const NOTE_LOADS_RE = /\b(\d+(?:[.,]\d+)?)\s*kg\b|\b2\s*x\s*(\d+(?:[.,]\d+)?)\b/gi;
 
 /**
  * What the post-workout review may ask about (v3 §B): data that is missing or ambiguous in a logged session, in
@@ -350,6 +356,20 @@ export function reviewGaps(session, { plannedWorkout = null } = {}) {
       out.push(`metcon (${c.format || "conditioning"}): no result (rounds, reps or time)`);
     }
   }
+  // CONTRACT-v4: notes that say the metcon was done differently, or hold its loads, are fixed, not asked about
+  const c0 = (Array.isArray(session.conditioning) ? session.conditioning : []).find(isPlainObject);
+  if (c0 && notes) {
+    const said = NOTE_FORMATS.map(([re, f]) => [notes.search(re), f]).filter(([at]) => at >= 0).sort((a, b) => a[0] - b[0])[0]?.[1];
+    const logged = String(c0.format || "").toUpperCase();
+    if (said && said !== logged) out.unshift(`metcon: the notes say ${said} but it is logged as ${logged || "no format"}: fix the session with update_session (don't ask)`);
+    // the live sheet pre-fills each movement with the planned load (Agent E), so the notes' loads count as saved
+    // only when a logged movement load matches one of them
+    const itemKg = (Array.isArray(c0.items) ? c0.items : []).filter(isPlainObject).map((it) => Number(it.loadKg)).filter((x) => x > 0);
+    const noted = [...notes.matchAll(NOTE_LOADS_RE)].map((m) => Number(String(m[1] ?? m[2]).replace(",", ".")));
+    if (noted.length && !noted.some((kg) => itemKg.includes(kg))) {
+      out.push("metcon: the loads used are only in the notes: save them as movements with update_session");
+    }
+  }
   if (session.status === "partial" && !notes) out.push("saved as partial, and the notes don't say what was left out or why");
   return out.slice(0, 5);
 }
@@ -390,7 +410,8 @@ export function buildReviewSnapshot(data, { maxBytes = 26000 } = {}) {
   ];
   const targetLines = exercises.filter((e) => isPlainObject(e.target)).map((e) => {
     const t = e.target;
-    const load = t.loadKg !== null && t.loadKg !== undefined ? `${fmtNum(t.loadKg)} kg` : "no load";
+    const load = t.loadKg !== null && t.loadKg !== undefined
+      ? `${fmtNum(t.loadKg)} kg${t.lo != null && t.hi != null && t.lo < t.hi ? ` (range ${fmtNum(t.lo)}-${fmtNum(t.hi)})` : ""}` : "bodyweight";
     const amt = t.durationSec ? `${t.durationSec}s` : t.distanceM ? `${t.distanceM}m` : t.reps ? t.reps : null;
     return `- ${e.exerciseId}: next ${load}${amt ? ` × ${amt}` : ""}${t.reason ? ` [${t.reason}]` : ""}${t.note ? ` — ${clip(t.note, 140)}` : ""}`;
   });

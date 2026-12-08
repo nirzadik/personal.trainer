@@ -191,7 +191,7 @@ test("nextTarget: other branches (no history, linear add, rpe, none, AMRAP, body
   const none = core.nextTarget([], item({ loadKg: 60 }), { today: TODAY });
   assert.equal(none.reason, "no_history");
   assert.equal(none.loadKg, 60);
-  assert.match(none.note, /Calibrate/);
+  assert.match(none.note, /First time: start at 60 kg \(planned\), range 55-65 kg/); // CONTRACT-v4: a start load + range, never "no load"
 
   const sq = [S("2026-11-04", [{ exerciseId: "back_squat", sets: ["100x5@2", "100x5@2", "100x5@2"] }])];
   const lin = core.nextTarget(sq, { exerciseId: "back_squat", reps: "5", targetRir: 2, incrementKg: 5, progression: "linear" }, { today: TODAY });
@@ -738,7 +738,8 @@ test("sessionFromWorkout: per-set reps, ranges, AMRAP and no history", () => {
   assert.equal(core.nextTarget([last], item, { today: TODAY }).reps, "10/10/9");
   assert.deepEqual(d.strength[0].sets.map((st) => [st.loadKg, st.reps, st.rir]), [[80, 10, 2], [80, 10, 2], [80, 9, 2]]);
   assert.deepEqual(d.strength[1].sets.map((st) => [st.loadKg, st.reps, st.rir, st.bodyweight]), [[null, null, null, true], [null, null, null, true]], "AMRAP leaves reps blank");
-  assert.deepEqual(d.strength[2].sets.map((st) => [st.loadKg, st.reps, st.rir]), [[null, 6, 1], [null, 6, 1]], "no history: bottom of range, load blank");
+  // CONTRACT-v4: a first exposure is prefilled with an estimate (press ≈ 0.63 × the logged bench 1RM), never blank
+  assert.deepEqual(d.strength[2].sets.map((st) => [st.loadKg, st.reps, st.rir]), [[55, 6, 1], [55, 6, 1]], "no history: bottom of range, load estimated");
   assert.equal(d.strength[2].target.reason, "no_history");
   assert.ok(d.durationMin > 0, "estimated when estMinutes is missing");
 });

@@ -485,7 +485,7 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
   }
 
   function setSpeech(ex, st) {
-    const load = st.loadKg != null ? `${fmtKg(st.loadKg)} kg` : ex.bw ? "bodyweight" : "no load yet";
+    const load = st.loadKg != null ? `${fmtKg(st.loadKg)} kg` : ex.bw ? "bodyweight" : "load not set";
     const m = liveMeasure(ex), v = st[AMOUNT_FIELD[m]];
     const amt = m === "time" ? (v != null ? `${v} seconds` : "no time yet") : m === "distance" ? (v != null ? `${v} metres` : "no distance yet")
       : st.reps != null ? `${st.reps} reps` : "no reps yet";
@@ -755,7 +755,7 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
   function applySwapToday(ei, planItem, exerciseId) {
     const ex = live.strength[ei];
     const name = exerciseName(catalog, exerciseId);
-    const one = safe(() => core.sessionFromWorkout({ id: workout.id, title: live.title, blocks: [{ kind: "strength", items: [{ ...planItem, exerciseId, name, loadKg: null, alternatives: [], ...safe(() => swapMeasureFields(planItem, catalog.getExercise(exerciseId), catalog), {}) }] }] }, {
+    const one = safe(() => core.sessionFromWorkout({ id: workout.id, title: live.title, locationId: workout.locationId, blocks: [{ kind: "strength", items: [{ ...planItem, exerciseId, name, loadKg: null, alternatives: [], ...safe(() => swapMeasureFields(planItem, catalog.getExercise(exerciseId), catalog), {}) }] }] }, {
       sessions: ctx.data.sessions, today: ctx.today(), planId: plan.id, profile: ctx.data.profile,
     }).strength[0], null);
     if (!one) return;
