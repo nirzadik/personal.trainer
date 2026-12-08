@@ -1999,6 +1999,7 @@ export function normalizeSession(input, { today, now } = {}) {
       result: { rounds: num(r.rounds), reps: num(r.reps), timeSec: normDurationSec(r.timeSec ?? r.time), calories: num(r.calories), completed: r.completed == null ? true : Boolean(r.completed) },
       scaled: Boolean(c.scaled), rpe: clamp(num(c.rpe), 1, 10), notes: String(c.notes || ""),
       feedback: normalizeFeedback(c.feedback),
+      items: normalizeCondItems(c.items),
     };
   });
   let run = null;
@@ -2067,6 +2068,123 @@ export function normalizeSession(input, { today, now } = {}) {
   };
 }
 
+// ================================================================== editing a logged session (CONTRACT-v4, Agent G)
+/**
+ * Clean a logged metcon's per-movement list (Session.conditioning[].items, CONTRACT-v4):
+ * `{ exerciseId, name, reps, calories, distanceM, durationSec, loadKg, notes }` (unused fields null; a DB/KB load is
+ * per hand). Names map to catalog ids; entries with neither id nor name are dropped.
+ * @param {unknown} list
+ * @returns {{ exerciseId: string|null, name: string, reps: number|null, calories: number|null, distanceM: number|null, durationSec: number|null, loadKg: number|null, notes: string }[]}
+ */
+export function normalizeCondItems(list) {
+  return (Array.isArray(list) ? list : []).filter((x) => x && typeof x === "object").map((it) => {
+    const ex = getExercise(it.exerciseId) || (it.name ? findExercise(String(it.name)) : null) || (typeof it.exerciseId === "string" && it.exerciseId ? findExercise(it.exerciseId) : null);
+    return {
+      exerciseId: ex?.id ?? (it.exerciseId || null),
+      name: String(it.name || ex?.name || it.exerciseId || ""),
+      reps: num(it.reps), calories: num(it.calories), distanceM: num(it.distanceM), durationSec: normDurationSec(it.durationSec),
+      loadKg: num(it.loadKg ?? it.kg), notes: String(it.notes || ""),
+    };
+  }).filter((it) => it.exerciseId || it.name);
+}
+
+const FORMAT_WORDS = [
+  [/\bamrap\b|as many rounds/i, "AMRAP"], [/\bemom\b|every minute/i, "EMOM"], [/\btabata\b/i, "TABATA"], [/\bchipper\b/i, "CHIPPER"],
+  [/\brounds? for time\b|\brft\b/i, "RFT"], [/\bfor time\b/i, "FOR_TIME"], [/\bintervals?\b/i, "INTERVALS"],
+];
+/**
+ * The conditioning format a text names ("16 min AMRAP: …" → "AMRAP", "Handstand + power EMOM" → "EMOM"), the first
+ * match in the order AMRAP, EMOM, TABATA, CHIPPER, RFT, FOR_TIME, INTERVALS; null when none. Used for sessions whose
+ * `format` is missing (shown from the description) and to rename a title that names the old format.
+ * @param {unknown} text
+ * @returns {string|null}
+ */
+export function inferCondFormat(text) {
+  const t = String(text ?? "");
+  return FORMAT_WORDS.find(([re]) => re.test(t))?.[1] ?? null;
+}
+
+/** A metcon description with a new shape ("12 min EMOM: 3 Hang power clean…" → "16 min AMRAP: 3 Hang power clean…"). */
+function reshapeDescription(desc, { format, minutes, timeCapMin, items }) {
+  const d = String(desc || "").trim();
+  const colon = d.indexOf(":");
+  const head = colon >= 0 ? d.slice(0, colon) : d;
+  const isShape = head.length > 0 && head.length <= 60 && (Boolean(inferCondFormat(head)) || /^\s*\d+\s*-?\s*min\b/i.test(head));
+  const old = isShape ? head : "";
+  const shape = condShape({
+    format,
+    minutes: num(minutes) ?? num(/(\d+)\s*-?\s*min/i.exec(old.replace(/cap\s*\d+\s*min/i, ""))?.[1]),
+    timeCapMin: num(timeCapMin) ?? num(/cap\s*(\d+)/i.exec(old)?.[1]),
+    rounds: num(/(\d+)\s*rounds/i.exec(old)?.[1]),
+  });
+  const body = isShape ? (colon >= 0 ? d.slice(colon + 1).trim() : "") : d;
+  if (body) return `${shape}: ${body}`;
+  return Array.isArray(items) && items.length ? condDescription({ format, minutes: num(minutes), timeCapMin: num(timeCapMin), items }) : shape;
+}
+
+/**
+ * Apply a partial edit to a logged Session (the update_session tool) with patch semantics: only the fields sent
+ * change. Top-level fields replace, except `run` (merged field by field) and `conditioning` (merged into the logged
+ * metcons by position: each sent field replaces, `result` merges field by field, `items` replaces that metcon's
+ * movements; `[]` removes the metcons). Metcon entries may carry `minutes` / `timeCapMin` (not stored): when the
+ * format, minutes or cap change and no new description is sent, the description's shape follows ("12 min EMOM: …" →
+ * "16 min AMRAP: …"); when the format is set and no title is sent, a title naming another format is renamed with it
+ * ("Handstand + power EMOM" → "Handstand + power AMRAP"). The result is not normalized (run normalizeSession next).
+ * @param {object} existing the stored Session
+ * @param {object} patch Session-named fields (tool aliases already mapped)
+ * @returns {{ session: object, changes: string[] }} the merged session and plain-words notes on derived changes
+ */
+export function mergeSessionPatch(existing, patch) {
+  const base = existing && typeof existing === "object" ? existing : {};
+  const p = patch && typeof patch === "object" ? patch : {};
+  const out = { ...base };
+  const changes = [];
+  for (const [k, v] of Object.entries(p)) if (v !== undefined && k !== "run" && k !== "conditioning") out[k] = v;
+  if (p.run !== undefined) out.run = p.run && typeof p.run === "object" && base.run && typeof base.run === "object" ? { ...base.run, ...p.run } : p.run ?? null;
+  const fmtOf = (f) => { const x = String(f || "").trim().toUpperCase().replace(/[\s-]+/g, "_"); return x || null; };
+  let setFormat = null;
+  if (p.conditioning !== undefined) {
+    const list = Array.isArray(p.conditioning) ? p.conditioning : [];
+    const old = Array.isArray(base.conditioning) ? base.conditioning : [];
+    const merged = list.length ? old.map((c) => (c && typeof c === "object" ? { ...c } : c)) : [];
+    list.forEach((c, i) => {
+      if (!c || typeof c !== "object") return;
+      const prev = old[i] && typeof old[i] === "object" ? old[i] : {};
+      const { result, items, minutes, timeCapMin, ...rest } = c;
+      const entry = { ...prev };
+      for (const [k, v] of Object.entries(rest)) if (v !== undefined) entry[k] = v;
+      entry.result = { ...(prev.result && typeof prev.result === "object" ? prev.result : {}), ...(result && typeof result === "object" ? result : {}) };
+      if (items !== undefined) entry.items = items;
+      const oldFmt = fmtOf(prev.format) || inferCondFormat(prev.description);
+      const newFmt = rest.format !== undefined ? fmtOf(rest.format) : oldFmt;
+      if (rest.format !== undefined) {
+        entry.format = newFmt;
+        if (newFmt && !setFormat) setFormat = newFmt;
+      }
+      const reshaped = (rest.format !== undefined && newFmt !== oldFmt) || num(minutes) != null || num(timeCapMin) != null;
+      if (rest.description === undefined && reshaped) {
+        entry.description = reshapeDescription(prev.description, { format: newFmt, minutes, timeCapMin, items: normalizeCondItems(entry.items) });
+        changes.push(`metcon ${i + 1} description → "${entry.description.slice(0, 80)}"`);
+      }
+      const kept = ["rounds", "reps", "timeSec", "calories"].filter((k) => entry.result[k] != null && !(result && k in result));
+      if (rest.format !== undefined && newFmt !== oldFmt && kept.length) {
+        changes.push(`metcon ${i + 1} result kept (${kept.map((k) => `${k} ${entry.result[k]}`).join(", ")}): send rounds/reps/timeSec if that is not the ${newFmt} score`);
+      }
+      merged[i] = entry;
+    });
+    out.conditioning = merged.filter((c) => c && typeof c === "object");
+  }
+  const title = String(base.title || "");
+  const titleFmt = inferCondFormat(title);
+  if (p.title === undefined && setFormat && titleFmt && titleFmt !== setFormat) {
+    const word = FORMAT_WORDS.find(([, f]) => f === titleFmt)[0];
+    const label = setFormat === "AMRAP" || setFormat === "EMOM" ? setFormat : COND_LABEL[setFormat] || setFormat;
+    out.title = title.replace(word, label);
+    changes.push(`title "${title}" → "${out.title}"`);
+  }
+  return { session: out, changes };
+}
+
 // ================================================================== logging a planned workout
 /**
  * True when an exercise needs no external load (pull-up, push-up, dip, plank…): no free-weight, machine or load-tool
@@ -2094,8 +2212,8 @@ function plannedRunKm(b, easy) {
   return km;
 }
 const COND_LABEL = { AMRAP: "AMRAP", EMOM: "EMOM", FOR_TIME: "For time", RFT: "Rounds for time", INTERVALS: "Intervals", TABATA: "Tabata", CHIPPER: "Chipper" };
-/** One-line description of a planned conditioning block: "12 min AMRAP: 10 Wall Ball Shot, 15 cal Row". */
-function condDescription(b) {
+/** The shape part of a conditioning description: "12 min AMRAP", "3 rounds for time (cap 15 min)". */
+function condShape(b) {
   const label = COND_LABEL[b.format] || String(b.format || "Conditioning");
   const minutes = num(b.minutes), rounds = num(b.rounds), cap = num(b.timeCapMin), work = num(b.workSec), rest = num(b.restSec);
   let shape = label;
@@ -2104,7 +2222,11 @@ function condDescription(b) {
   else if (work) shape = `${label} ${rounds ? `${rounds} × ` : ""}${work} s on / ${rest || 0} s off`;
   else if (minutes) shape = `${minutes} min ${label}`;
   if (cap) shape += ` (cap ${cap} min)`;
-  shape = shape[0].toUpperCase() + shape.slice(1);
+  return shape[0].toUpperCase() + shape.slice(1);
+}
+/** One-line description of a planned conditioning block: "12 min AMRAP: 10 Wall Ball Shot, 15 cal Row". */
+function condDescription(b) {
+  const shape = condShape(b);
   const items = (b.items || []).filter(Boolean).map((it) => {
     const name = it.name || getExercise(it.exerciseId)?.name || it.exerciseId || "";
     const amt = [num(it.reps) ? String(num(it.reps)) : null, num(it.calories) ? `${num(it.calories)} cal` : null,
@@ -2359,6 +2481,8 @@ export function liveSessionInput(live, { now } = {}) {
     rpe: num(c.rpe),
     notes: String(c.notes || ""),
     feedback: normalizeFeedback(c.feedback),
+    // CONTRACT-v4: the per-movement data the sheet holds (loads used) is logged, not dropped
+    items: normalizeCondItems(c.items),
   }));
   return {
     date: l.date,

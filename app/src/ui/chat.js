@@ -13,6 +13,10 @@ const DRAFT_KEY = "pt.chatDraft";
 /** v3 review: sessions whose "hasn't been reviewed" card the owner dismissed (a convenience; JSON list of ids). */
 const REVIEW_DISMISSED_KEY = "pt.reviewDismissed";
 const RECENT_COUNT = 80;
+/** Within this many px of the bottom the view counts as "at the newest message" (re-pins it). */
+const PIN_SLACK_PX = 48;
+/** A scroll this soon after a touch, wheel, key or scrollbar press is the owner's own (it may unpin). */
+const SCROLL_INTENT_MS = 1000;
 const CLEAR_RE = /^\/clear\s*$/i;
 /** Shown in every clear-chat confirmation (Coach tab, Settings, /clear). */
 export const CLEAR_CHAT_COPY = "Keep a summary: the coach saves a short summary of this chat to its memory, then deletes the messages. Forget this chat: the messages are deleted and nothing from them is added to memory (notes the coach saved earlier stay). Your profile, plans and workout history stay either way.";
@@ -60,7 +64,6 @@ export function mountChat(el, ctx) {
   let lastError = null; // { code, sinceTs, retry }
   /** Locally kept partial answer after Stop. */
   let stopped = null; // { text, sinceTs }
-  let firstShow = true;
 
   // ---- DOM ---------------------------------------------------------------------------------
   const onboardingBar = h("div", { class: "onboard-bar", hidden: true },
@@ -110,13 +113,47 @@ export function mountChat(el, ctx) {
   // after a reply) and the reader is at the bottom, stay there so the last action card is not covered.
   const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => {
     const px = `${Math.ceil(dock.getBoundingClientRect().height)}px`;
-    const stick = !el.hidden && nearBottom();
+    const stick = !el.hidden && pinned;
     el.style.setProperty("--dock-h", px);
     document.documentElement.style.setProperty("--dock-h", px);
     if (stick) scrollToBottom();
   }) : null;
   ro?.observe(dock);
   unsubs.push(() => ro?.disconnect());
+
+  // ---- follow the newest message (CONTRACT-v4, owner request 3) ----------------------------
+  // The tab opens at the newest message (first load, every tab switch, after onboarding, a reply or a clear) and
+  // stays there while the thread grows late: web fonts swapping in, markdown, action cards, a streaming reply.
+  // `pinned` is dropped only when the owner scrolls away from the bottom themselves (touch, wheel, keys, scrollbar),
+  // so their place is kept while a reply streams; scrolling back to the bottom pins it again. Programmatic scrolls,
+  // layout shifts and scroll restoration never unpin.
+  let pinned = true;
+  let intentAt = 0;
+  let touching = false;
+  const intent = () => { intentAt = Date.now(); };
+  // a drag, not a tap (tapping Send closes the iOS keyboard, which scrolls the page by itself)
+  const onTouchMove = () => { touching = true; intent(); };
+  const onTouchEnd = () => { if (touching) intent(); touching = false; };
+  const onKey = (e) => {
+    if (["PageUp", "PageDown", "ArrowUp", "ArrowDown", "Home", "End", " "].includes(e.key) && !e.target?.closest?.("textarea, input, select, [contenteditable]")) intent();
+  };
+  // a mouse press on the page scrollbar (right of the layout viewport) is a drag of it
+  const onPointer = (e) => { if (e.pointerType === "mouse" && e.clientX >= document.documentElement.clientWidth) intent(); };
+  const onScroll = () => {
+    if (el.hidden) return;
+    if (distanceFromBottom() <= PIN_SLACK_PX) pinned = true;
+    else if (touching || Date.now() - intentAt < SCROLL_INTENT_MS) pinned = false;
+  };
+  const follow = [["scroll", onScroll], ["wheel", intent], ["touchmove", onTouchMove], ["touchend", onTouchEnd], ["touchcancel", onTouchEnd], ["keydown", onKey], ["pointerdown", onPointer]];
+  for (const [type, fn] of follow) window.addEventListener(type, fn, { passive: true });
+  unsubs.push(() => { for (const [type, fn] of follow) window.removeEventListener(type, fn); });
+  // late layout: any change in the thread's height (fonts, markdown, cards, images) re-sticks while pinned
+  const threadRo = typeof ResizeObserver === "function" ? new ResizeObserver(() => { if (pinned && !el.hidden) scrollToBottom(); }) : null;
+  threadRo?.observe(thread);
+  unsubs.push(() => threadRo?.disconnect());
+  safe(() => document.fonts?.ready?.then(() => { if (pinned && !el.hidden) scrollToBottom(); }), null);
+  // a reload must not restore an old scroll position over the newest message
+  safe(() => { if ("scrollRestoration" in history) history.scrollRestoration = "manual"; }, null);
 
   // restore unsent draft
   const savedDraft = lsGet(DRAFT_KEY);
@@ -204,27 +241,26 @@ export function mountChat(el, ctx) {
   const nodeCache = new Map(); // id -> { sig, el }
   let streamRaf = 0;
 
-  function nearBottom() {
-    const doc = document.documentElement;
-    return window.innerHeight + window.scrollY >= doc.scrollHeight - 160;
+  function distanceFromBottom() {
+    return document.documentElement.scrollHeight - (window.innerHeight + window.scrollY);
   }
 
+  /** Scroll the page to the newest message now and again after the next layout (only while this tab is shown). */
   function scrollToBottom() {
-    requestAnimationFrame(() => {
-      window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" in window ? "instant" : "auto" });
-    });
+    if (el.hidden) return;
+    const go = () => {
+      if (!el.hidden) window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" in window ? "instant" : "auto" });
+    };
+    go();
+    requestAnimationFrame(go);
   }
 
+  /** Re-render; `stick` (a send, a load, a clear, entering the tab) pins the view to the newest message. */
   function render({ stick = false } = {}) {
-    if (el.hidden && !stick) {
-      renderList();
-      renderChrome();
-      return;
-    }
-    const wasBottom = nearBottom();
+    if (stick) pinned = true;
     renderList();
     renderChrome();
-    if (stick || wasBottom) scrollToBottom();
+    if (pinned && !el.hidden) scrollToBottom();
   }
 
   function renderList() {
@@ -499,7 +535,6 @@ export function mountChat(el, ctx) {
       streamEl.hidden = true;
       return;
     }
-    const wasBottom = nearBottom();
     streamEl.hidden = false;
     const hasText = Boolean(inflight.stream);
     const tools = [...inflight.tools.values()];
@@ -517,7 +552,7 @@ export function mountChat(el, ctx) {
         ))) : null,
       hasText ? h("div", { class: "md" }, renderMarkdown(closeOpenBold(inflight.stream))) : null,
     );
-    if (wasBottom) scrollToBottom();
+    if (pinned) scrollToBottom();
   }
 
   /** Mid-stream, a "**bold" whose closing marker has not arrived yet would show its asterisks: close it. */
@@ -810,7 +845,8 @@ export function mountChat(el, ctx) {
     }
     inflight = null;
     renderStream();
-    render({ stick: !el.hidden });
+    // the reply is in: follow it unless the owner scrolled up to read while it streamed
+    render();
   }
 
   async function undoLogged(sessionId, btn) {
@@ -885,8 +921,8 @@ export function mountChat(el, ctx) {
   return {
     show() {
       checkDayRollover();
-      render({ stick: firstShow });
-      firstShow = false;
+      // entering the tab always opens at the newest message (CONTRACT-v4)
+      render({ stick: true });
       if (reducedMotion()) document.documentElement.classList.add("rm");
     },
     teardown() {

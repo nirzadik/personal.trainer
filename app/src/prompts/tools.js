@@ -268,16 +268,53 @@ export const TOOL_SPECS = {
   update_session: {
     name: "update_session",
     startLabel: "Updating workout…",
+    // CONTRACT-v4 (Agent G): flat fields with log_session's names (no `patch` wrapper, though brain.js still takes
+    // {patch} and {session}); only what is sent changes. Metcon movements are `movements` (`items` is a schema keyword).
     description:
-      "Correct a logged session by sessionId (the id from log_session, history or context), or save coachComment. Top-level fields in `patch` replace; send the full strength array when changing sets. " +
-      "To tag how exercises felt without resending sets, patch {\"feedback\":[{\"exerciseId\":\"back_squat\",\"feedback\":\"hard\"}]} (easy|fine|hard; exerciseId or name; \"metcon\" for the conditioning part). Returns the updated compact line.",
+      "Correct a logged session by sessionId (from log_session, history, the context or a reviewed_session ref), rename it, or save coachComment. Send only what changes: everything else stays. " +
+      "strength and pain: send the full list. conditioning merges into the logged metcon(s) by position, so a fix like " +
+      "{\"conditioning\":[{\"metconFormat\":\"AMRAP\",\"minutes\":16,\"rounds\":6,\"movements\":[{\"name\":\"Hang power clean\",\"loadKg\":60}]}]} keeps the rest; " +
+      "the description's \"12 min EMOM\" part and a title naming the old format follow the new format unless you send summary / workoutTitle. " +
+      "To tag how exercises felt: feedback [{exerciseId, feedback: easy|fine|hard}] (\"metcon\" for the conditioning). " +
+      "Returns the updated session line: check it shows what the owner asked for.",
     inputSchema: {
       type: "object",
       properties: {
         sessionId: STR,
-        patch: { type: "object", description: "Session fields to replace, e.g. {\"sessionRpe\":8} or {\"coachComment\":\"…\"}" },
+        workoutTitle: STR,
+        date: DATE,
+        sessionType: strEnum(SESSION_TYPES),
+        status: strEnum(["done", "partial", "missed"]),
+        durationMin: NUM,
+        sessionRpe: NUM,
+        notes: STR,
+        coachComment: STR,
+        conditioning: {
+          type: "array",
+          description: "merged by position into the logged metcons; [] removes them",
+          items: {
+            type: "object",
+            properties: {
+              metconFormat: { type: "string", description: COND_FORMATS.join("|") },
+              minutes: { type: "number", description: "AMRAP/EMOM length" },
+              timeCapMin: NUM,
+              summary: { type: "string", description: "what was done, e.g. \"16 min AMRAP: 3 hang power clean, 8 DB thrusters, …\"" },
+              rounds: NUM, reps: NUM, timeSec: NUM, calories: NUM,
+              completed: BOOL, scaled: BOOL, rpe: NUM, feedback: strEnum(FEEDBACK),
+              movements: {
+                type: "array",
+                description: "loads used per movement (replaces the list): {exerciseId or name, reps, calories, distanceM, durationSec, loadKg (DB/KB per hand), notes}",
+                items: { type: "object" },
+              },
+            },
+          },
+        },
+        strength: { type: "array", description: "full list: {exerciseId or name, sets:[{reps, loadKg, rir, warmup}], feedback}", items: { type: "object" } },
+        run: { type: "object", description: "run fields to change (merged): runType, distanceKm, durationSec, avgHr, rpe, splits, parts" },
+        pain: { type: "array", description: "full list: {area, score 0-10, when: during|after|next_morning}", items: { type: "object" } },
+        feedback: { type: "array", description: "[{exerciseId or name, feedback}]", items: { type: "object" } },
       },
-      required: ["sessionId", "patch"],
+      required: ["sessionId"],
     },
   },
 
@@ -406,8 +443,11 @@ export const CHAT_TOOL_ORDER = [
   "update_profile", "get_history", "request_plan", "add_coach_note", "get_exercise_info",
 ];
 
-/** Post-workout review tools (coach.reviewWorkout): change remaining workouts, check swaps, read history. */
-export const REVIEW_TOOL_ORDER = ["update_plan_workout", "get_exercise_info", "get_history"];
+/**
+ * Post-workout review tools (coach.reviewWorkout): change remaining workouts, fix the reviewed session from the
+ * owner's notes (update_session, refused for any other session id; CONTRACT-v4), check swaps, read history.
+ */
+export const REVIEW_TOOL_ORDER = ["update_plan_workout", "update_session", "get_exercise_info", "get_history"];
 
 /** Onboarding-mode tools: centred on update_profile. */
 export const ONBOARDING_TOOL_ORDER = ["update_profile", "get_exercise_info", "request_plan"];
