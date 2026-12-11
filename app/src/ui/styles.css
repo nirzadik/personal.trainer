@@ -1182,7 +1182,7 @@ input[type="date"].input { padding-block: 0; line-height: 46px; }
 .ex-edit-name { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
 .set-grid {
   display: grid;
-  grid-template-columns: 44px repeat(3, minmax(0, 1fr)) 44px;
+  grid-template-columns: 44px repeat(2, minmax(0, 1fr)) 44px; /* set · kg · reps · remove (no RIR column, 2026-12) */
   gap: 6px;
   align-items: center;
 }
@@ -1727,6 +1727,7 @@ dialog.ws-sheet { height: calc(var(--vvh, 100dvh) - env(safe-area-inset-top, 0px
   overflow-wrap: anywhere;
 }
 .ws-ex-rx { font-size: var(--fs-sm); color: var(--ink-3); overflow-wrap: anywhere; }
+.ws-ex-aim { display: block; font-size: var(--fs-sm); font-weight: 600; color: var(--ink-2); overflow-wrap: anywhere; } /* 2026-12: "Aim: RIR 2 · 2 reps left in the tank" */
 .ws-ex.is-complete:not(.is-open) .ws-ex-name { color: var(--ink-2); }
 .ws-count-pill {
   display: inline-flex;
@@ -1797,7 +1798,6 @@ dialog.ws-sheet { height: calc(var(--vvh, 100dvh) - env(safe-area-inset-top, 0px
   color: var(--ink-3);
 }
 .ws-v-x { color: var(--ink-3); font-weight: 600; }
-.ws-v-rir { margin-left: auto; font-size: var(--fs-xs); font-weight: 600; color: var(--ink-3); white-space: nowrap; }
 .ws-check {
   width: 56px;
   height: 56px;
@@ -1847,6 +1847,8 @@ dialog.ws-sheet { height: calc(var(--vvh, 100dvh) - env(safe-area-inset-top, 0px
 .ws-fb .fb-row { margin: 0; }
 .ws-fb .fb-label { display: none; }
 .ws-fb .fb-seg { max-width: none; width: 100%; }
+.ws-fb-hint, .fb-hint { margin: 0; font-size: var(--fs-xs); color: var(--ink-3); } /* what Easy / Hard mean against the aim */
+.ex-aim { font-size: var(--fs-sm); color: var(--ink-2); font-weight: 600; }
 
 /* run / metcon blocks */
 .ws-block { display: grid; gap: 12px; padding: 12px; }

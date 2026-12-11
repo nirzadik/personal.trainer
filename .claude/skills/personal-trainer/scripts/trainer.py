@@ -6,7 +6,9 @@ Standard library only. Data lives in $FITNESS_HOME or ~/fitness-coach (override 
 Commands:
   init      create the data folder from templates (never overwrites)
   status    date anchoring: today, recent sessions with days-ago, check-in due?
-  log       append sets for one exercise:  log "Bench Press" 80x8@2 80x8@2 80x7@1
+  log       append sets for one exercise:  log "Bench Press" 80x8 80x8 80x7 --feel fine
+            (RIR is optional: @RIR only when the owner volunteers it; a blank RIR is read as the aim, default 2;
+             --target-rir N / --feel easy|fine|hard store blank RIRs as the aim nudged by the feel)
             (carries / holds in seconds, sleds in metres:  log "Farmer Carry" 24x40s*3 / log "Sled Push" 100x20m*4)
   session   append a session row (done / partial / missed)
   body      append a bodyweight entry
@@ -252,21 +254,34 @@ def work_sets(rows: list[dict]) -> list[dict]:
     return [r for r in rows if (r.get("type") or "work").strip().lower() not in ("warmup", "warm-up", "w")]
 
 
+# RIR-free logging (2026-12): the owner logs load x reps (+ how it felt); RIR is the coach's aim. A blank RIR is
+# read as the aim (default 2); `log --feel` stores it nudged: hard -> aim - 1, easy -> aim + 2, fine -> the aim.
+ASSUMED_RIR = 2.0
+FEEL_NUDGE = {"easy": 2.0, "fine": 0.0, "hard": -1.0}
+
+
+def effective_rir(rir, aim: float = ASSUMED_RIR, feel: str | None = None) -> float:
+    """A set's RIR: the logged one, else the aim nudged by the feel (hard -1, easy +2, fine / none 0; >= 0)."""
+    v = fnum(rir)
+    if v is not None:
+        return v
+    return max(0.0, aim + FEEL_NUDGE.get((feel or "").lower(), 0.0))
+
+
 def set_e1rm(r: dict) -> float | None:
     load = fnum(r.get("load"))
     reps = fnum(r.get("reps"))
     if load is None or reps is None or reps <= 0 or load <= 0:
         return None
-    return epley(load, reps, fnum(r.get("rir")) or 0.0)
+    return epley(load, reps, effective_rir(r.get("rir")))
 
 
 def session_e1rm(rs: list[dict]) -> tuple[float, str]:
     """Best e1RM of one exposure, plus a reliability tag.
 
-    - Uses only sets with logged RIR when any exist (blank RIR would otherwise count as 0 and
-      look like a regression next to RIR-logged sessions).
+    - Uses only sets with logged RIR when any exist; otherwise every set at the assumed aim (RIR 2).
     - Prefers sets with reps+RIR <= 12, where Epley is reasonably accurate.
-    Tag: "" = reliable, "norir" = no RIR logged (assumed 0), "hirep" = only >12 reps-to-failure sets.
+    Tag: "" = reliable, "assumed" = no RIR logged (read at the aim, RIR 2), "hirep" = only >12 reps-to-failure sets.
     """
     pool = [r for r in rs if set_e1rm(r)]
     if not pool:
@@ -276,8 +291,8 @@ def session_e1rm(rs: list[dict]) -> tuple[float, str]:
     if with_rir:
         pool = with_rir
     else:
-        tag = "norir"
-    ok = [r for r in pool if (fnum(r["reps"]) or 0) + (fnum(r.get("rir")) or 0) <= 12]
+        tag = "assumed"
+    ok = [r for r in pool if (fnum(r["reps"]) or 0) + effective_rir(r.get("rir")) <= 12]
     if ok:
         pool = ok
     else:
@@ -384,6 +399,10 @@ def cmd_log(args):
     n_prev = sum(1 for r in existing if r["date"] == date.isoformat()
                  and norm(r["exercise"]) == norm(args.exercise) and r.get("session", "") == (args.session or ""))
     rows, idx = [], n_prev
+    # blank RIRs stay blank (read as RIR 2) unless the aim or the feel is given: then the aim nudged by the feel
+    fill = args.target_rir is not None or args.feel is not None
+    aim = args.target_rir if args.target_rir is not None else ASSUMED_RIR
+    fill_note = f"RIR from aim {fmt(aim)}" + (f", felt {args.feel}" if args.feel else "")
     for kind, tokens in (("warmup", args.warmup or []), ("work", args.sets)):
         for tok in tokens:
             m = SET_TOKEN.match(tok.strip())
@@ -392,13 +411,18 @@ def cmd_log(args):
                          f"seconds / metres for carries, holds and sleds: 24x40s, bwx45s, 100x20m")
             load = m.group("load").lower()
             mult = int(m.group("mult") or 1)
+            rir = m.group("rir") or ""
+            note = args.notes or ""
+            if not rir and fill and kind == "work":
+                rir = fmt(effective_rir(None, aim, args.feel))
+                note = "; ".join(x for x in (note, fill_note) if x)
             for _ in range(mult):
                 idx += 1
                 rows.append({
                     "date": date.isoformat(), "session": args.session or "", "exercise": args.exercise.strip(),
                     "set": idx, "type": "warmup" if kind == "warmup" else (args.type or "work"),
-                    "load": load, "unit": unit, "reps": m.group("reps").lower(), "rir": m.group("rir") or "",
-                    "notes": args.notes or "",
+                    "load": load, "unit": unit, "reps": m.group("reps").lower(), "rir": rir,
+                    "notes": note,
                 })
     append_rows(home / "sets.csv", SETS_HEADER, rows)
     work = [r for r in rows if r["type"] != "warmup"]
@@ -642,15 +666,14 @@ def cmd_next(args):
     inc = args.inc
     loads = [fnum(r["load"]) for r in last if fnum(r["load"]) is not None]
     reps = [int(fnum(r["reps"]) or 0) for r in last]
-    rirs = [fnum(r.get("rir")) for r in last]
+    rirs = [effective_rir(r.get("rir"), target_rir) for r in last]  # blank RIR = trained at the aim
     days_ago = (dt.date.today() - last_date).days
     top_load = max(loads) if loads else None
     desc = ", ".join(f"{r['load']}x{r['reps']}" + (f"@{r['rir']}" if r.get('rir') else "") for r in last)
     print(f"Last {args.exercise}: {last_date} ({days_ago} days ago): {desc}")
 
-    # under-effort / over-effort relative to target RIR (only when RIR was logged)
-    known_rir = [x for x in rirs if x is not None]
-    min_rir = min(known_rir) if known_rir else None
+    # under-effort / over-effort relative to target RIR (a blank RIR reads as the target: on target)
+    min_rir = min(rirs) if rirs else None
 
     if top_load is None:  # bodyweight-only movement: progress reps
         if min(reps) >= hi:
@@ -674,6 +697,11 @@ def cmd_next(args):
         print("Notes from last session: " + " | ".join(sorted(notes)))
         if any(w in " ".join(notes).lower() for w in ("pain", "hurt", "ache", "sore", "injur")):
             print("Pain was noted: the pain protocol (traffic light) overrides this progression suggestion.")
+        # `log --feel hard` (RIR-free logging): less in reserve than the aim -> hold before progressing
+        if "felt hard" in " ".join(notes).lower():
+            print(f"Next: felt hard last time: hold {fmt(top_load)} and repeat {'/'.join(map(str, reps))} reps "
+                  f"before progressing.")
+            return
 
     if args.model == "linear":
         hit = all(r >= hi for r in reps)
@@ -900,7 +928,7 @@ def cmd_report(args):
                 flag = (flag + "; " if flag else "") + "FATIGUE? (last e1RM ≥5% below recent)"
         if flag:
             flags.append(f"{name}: {flag}")
-        tagnote = {"norir": " (no RIR)", "hirep": " (high-rep est.)"}
+        tagnote = {"assumed": " (RIR assumed 2)", "hirep": " (high-rep est.)"}
         first_last = (f"{fmt(e_win[0][0])} → {fmt(e_win[-1][0])}{tagnote.get(e_win[-1][1], '')}"
                       if any(v for v, _ in e_win)
                       else "timed (no e1RM)" if any(amount(r["reps"])[1] for r in last_rs) else "reps only")
@@ -1024,14 +1052,18 @@ def main():
 
     lg = sub.add_parser("log", help="append sets for one exercise")
     lg.add_argument("exercise")
-    lg.add_argument("sets", nargs="+", help="LOADxREPS[@RIR][*N], e.g. 100x8@2 100x8@2*2 bw+10x6@1; "
-                    "carries / holds in seconds (24x40s, bwx45s), sleds in metres (100x20m)")
+    lg.add_argument("sets", nargs="+", help="LOADxREPS[@RIR][*N], e.g. 100x8 100x8*2 bw+10x6 (@RIR optional: "
+                    "only when volunteered); carries / holds in seconds (24x40s, bwx45s), sleds in metres (100x20m)")
     lg.add_argument("--warmup", nargs="*", help="warm-up sets, same syntax")
     lg.add_argument("--date", help="YYYY-MM-DD, 'today' (default) or 'yesterday'")
     lg.add_argument("--session", help="plan session id, e.g. W2-D1 or 'Upper A'")
     lg.add_argument("--unit", default="kg", choices=["kg", "lb"])
     lg.add_argument("--type", default="work", help="work | amrap | drop | backoff | top")
     lg.add_argument("--notes")
+    lg.add_argument("--target-rir", type=float, default=None,
+                    help="the coach's aim for this exercise: sets without @RIR are stored at it (default: left blank, read as 2)")
+    lg.add_argument("--feel", choices=["easy", "fine", "hard"], default=None,
+                    help="how it felt: sets without @RIR are stored at the aim nudged by it (hard -1, easy +2)")
 
     se = sub.add_parser("session", help="append a session row")
     se.add_argument("--status", default="done", choices=["done", "partial", "missed"])

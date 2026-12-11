@@ -261,6 +261,18 @@ export function fmtSets(sets, measure = "reps", { exercise = null, implement = n
 }
 
 /**
+ * " [aim RIR 2, felt hard]" for a logged strength entry (RIR-free logging, 2026-12): the coach's aim when no set has
+ * a logged RIR (fmtSets prints logged ones), and the owner's Easy / Fine / Hard tag; "" when neither.
+ * @param {{ sets?: object[], targetRir?: number|null, feedback?: string|null }} ex
+ * @returns {string}
+ */
+export function entryTags(ex) {
+  const logged = (Array.isArray(ex?.sets) ? ex.sets : []).some((s) => s && s.type !== "warmup" && s.rir !== null && s.rir !== undefined && s.rir !== "");
+  const tags = [!logged && ex?.targetRir != null && ex.targetRir !== "" ? `aim RIR ${ex.targetRir}` : null, ex?.feedback ? `felt ${ex.feedback}` : null].filter(Boolean);
+  return tags.length ? ` [${tags.join(", ")}]` : "";
+}
+
+/**
  * Compact, human-readable lines for one logged Session (used in prompts and tool results).
  * Example: "2026-11-05 · Upper A [strength, W1, done] · 55 min · sRPE 7\n  bench_press 80×8,8,7 RIR 2/2/1; …"
  * @param {object} session
@@ -282,7 +294,7 @@ export function formatSessionCompact(session, { notesChars = 140, commentChars =
   const lines = [head];
   if (Array.isArray(s.strength) && s.strength.length) {
     lines.push("  " + s.strength
-      .map((ex) => `${ex.exerciseId || clip(ex.name, 30) || "?"} ${fmtSets(ex.sets, measureOf(ex.exerciseId || ex.name), { exercise: ex.exerciseId || ex.name, implement: ex.implement })}${ex.feedback ? ` [felt ${ex.feedback}]` : ""}`.trim())
+      .map((ex) => `${ex.exerciseId || clip(ex.name, 30) || "?"} ${fmtSets(ex.sets, measureOf(ex.exerciseId || ex.name), { exercise: ex.exerciseId || ex.name, implement: ex.implement })}${entryTags(ex)}`.trim())
       .join("; "));
   }
   if (isPlainObject(s.run)) {

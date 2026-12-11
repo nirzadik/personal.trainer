@@ -526,7 +526,7 @@ export function mountPlan(el, ctx) {
 
   function prescription(it, kind) {
     // CONTRACT-v5: "3 × 9 each leg · 2×22.5 kg", "3 × 10 each side" (dead bug: never a load)
-    if (kind === "strength") return [safe(() => ctx.catalog.strengthItemText(it), null) ?? `${it.sets} × ${safe(() => ctx.catalog.itemAmount(it).text, null) ?? it.reps}`, it.targetRir != null ? `@ RIR ${it.targetRir}` : null].filter(Boolean).join(" ");
+    if (kind === "strength") return [safe(() => ctx.catalog.strengthItemText(it), null) ?? `${it.sets} × ${safe(() => ctx.catalog.itemAmount(it).text, null) ?? it.reps}`, it.targetRir != null ? `· aim RIR ${it.targetRir}` : null].filter(Boolean).join(" ");
     return [it.reps ? `${it.reps} reps` : null, it.calories ? `${it.calories} cal` : null, it.distanceM ? `${it.distanceM} m` : null, it.durationSec ? `${it.durationSec} s` : null].filter(Boolean).join(" · ");
   }
 
@@ -844,7 +844,7 @@ export function mountPlan(el, ctx) {
         const timed = amount?.measure === "time" || amount?.measure === "distance";
         // CONTRACT-v5: per-side amounts ("3 × 9 each leg", "3 × 30 s each side")
         const side = safe(() => ctx.catalog.sidesLabel(it.exerciseId || it.name), "") || "";
-        const rx = [`${it.sets} × ${timed ? amount.text : it.reps}${side ? ` ${side}` : ""}`, it.targetRir != null ? `@ RIR ${it.targetRir}` : null].filter(Boolean).join(" ");
+        const rx = [`${it.sets} × ${timed ? amount.text : it.reps}${side ? ` ${side}` : ""}`, it.targetRir != null ? `· aim RIR ${it.targetRir}` : null].filter(Boolean).join(" ");
         const extra = [it.everySec ? `every ${fmtRest(it.everySec)}` : it.restSec ? `rest ${fmtRest(it.restSec)}` : null, it.tempo ? `tempo ${it.tempo}` : null].filter(Boolean).join(" · ");
         const target = withTargets ? safe(() => ctx.core.nextTarget(ctx.data.sessions, it, { today: ctx.today(), profile: ctx.data.profile ?? null, locationId: w?.locationId }), null) : null;
         const loading = safe(() => ctx.catalog.loadingOf(it.exerciseId || it.name), null);

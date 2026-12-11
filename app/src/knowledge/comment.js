@@ -13,7 +13,7 @@ Write the coach's comment on one logged session for its History card.
 
 Structure: 1) one specific win, 2) one observation, 3) one next target or cue.
 - **Win:** a PR from the session's prs; consistency (from the summary); honest effort logging; good pacing (easy run kept easy, even splits); finishing the metcon, or with less scaling than last time.
-- **Observation:** the single most useful thing. For example: reps below target, RIR lower than planned (overshoot), an easy run too fast, a fade in the splits, high sRPE for the work, low readiness, scaled movements, or pain.
+- **Observation:** the single most useful thing. For example: reps below target, an exercise tagged Hard (less in reserve than the aim), an easy run too fast, a fade in the splits, high sRPE for the work, low readiness, scaled movements, or pain.
 - **Next:** use the provided next targets exactly (load × reps, or the pace range). If there are none, give an effort cue (RIR, RPE, talk test) or a simple rule ("same load, aim for 8 on every set"); never say a weight is unknown.
 
 Use only numbers from the session, the provided targets or the history. Never calculate or invent them.

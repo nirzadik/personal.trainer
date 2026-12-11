@@ -910,6 +910,39 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
    * "metcon" / "conditioning" (optionally with a 1-based number) targets the conditioning entries.
    * @returns {{ strength?: object[], conditioning?: object[], applied: string[], unknown: string[] }}
    */
+  /** The logged strength entry an id or name points at (exact id, catalog match, exact name, then a name fragment). */
+  function findStrengthEntry(strength, key) {
+    const k = String(key ?? "").trim();
+    if (!k) return null;
+    const ex = resolveExercise(k);
+    const lower = k.toLowerCase();
+    return strength.find((e) => e?.exerciseId === k) ?? (ex ? strength.find((e) => e?.exerciseId === ex.id) : null)
+      ?? strength.find((e) => String(e?.name ?? "").toLowerCase() === lower)
+      ?? (lower.length >= 4 ? strength.find((e) => String(e?.name ?? "").toLowerCase().includes(lower)) : null);
+  }
+  /**
+   * RIR-free logging (2026-12): an RIR the owner stated (in the notes or the chat) for some sets, without resending the
+   * strength list. `rp` = [{ exerciseId or name, rir, set }]: set = a 1-based work set or "last"; omitted = every work
+   * set. A stored RIR overrides the assumed one (the plan's aim ± the Easy / Hard tag).
+   */
+  function applyRirPatch(session, rp) {
+    const strength = cloneJson(Array.isArray(session?.strength) ? session.strength : []);
+    const applied = [];
+    const unknown = [];
+    for (const x of (Array.isArray(rp) ? rp : [rp]).filter(isPlainObject)) {
+      const key = x.exerciseId ?? x.name ?? x.exercise;
+      const v = Number(x.rir);
+      const hit = findStrengthEntry(strength, key);
+      if (!hit || !Number.isFinite(v) || v < 0 || x.rir === null || x.rir === "") { unknown.push(`${key ?? "?"}=${x.rir}`); continue; }
+      const work = (hit.sets ?? []).filter((st) => isPlainObject(st) && st.type !== "warmup");
+      const which = x.set === undefined || x.set === null || x.set === "" ? work
+        : /^last$/i.test(String(x.set)) ? work.slice(-1) : [work[Number(x.set) - 1]].filter(Boolean);
+      if (!which.length) { unknown.push(`${key} set ${x.set}`); continue; }
+      for (const st of which) st.rir = Math.min(10, v);
+      applied.push(`${clip(hit.name || exerciseName(hit.exerciseId) || hit.exerciseId, 24)} RIR ${Math.min(10, v)}${which.length < work.length ? ` (set ${which.map((st) => work.indexOf(st) + 1).join(",")})` : ""}`);
+    }
+    return { strength: applied.length ? strength : null, applied, unknown };
+  }
   function applyFeedbackPatch(session, fb) {
     const pairs = Array.isArray(fb)
       ? fb.filter(isPlainObject).map((x) => [x.exerciseId ?? x.name ?? x.exercise, x.feedback ?? x.value])
@@ -933,11 +966,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         applied.push(`${conditioning[i].format || "metcon"} ${v ?? "cleared"}`);
         continue;
       }
-      const ex = resolveExercise(k);
-      const lower = k.toLowerCase();
-      const hit = strength.find((e) => e?.exerciseId === k) ?? (ex ? strength.find((e) => e?.exerciseId === ex.id) : null)
-        ?? strength.find((e) => String(e?.name ?? "").toLowerCase() === lower)
-        ?? (lower.length >= 4 ? strength.find((e) => String(e?.name ?? "").toLowerCase().includes(lower)) : null);
+      const hit = findStrengthEntry(strength, k);
       if (!hit) { unknown.push(k); continue; }
       hit.feedback = v;
       sTouched = true;
@@ -1059,6 +1088,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       };
       const session = C.normalizeSession(base, { today: t });
       if (!isPlainObject(session)) throw new Error("could not read that session");
+      fillTargetRir(session, planned, agreed);
       // A memoryless model can get the year wrong or log twice after a failed reply: refuse both, with the fix.
       if (String(session.date) > t) throw new Error(`date ${session.date} is in the future (today is ${t}). Log it on the day, or fix the date.`);
       const dup = (Array.isArray(existing) ? existing : []).find((s) => isPlainObject(s) && sameSessionContent(s, session));
@@ -1110,7 +1140,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       if (!isPlainObject(existing)) throw new Error(`No session with id ${id}`);
       const clean = {};
       const ignored = [];
-      const { feedback: fbPatch, ...restPatch } = sessionPatchFromToolInput(input);
+      const { feedback: fbPatch, rir: rirPatch, ...restPatch } = sessionPatchFromToolInput(input);
       for (const [k, v] of Object.entries(restPatch)) (SESSION_PATCH_KEYS.includes(k) ? (clean[k] = cloneJson(v)) : ignored.push(k));
       if ("coachComment" in clean) clean.coachComment = clampWords(String(clean.coachComment ?? ""), 120);
       // patch semantics (CONTRACT-v4): only what was sent changes; a metcon edit merges into the logged one
@@ -1120,6 +1150,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       const keys = new Set(Object.keys(clean));
       if (raw.title !== existing.title) keys.add("title");
       let fbNote = null;
+      let rirNote = null;
       if (fbPatch !== undefined) {
         const r = applyFeedbackPatch(raw, fbPatch);
         if (!r.applied.length) throw new Error(`No exercise matched the feedback${r.unknown.length ? ` (${r.unknown.join(", ")})` : ""}. Exercises: ${(existing.strength ?? []).map((e) => e.exerciseId || e.name).join(", ") || "none"}`);
@@ -1127,7 +1158,14 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         if (r.conditioning) { raw.conditioning = r.conditioning; keys.add("conditioning"); }
         fbNote = { tagged: r.applied, ...(r.unknown.length ? { unmatched: r.unknown } : {}) };
       }
-      if (!keys.size) throw new Error(`Nothing to update (fields: workoutTitle, ${SESSION_PATCH_KEYS.filter((k) => k !== "title").join(", ")}, feedback)${ignored.length ? `; not editable: ${ignored.join(", ")}` : ""}`);
+      if (rirPatch !== undefined) {
+        const r = applyRirPatch(raw, rirPatch);
+        if (!r.applied.length) throw new Error(`No exercise or set matched the rir${r.unknown.length ? ` (${r.unknown.join(", ")})` : ""}. Exercises: ${(raw.strength ?? []).map((e) => e.exerciseId || e.name).join(", ") || "none"}`);
+        raw.strength = r.strength;
+        keys.add("strength");
+        rirNote = { saved: r.applied, ...(r.unknown.length ? { unmatched: r.unknown } : {}) };
+      }
+      if (!keys.size) throw new Error(`Nothing to update (fields: workoutTitle, ${SESSION_PATCH_KEYS.filter((k) => k !== "title").join(", ")}, feedback, rir)${ignored.length ? `; not editable: ${ignored.join(", ")}` : ""}`);
       const merged = attempt(() => C.normalizeSession(raw, { today: ctx.today }), raw);
       const patch = {};
       for (const k of keys) patch[k] = merged[k] ?? raw[k];
@@ -1142,15 +1180,16 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       const res = await store.sessions.update(id, patch);
       const title = clip(patch.title || existing.title || existing.type || "session", 30);
       const label = keys.size === 1 && keys.has("coachComment") ? `Comment saved · ${title}`
-        : fbNote && Object.keys(restPatch).length === 0 ? `Feedback · ${title} · ${clip(fbNote.tagged.join(", "), 50)}` : `Updated · ${title}`;
+        : fbNote && Object.keys(restPatch).length === 0 && !rirNote ? `Feedback · ${title} · ${clip(fbNote.tagged.join(", "), 50)}`
+          : rirNote && !fbNote && Object.keys(restPatch).length === 0 ? `RIR · ${title} · ${clip(rirNote.saved.join(", "), 50)}` : `Updated · ${title}`;
       ctx.actions.push({ type: "updated_session", label, ref: id, undo: res?.undo });
       return {
         label,
         result: {
           id, updated: [...keys], session: formatSessionCompact({ ...existing, ...patch }, { notesChars: 80, commentChars: 80 }),
           ...(derived.length ? { alsoChanged: derived } : {}),
-          ...(fbNote ? { feedback: fbNote } : {}), ...(ignored.length ? { ignored } : {}),
-          ...(fbNote ? { nextTargets: await feedbackTargets({ ...existing, ...patch, id }, ctx.today) } : {}),
+          ...(fbNote ? { feedback: fbNote } : {}), ...(rirNote ? { rir: rirNote } : {}), ...(ignored.length ? { ignored } : {}),
+          ...(fbNote || rirNote ? { nextTargets: await feedbackTargets({ ...existing, ...patch, id }, ctx.today) } : {}),
         },
       };
     },
@@ -1775,7 +1814,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         digest, wellness: wl,
         trainingSummary: attempt(() => C.trainingSummary(sessionsAsc, profile, { weeks: 4, today: t })),
         pacesText: pacesFor(profile),
-        gaps: attempt(() => reviewGaps(session, { plannedWorkout: planned }), []),
+        gaps: attempt(() => reviewGaps(session, { plannedWorkout: planned, sessions: sessionsAsc }), []),
       }, { maxBytes: Math.max(2000, Math.min(26000, CHAT_BUDGETS.instructionsBytes - utf8Bytes(head))) });
       const instructions = buildInstructionsTurn({ mode: "review", rules: K.REVIEW_RULES, snapshot, toolNames });
       const tagged = exercises.filter((e) => e.feedback).map((e) => `${clip(e.name || e.exerciseId, 24)} ${e.feedback}`);
@@ -1920,6 +1959,27 @@ function errorDetailOf(code, message) {
   const msg = String(message ?? "").replace(/\s+/g, " ").trim();
   if (!msg || msg === code) return "";
   return clip(msg, ERROR_DETAIL_CHARS);
+}
+
+/**
+ * RIR-free logging (2026-12): give each logged strength entry the coach's aim (`targetRir`) when the model sent none:
+ * the planned workout's item for that exercise, else the agreed plan's first item for it. Sets without a logged RIR
+ * are then read at that aim (core.effectiveRir). Mutates and returns the session.
+ * @param {object} session normalized Session
+ * @param {object|null} planned the plan workout it was logged against
+ * @param {object|null} plan the agreed plan
+ * @returns {object}
+ */
+export function fillTargetRir(session, planned, plan) {
+  const itemsOf = (w) => (w?.blocks ?? []).filter((b) => b?.kind === "strength").flatMap((b) => (b.items ?? []).filter(isPlainObject));
+  const pools = [itemsOf(planned), ...(plan?.workouts ?? []).filter(isPlainObject).map(itemsOf)];
+  for (const e of Array.isArray(session?.strength) ? session.strength : []) {
+    if (!isPlainObject(e) || (e.targetRir !== undefined && e.targetRir !== null) || !e.exerciseId) continue;
+    const it = pools.map((items) => items.find((x) => x.exerciseId === e.exerciseId && x.targetRir != null && x.targetRir !== "")).find(Boolean);
+    const aim = it ? Number(String(it.targetRir).match(/\d+(\.\d+)?/)?.[0]) : NaN;
+    if (Number.isFinite(aim)) e.targetRir = aim;
+  }
+  return session;
 }
 
 /**

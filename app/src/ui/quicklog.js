@@ -37,6 +37,32 @@ export function feedbackControl({ id, label, value = null, onChange }) {
   return wrap;
 }
 
+/**
+ * The coach's aim for an exercise, shown once per exercise (RIR-free logging, 2026-12): the owner logs load × reps and
+ * how it felt; RIR is the target, never a field. "Aim: RIR 2 · 2 reps left in the tank"; "" without an aim.
+ * @param {number|string|null} targetRir
+ * @param {"reps"|"time"|"distance"} [measure]
+ * @returns {string}
+ */
+export function aimText(targetRir, measure = "reps") {
+  const n = targetRir == null || targetRir === "" ? null : Number(targetRir);
+  if (n == null || !Number.isFinite(n)) return "";
+  if (measure === "time" || measure === "distance") return `Aim: RIR ${n} · stop with a little left, form intact`;
+  return `Aim: RIR ${n} · ${n === 0 ? "no reps left: last good rep" : `${n} ${n === 1 ? "rep" : "reps"} left in the tank`}`;
+}
+
+/**
+ * One-line key for the Easy / Fine / Hard tag against the aim (it drives progression): "Hard = fewer than 2 left ·
+ * Easy = 4+ left". Defaults to an aim of 2.
+ * @param {number|string|null} targetRir
+ * @returns {string}
+ */
+export function feelHint(targetRir) {
+  const raw = targetRir == null || targetRir === "" ? 2 : Number(targetRir);
+  const n = Number.isFinite(raw) ? raw : 2;
+  return n > 0 ? `Hard = fewer than ${n} left · Easy = ${n + 2}+ left` : `Hard = a grind or missed reps · Easy = ${n + 2}+ left`;
+}
+
 /** Short chip label for a feedback value ("Hard"), or "". */
 export function feedbackLabel(v) {
   return FEEDBACK_OPTIONS.find(([x]) => x === v)?.[1] || "";

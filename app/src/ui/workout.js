@@ -1,6 +1,7 @@
 // Live workout sheet: the Plan tab's "Start" opens it at the start of a workout and the owner fills it in at the
 // gym, set by set. Every planned set is prefilled with today's target (core.sessionFromWorkout / nextTarget) and
-// ticked with one tap; tapping the value opens steppers (±increment kg, ±1 rep, RIR) on a numeric keyboard.
+// ticked with one tap; tapping the value opens steppers (±increment kg, ±1 rep) on a numeric keyboard. RIR is the
+// coach's aim, shown once per exercise ("Aim: RIR 2"); the owner logs load × reps and Easy / Fine / Hard (2026-12).
 // The in-progress draft is kept per plan workout in localStorage (a per-viewer convenience, CONTRACT §2), so
 // closing the sheet or reloading never loses it; the Plan card then offers "Resume" and "Discard".
 // Finish logs only the ticked work (core.liveSessionInput) through quicklog.saveLoggedSession, which advances the
@@ -13,7 +14,7 @@ import {
 } from "./components.js";
 import { exerciseName, prettifyId } from "./ops.js";
 import { swapOptions, swappableItems, swapMeasureFields } from "../swap.js";
-import { saveLoggedSession, workoutDraft, feedbackControl, actionToast } from "./quicklog.js";
+import { saveLoggedSession, workoutDraft, feedbackControl, actionToast, aimText, feelHint } from "./quicklog.js";
 import { runPartsEditor, splitRun, garminSection, hrHint } from "./runparts.js";
 import { condLoadParts } from "../metcon.js";
 
@@ -145,6 +146,7 @@ function newLive(ctx, plan, workout) {
       incKg: Number(slots[i]?.item?.incrementKg) > 0 ? Number(slots[i].item.incrementKg) : 2.5,
       bw: Boolean(ex.sets?.[0]?.bodyweight),
       implement: ex.implement ?? null, // CONTRACT-v5: one or two DBs etc. (the plan's, else the exercise's default)
+      targetRir: ex.targetRir ?? ex.target?.targetRir ?? null, // 2026-12: the coach's aim, logged with the entry
       measure: liveMeasure(ex),
       target: ex.target || null,
       feedback: null,
@@ -199,11 +201,11 @@ function liveMeasure(ex) {
 }
 /** The set field the measure's stepper edits. */
 const AMOUNT_FIELD = { reps: "reps", time: "durationSec", distance: "distanceM" };
-/** A live set from a session draft set (seconds / metres kept for time / distance exercises). */
+/** A live set from a session draft set (seconds / metres kept for time / distance exercises; no RIR: 2026-12). */
 function liveSet(st) {
   return {
     loadKg: st.loadKg ?? null, reps: st.reps ?? null, durationSec: st.durationSec ?? null, distanceM: st.distanceM ?? null,
-    rir: st.rir ?? null, bodyweight: Boolean(st.bodyweight), done: false, edited: false,
+    bodyweight: Boolean(st.bodyweight), done: false, edited: false,
   };
 }
 /** "40 s", "1:30 min", "20 m", or the reps; "—" when missing. */
@@ -485,10 +487,16 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
     const m = liveMeasure(ex);
     const li = loadInfo(ex);
     const amt = m === "reps" ? t.reps || "?" : amountText(t[AMOUNT_FIELD[m]], m);
-    const rx = [`${t.sets} × ${amt}${li.side ? ` ${li.side}` : ""}`, t.targetRir != null ? `@ RIR ${t.targetRir}` : null].filter(Boolean).join(" ");
+    const rx = `${t.sets} × ${amt}${li.side ? ` ${li.side}` : ""}`; // the aim gets its own line (aimLine)
     if (li.none) return rx; // dead bug: no load anywhere
     const load = li.band ? "band" : t.loadKg != null ? loadWords(ex, t.loadKg) : ex.bw ? "bodyweight" : "pick a load";
     return `${rx} · ${load}`;
+  }
+
+  /** The coach's aim (RIR) for a live exercise: its own, else the plan target's; null when the plan has none. */
+  function aimOf(ex) {
+    const v = ex.targetRir ?? ex.target?.targetRir;
+    return v == null || v === "" || !Number.isFinite(Number(v)) ? null : Number(v);
   }
 
   function setLabel(ex, st) {
@@ -501,7 +509,6 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
       load,
       load ? h("span", { class: "ws-v-x", "aria-hidden": "true" }, "×") : null,
       h("span", { class: "ws-v-reps" }, amount, li.side ? h("small", { class: "ws-v-side" }, ` ${li.side}`) : null),
-      st.rir != null ? h("span", { class: "ws-v-rir" }, `RIR ${fmtKg(st.rir)}`) : null,
     ];
   }
 
@@ -511,7 +518,7 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
     const m = liveMeasure(ex), v = st[AMOUNT_FIELD[m]];
     const amt = m === "time" ? (v != null ? `${v} seconds` : "no time yet") : m === "distance" ? (v != null ? `${v} metres` : "no distance yet")
       : st.reps != null ? `${st.reps} reps` : "no reps yet";
-    return `${load ? `${load} × ` : ""}${amt}${li.side ? ` ${li.side}` : ""}${st.rir != null ? `, RIR ${st.rir}` : ""}`;
+    return `${load ? `${load} × ` : ""}${amt}${li.side ? ` ${li.side}` : ""}`;
   }
 
   /** A small implement picker ("2 DBs / 1 DB / 2 KBs / Barbell …") when the exercise allows more than one. */
@@ -570,6 +577,7 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
       h("span", { class: "ws-ex-text" },
         h("span", { class: "ws-ex-name" }, ex.ssTag ? h("span", { class: "ss-tag" }, ex.ssTag) : null, ex.heavy ? h("span", { class: "hv-tag" }, "Heavy") : null, h("span", { class: "ws-ex-label" }, ex.name), ex.swappedFrom ? h("span", { class: "sw-mark" }, "Swapped") : null),
         h("span", { class: "ws-ex-rx num" }, rxText(ex)),
+        aimOf(ex) != null ? h("span", { class: "ws-ex-aim" }, aimText(aimOf(ex), liveMeasure(ex))) : null,
       ),
       h("span", { class: ["ws-count-pill", "num", complete && "is-complete", done > 0 && !complete && "is-partial"], "aria-label": `${done} of ${plural(ex.sets.length, "set")} done` },
         complete ? icon("check", { size: 16 }) : null, `${done}/${ex.sets.length}`),
@@ -591,6 +599,8 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
       h("div", { class: "ws-fb" },
         h("span", { class: "ws-mini-label", "aria-hidden": "true" }, "How did it feel?"),
         feedbackControl({ id: `ws-ex-${ei}-fb`, label: ex.name, value: ex.feedback, onChange: (v) => { ex.feedback = v; persist(); } }),
+        // the tag drives progression now (no RIR per set): say what Easy / Hard mean against the aim
+        h("p", { class: "ws-fb-hint", id: `ws-ex-${ei}-fb-hint` }, feelHint(aimOf(ex))),
       ),
     );
     card.appendChild(body);
@@ -656,7 +666,6 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
         : liveMeasure(ex) === "distance"
           ? stepper({ id: `${pre}-reps`, label: "Distance", unit: "m", value: st.distanceM, step: 5, min: 0, max: 10000, inputmode: "numeric", placeholder: "m", onSet: (v) => onSet("distanceM", v == null ? null : Math.round(v)) })
           : stepper({ id: `${pre}-reps`, label: "Reps", value: st.reps, step: 1, min: 0, max: 200, inputmode: "numeric", placeholder: "0", onSet: (v) => onSet("reps", v == null ? null : Math.trunc(v)) }),
-      stepper({ id: `${pre}-rir`, label: "RIR", unit: "opt.", value: st.rir, step: 1, min: 0, max: 10, inputmode: "decimal", placeholder: "–", onSet: (v) => onSet("rir", v) }),
       editing?.hint ? h("p", { class: "ws-edit-hint", role: "alert" }, editing.hint) : null,
       h("div", { class: "ws-editor-actions" },
         button({ id: `${pre}-dup`, label: "Duplicate", icon: "copy", kind: "ghost", small: true, onClick: () => duplicateSet(ei, si) }),
@@ -738,7 +747,7 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
     ex.sets.push({
       loadKg: last?.loadKg ?? ex.target?.loadKg ?? null, reps: last?.reps ?? null,
       durationSec: last?.durationSec ?? ex.target?.durationSec ?? null, distanceM: last?.distanceM ?? ex.target?.distanceM ?? null,
-      rir: last?.rir ?? null, bodyweight: ex.bw, done: false, edited: false,
+      bodyweight: ex.bw, done: false, edited: false,
     });
     persist();
     say(`Set ${ex.sets.length} added`);

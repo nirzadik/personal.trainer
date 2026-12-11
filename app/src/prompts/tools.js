@@ -134,9 +134,9 @@ export const TOOL_SPECS = {
     startLabel: "Logging workout…",
     description:
       "Save a workout the owner reports (or a missed day with status \"missed\"). Expand set notation: \"100x5,5,4\" = 3 sets; \"3x8 @60\" = 3 sets of 8 at 60 kg. " +
-      "Use exerciseId when known, else name (the app maps names); per set omit loadKg for bodyweight (loadKg = one DB/KB; implement e.g. dumbbell_pair|dumbbell_single), rir = reps in reserve, warmup true for a warm-up set; conditioning summary = what the workout was, movements = each loaded movement with the kg used. Set workoutId to the planned id, or \"next\" when they did the up-next workout; omit for unplanned sessions. status \"missed\" WITH a workoutId skips that workout (Up next moves on); for a missed day they will still do, omit workoutId. " +
+      "Use exerciseId when known, else name (the app maps names); per set omit loadKg for bodyweight (loadKg = one DB/KB; implement e.g. dumbbell_pair|dumbbell_single), rir only if they gave one (else the plan's aim is assumed), warmup true for a warm-up set; conditioning summary = what the workout was, movements = each loaded movement with the kg used. Set workoutId to the planned id, or \"next\" when they did the up-next workout; omit for unplanned sessions. status \"missed\" WITH a workoutId skips that workout (Up next moves on); for a missed day they will still do, omit workoutId. " +
       "Omit any number the owner did not give. feedback = how an exercise or metcon felt overall (easy/fine/hard), only when the owner said so. " +
-      "The app computes pace, PRs and the rotation. Returns {id, prs, nextTargets, upNext}. Log only what the owner said; never invent numbers. A duplicate of an already logged session is refused.",
+      "The app computes pace, PRs and the rotation. Returns {id, prs, nextTargets, upNext}. A duplicate of an already logged session is refused.",
     // Flat (no `session` wrapper) to keep the schema small; brain.js also accepts { session: {...} }.
     inputSchema: {
       type: "object",
@@ -159,7 +159,7 @@ export const TOOL_SPECS = {
               // inputSchema at 8 JSON levels and strength[].sets[].properties.x made 9.
               sets: {
                 type: "array",
-                description: "per set {reps,loadKg,rir,warmup:bool}; holds/carries: durationSec, sleds: distanceM",
+                description: "per set {reps,loadKg,warmup:bool,rir if given}; holds/carries: durationSec, sleds: distanceM",
                 items: { type: "object" },
               },
               implement: STR,
@@ -277,7 +277,7 @@ export const TOOL_SPECS = {
       "strength and pain: send the full list. conditioning merges into the logged metcon(s) by position, so a fix like " +
       "{\"conditioning\":[{\"metconFormat\":\"AMRAP\",\"minutes\":16,\"rounds\":6,\"movements\":[{\"name\":\"Hang power clean\",\"loadKg\":60}]}]} keeps the rest; " +
       "the description's \"12 min EMOM\" part and a title naming the old format follow the new format unless you send summary / workoutTitle. " +
-      "To tag how exercises felt: feedback [{exerciseId, feedback: easy|fine|hard}] (\"metcon\" for the conditioning). " +
+      "To tag how exercises felt: feedback [{exerciseId, feedback: easy|fine|hard}] (\"metcon\" for the conditioning). An RIR the owner states (\"squat last set RIR 0\"): rir [{exerciseId, rir, set}]; sets without one count as the plan's aim. " +
       "Returns the updated session line: check it shows what the owner asked for.",
     inputSchema: {
       type: "object",
@@ -315,6 +315,7 @@ export const TOOL_SPECS = {
         run: { type: "object", description: "run fields to change (merged): runType, distanceKm, durationSec, avgHr, rpe, splits, parts" },
         pain: { type: "array", description: "full list: {area, score 0-10, when: during|after|next_morning}", items: { type: "object" } },
         feedback: { type: "array", description: "[{exerciseId or name, feedback}]", items: { type: "object" } },
+        rir: { type: "array", description: "an RIR the owner stated (notes or chat): [{exerciseId or name, rir, set: 1-based work set or \"last\"; omit = all work sets}]", items: { type: "object" } },
       },
       required: ["sessionId"],
     },
