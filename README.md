@@ -7,7 +7,9 @@ This repository holds two things built on the same coaching knowledge:
 
 Both share the same training rules. In brief:
 - **Gym:** every strength session has 1-2 heavy lifts first (3-5 sets of 3-6, 3-5 min rest, ramp-up then straight sets), and never overloads one muscle (≤2 exercises and ≤8 hard sets per muscle; never two high-damage moves like RDL + Nordic together).
-- **CrossFit:** every session is A) 10-15 min of power, skill or gymnastics, then B) the metcon as the main part, varied in format, time domain and movements week to week.
+- **CrossFit:** every session is A) 10-15 min of power, skill or gymnastics, then B) the metcon as the main part, varied in format, time domain and movements week to week. Every loaded movement shows the CrossFit Rx load and the owner's own load.
+- **Writing and logging exercises:** each is counted in its own measure (reps, seconds for carries and holds, metres for sleds), per side where it is one-sided ("9 each leg"), with the load as one implement's weight ("2×22.5 kg"); exercises that can't take weight never get one. A weight is always given, as a number or a range, even the first time. The owner logs load × reps and how it felt; RIR is the coach's aim, assumed unless the owner says otherwise.
+- **Runs:** heart-rate ranges in bpm from the owner's threshold or max HR, an "Add to Garmin" step list, and runs logged in parts.
 
 The skill's rules live in `.claude/skills/personal-trainer/references/`; the app's live in `app/src/knowledge/` (the text sent to Claude) and are enforced by the plan checker in `app/src/core.js`.
 
