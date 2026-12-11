@@ -1,5 +1,7 @@
 // Equipment + exercise catalog (owner: Agent A). See CONTRACT.md §5.1.
 // Pure data and lookup helpers: no DOM, no platform calls.
+import { EXERCISE_LOADING, IMPLEMENTS } from "./exercise-loading.js";
+import { SINGLE_IMPLEMENT } from "./load-ratios.js";
 
 /**
  * Equipment the owner can list per location. Ids are stable: add new ones, never rename.
@@ -777,6 +779,244 @@ export function usesExternalLoad(exerciseOrId) {
   if (!ex) return false;
   const ids = [...(ex.equipment?.all || []), ...(ex.equipment?.any || [])];
   return ids.some((id) => LOAD_TOOLS.has(id) || ["free_weights", "machines"].includes(EQUIPMENT[id]?.group));
+}
+
+// ------------------------------------------------------------------ sides, implements, loadability (CONTRACT-v5, Agent I)
+/** Short labels of the implement ids (src/exercise-loading.js IMPLEMENTS), for pickers and text. */
+export const IMPLEMENT_LABELS = Object.freeze({
+  barbell: "Barbell", trap_bar: "Trap bar", ez_bar: "EZ bar", smith: "Smith", landmine: "Landmine",
+  dumbbell_pair: "2 DBs", dumbbell_single: "1 DB", kettlebell_pair: "2 KBs", kettlebell_single: "1 KB",
+  plate: "Plate", machine: "Machine", cable: "Cable", band: "Band", weight_vest: "Vest", dip_belt: "Dip belt",
+  sandbag: "Sandbag", med_ball: "Med ball", sled: "Sled",
+});
+const IMPLEMENT_SET = new Set(IMPLEMENTS);
+/** Implements whose number is weight added to the body ("+10 kg"). */
+const ADDED_LOAD = new Set(["weight_vest", "dip_belt"]);
+/** Equipment id → implement id (dumbbells / kettlebell: pair or single by exercise, see equipImplement). */
+const EQUIP_IMPLEMENT = Object.freeze({
+  barbell: "barbell", safety_squat_bar: "barbell", trap_bar: "trap_bar", ez_bar: "ez_bar", landmine: "landmine",
+  smith_machine: "smith", plates: "plate", sandbag: "sandbag", sled: "sled", medicine_ball: "med_ball",
+  wall_ball: "med_ball", slam_ball: "med_ball", cable_machine: "cable", bands: "band", weight_vest: "weight_vest",
+});
+const LEG_PATTERNS = new Set(["squat", "lunge", "hinge", "plyo"]);
+const SIDE_RULES = [
+  [/\bside plank\b|\bsuitcase\b/i, "side"],
+  [/\b(single|one)[- ]arm\b/i, "arm"],
+  [/\b(single|one)[- ]leg\b|\bsplit squat\b|\blunges?\b|\bstep[- ]ups?\b|\bpistol\b/i, "leg"],
+];
+
+function equipImplement(id, ex) {
+  if (id === "dumbbells") return SINGLE_IMPLEMENT.has(ex.id) ? "dumbbell_single" : "dumbbell_pair";
+  if (id === "kettlebell") return SINGLE_IMPLEMENT.has(ex.id) ? "kettlebell_single" : "kettlebell_pair";
+  if (EQUIP_IMPLEMENT[id]) return EQUIP_IMPLEMENT[id];
+  return EQUIPMENT[id]?.group === "machines" ? "machine" : null;
+}
+
+/** Sides from an exercise name (fallback when the data file has no entry): null | "leg" | "arm" | "side". */
+function sidesFromName(name, pattern) {
+  const n = String(name ?? "").replace(/_/g, " ");
+  for (const [re, side] of SIDE_RULES) if (re.test(n)) return side;
+  if (/\b(unilateral|alternating)\b/i.test(n)) return LEG_PATTERNS.has(pattern) ? "leg" : "arm";
+  return null;
+}
+
+/**
+ * The loading entry for a catalog exercise built from its catalog fields (used when EXERCISE_LOADING has none),
+ * conservative and matching the app before 2026-12-11: cardio / calorie moves take no load; a load_reps exercise
+ * with free weights, machines or a load tool is "required" with its implements in equipment order (dumbbells →
+ * dumbbell_pair unless load-ratios.js SINGLE_IMPLEMENT lists it, kettlebell likewise, barbell, trap bar, machines →
+ * machine, cable machine → cable…); a load_reps exercise without them (split squats, pull-ups, dips) and every
+ * bodyweight / timed move is "optional" (weight vest, dip belt for hangs and dips, DBs in hand for legs, a band for
+ * band-only moves); a timed or distance move with a load tool (carries, sleds) is "required".
+ */
+function fallbackLoading(ex) {
+  const sides = sidesFromName(ex.name, ex.pattern);
+  if (ex.pattern === "cardio" || ex.unit === "calories" || (ex.modality.length === 1 && ex.modality[0] === "cardio")) {
+    return { sides, load: "none", implements: [], defaultImplement: null };
+  }
+  const ids = [...ex.equipment.all, ...ex.equipment.any];
+  const loadImpl = [...new Set(ids.map((id) => equipImplement(id, ex)).filter((x) => x && x !== "band"))];
+  const external = usesExternalLoad(ex);
+  let load, impls;
+  if (external && ex.unit !== "reps" && loadImpl.length) { load = "required"; impls = loadImpl; }
+  else {
+    load = "optional";
+    if (ids.includes("bands") && !loadImpl.length) impls = ["band"];
+    else if (ex.unit === "load_reps" && ids.some((id) => ["pullup_bar", "dip_bars", "rings"].includes(id))) impls = ["dip_belt", "weight_vest"];
+    else if (ex.unit === "load_reps" && !ids.length && LEG_PATTERNS.has(ex.pattern)) impls = ["dumbbell_pair", "kettlebell_pair", "dumbbell_single"];
+    else if (ex.unit === "load_reps") impls = ["plate", "dumbbell_single"];
+    else impls = ["weight_vest"];
+  }
+  return { sides, load, implements: impls, defaultImplement: impls[0] ?? null };
+}
+
+/**
+ * How an exercise is sided and loaded (CONTRACT-v5): the EXERCISE_LOADING entry (src/exercise-loading.js),
+ * else one inferred from the catalog fields (unit, equipment, modality; sides from the name: single-leg,
+ * single-arm, one-arm, unilateral, alternating, split squat, lunge, step-up, pistol, side plank, suitcase).
+ * An id outside the catalog: load "optional", no implements, sides from the text.
+ * @param {object|string|null|undefined} exerciseOrId Exercise, id or free-text name
+ * @param {{ table?: Record<string, object> }} [opts] table: the loading data (tests pass fixtures)
+ * @returns {{ sides: null|"leg"|"arm"|"side", load: "none"|"optional"|"required", implements: string[],
+ *   defaultImplement: string|null, note?: string, source: "data"|"catalog"|"unknown" }}
+ */
+export function loadingOf(exerciseOrId, { table = EXERCISE_LOADING } = {}) {
+  const ex = resolveExercise(exerciseOrId);
+  const id = ex?.id ?? (typeof exerciseOrId === "string" ? exerciseOrId : exerciseOrId?.exerciseId ?? null);
+  const entry = id && table && Object.prototype.hasOwnProperty.call(table, id) ? table[id] : null;
+  if (entry) {
+    const implementsList = Array.isArray(entry.implements) ? entry.implements.filter((x) => IMPLEMENT_SET.has(x)) : [];
+    const load = ["none", "optional", "required"].includes(entry.load) ? entry.load : "optional";
+    return {
+      sides: ["leg", "arm", "side"].includes(entry.sides) ? entry.sides : null,
+      load,
+      implements: load === "none" ? [] : implementsList,
+      defaultImplement: load === "none" ? null : implementsList.includes(entry.defaultImplement) ? entry.defaultImplement : implementsList[0] ?? null,
+      ...(entry.note ? { note: entry.note } : {}),
+      source: "data",
+    };
+  }
+  if (ex) return { ...fallbackLoading(ex), source: "catalog" };
+  const text = typeof exerciseOrId === "string" ? exerciseOrId : exerciseOrId?.name ?? "";
+  return { sides: sidesFromName(text, null), load: "optional", implements: [], defaultImplement: null, source: "unknown" };
+}
+
+/**
+ * The per-side label for an exercise's reps / time / distance: "each leg" | "each arm" | "each side" | "".
+ * @param {object|string|null|undefined} exerciseOrId
+ * @returns {string}
+ */
+export function sidesLabel(exerciseOrId) {
+  const s = loadingOf(exerciseOrId).sides;
+  return s ? `each ${s}` : "";
+}
+
+/**
+ * An amount text with the side label: ("9", BSS) → "9 each leg"; ("30 s", side plank) → "30 s each side";
+ * unchanged when the exercise is not sided or the amount is missing ("—").
+ * @param {string|number|null|undefined} text
+ * @param {object|string|null|undefined} exerciseOrId
+ * @returns {string}
+ */
+export function withSides(text, exerciseOrId) {
+  const t = text == null ? "" : String(text);
+  const side = sidesLabel(exerciseOrId);
+  return side && t && t !== "—" && t !== "?" ? `${t} ${side}` : t;
+}
+
+/**
+ * How many implements one load number stands for: 2 for a pair (dumbbell_pair, kettlebell_pair), else 1.
+ * @param {string|null|undefined} implement
+ * @returns {1|2}
+ */
+export function implementCount(implement) {
+  return typeof implement === "string" && implement.endsWith("_pair") ? 2 : 1;
+}
+
+/**
+ * A load in the owner's words (loadKg is always ONE implement's weight): a pair "2×22.5 kg", a single implement /
+ * bar / machine "22.5 kg", a vest or dip belt "+10 kg", no load (null / 0) "BW".
+ * @param {number|string|null|undefined} kg
+ * @param {string|null|undefined} implement
+ * @returns {string}
+ */
+export function formatLoad(kg, implement) {
+  const n = posNum(kg);
+  if (n == null) return "BW";
+  const v = String(Math.round(n * 10) / 10);
+  if (ADDED_LOAD.has(implement)) return `+${v} kg`;
+  return implementCount(implement) === 2 ? `2×${v} kg` : `${v} kg`;
+}
+
+/**
+ * True when the exercise can take an external load (EXERCISE_LOADING load ≠ "none"): dead bug, bird dog, burpee → false.
+ * @param {object|string|null|undefined} exerciseOrId
+ * @returns {boolean}
+ */
+export function canLoad(exerciseOrId) {
+  return loadingOf(exerciseOrId).load !== "none";
+}
+
+/**
+ * Read an implement from an id or loose words: "dumbbell_pair", "2 DBs", "two dumbbells", "1 db", "single kb",
+ * "kb pair", "bb", "vest", "belt". Null when unknown.
+ * @param {unknown} value
+ * @returns {string|null}
+ */
+export function parseImplement(value) {
+  if (value == null) return null;
+  const raw = String(value).trim().toLowerCase();
+  if (!raw) return null;
+  if (IMPLEMENT_SET.has(raw)) return raw;
+  const t = raw.replace(/[_-]+/g, " ").replace(/\s+/g, " ");
+  for (const [k, label] of Object.entries(IMPLEMENT_LABELS)) if (t === label.toLowerCase()) return k;
+  const two = /\b(2|two|pair|double|both)\b|\b(dbs|kbs|dumbbells|kettlebells|bells)\b/.test(t);
+  const one = /\b(1|one|single|a)\b/.test(t);
+  const pair = two && !(one && !/\b(2|two|pair|double|both)\b/.test(t));
+  if (/\b(db|dbs|dumbbells?)\b/.test(t)) return pair ? "dumbbell_pair" : "dumbbell_single";
+  if (/\b(kb|kbs|kettlebells?|bells?)\b/.test(t)) return pair ? "kettlebell_pair" : "kettlebell_single";
+  if (/\b(bb|barbell|bar)\b/.test(t)) return /\btrap|hex\b/.test(t) ? "trap_bar" : /\bez\b/.test(t) ? "ez_bar" : "barbell";
+  if (/\b(trap|hex)\b/.test(t)) return "trap_bar";
+  if (/\bvest\b/.test(t)) return "weight_vest";
+  if (/\b(belt|dip belt)\b/.test(t)) return "dip_belt";
+  if (/\bsmith\b/.test(t)) return "smith";
+  if (/\bplate\b/.test(t)) return "plate";
+  if (/\bcable\b/.test(t)) return "cable";
+  if (/\bmachine\b/.test(t)) return "machine";
+  if (/\bband\b/.test(t)) return "band";
+  return null;
+}
+
+/**
+ * The implement an exercise is done with: `implement` when it is a known implement the exercise allows (any
+ * known implement for an exercise without a list), else the exercise's defaultImplement (null for load "none").
+ * Old plans and logs without one get the default.
+ * @param {object|string|null|undefined} exerciseOrId
+ * @param {unknown} [implement] an id or loose words (parseImplement)
+ * @param {{ strict?: boolean }} [opts] strict false (logs: what was really used) accepts any known implement
+ * @returns {string|null}
+ */
+export function resolveImplement(exerciseOrId, implement, { strict = true } = {}) {
+  const L = loadingOf(exerciseOrId);
+  if (L.load === "none") return null;
+  const want = parseImplement(implement);
+  if (want && (!strict || !L.implements.length || L.implements.includes(want))) return want;
+  return L.defaultImplement;
+}
+
+/**
+ * Load text for one exercise and implement, by its loadability: "" for load "none" (no kg anywhere), "BW" for a
+ * bodyweight set of an optional-load exercise, "" for a required load not set, else formatLoad ("2×22.5 kg",
+ * "22.5 kg", "+10 kg"). A null implement uses the exercise's default.
+ * @param {object|string|null|undefined} exerciseOrId
+ * @param {number|string|null|undefined} kg
+ * @param {string|null} [implement]
+ * @returns {string}
+ */
+export function exerciseLoadText(exerciseOrId, kg, implement = null) {
+  const L = loadingOf(exerciseOrId);
+  if (L.load === "none") return "";
+  if (posNum(kg) == null) return L.load === "required" ? "" : "BW";
+  return formatLoad(kg, resolveImplement(exerciseOrId, implement, { strict: false }));
+}
+
+/**
+ * The owner-facing line of a strength item: "3 × 9 each leg · 2×22.5 kg", "3 × 30 s each side", "3 × 10" (dead
+ * bug: never a load), "3 × 12 · BW" (push-up without added load), "3 × 10 each arm · 30 kg".
+ * @param {object} item StrengthItem-like { exerciseId?, name?, sets, reps?, durationSec?, distanceM?, implement? }
+ * @param {{ loadKg?: number|null, implement?: string|null, bw?: boolean }} [opts] loadKg overrides item.loadKg;
+ *   bw true appends "BW" for a rep-counted optional-load exercise without a load
+ * @returns {string}
+ */
+export function strengthItemText(item, { loadKg, implement, bw = true } = {}) {
+  const ex = resolveExercise(item?.exerciseId) || resolveExercise(item?.name) || item?.exerciseId || item?.name;
+  const amount = itemAmount(item, ex || undefined);
+  const amt = withSides(amount.measure === "reps" ? item?.reps ?? amount.text : amount.text, ex);
+  const kg = loadKg !== undefined ? loadKg : item?.loadKg;
+  const load = exerciseLoadText(ex, kg, implement ?? item?.implement ?? null);
+  const head = item?.sets != null ? `${item.sets} × ${amt}` : amt;
+  // "BW" only on rep sets ("3 × 12 · BW"); a hold or crawl without added load reads "3 × 30 s each side"
+  return load && (load !== "BW" || (bw && amount.measure === "reps")) ? `${head} · ${load}` : head;
 }
 
 function deepFreeze(o) {

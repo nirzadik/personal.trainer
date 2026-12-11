@@ -11,7 +11,7 @@ import { removeSession, markDone, exerciseName, equipmentSet, prettifyId } from 
 import { saveLoggedSession, feedbackControl, feedbackLabel, MISSED_REASONS } from "./quicklog.js";
 import { openLiveWorkout } from "./workout.js";
 import { runPartsEditor, runPartsTable, splitRun } from "./runparts.js";
-import { metconMove, kgText } from "../metcon.js";
+import { condItemCount, kgText } from "../metcon.js";
 
 const FILTER_KEY = "pt.historyFilter";
 const FILTERS = [
@@ -232,7 +232,7 @@ function condItemsList(ctx, items) {
   if (!list.length) return null;
   return h("ul", { class: "plain-list movements detail-moves" }, list.map((it) => {
     const amt = [it.reps ? `${it.reps}` : null, it.calories ? `${it.calories} cal` : null, it.distanceM ? `${it.distanceM} m` : null, it.durationSec ? `${it.durationSec} s` : null].filter(Boolean).join(" ");
-    const count = metconMove(it.exerciseId)?.count ?? 1;
+    const count = condItemCount(it);
     return h("li", {},
       amt ? h("span", { class: "mv-amt num" }, amt) : null,
       h("span", { class: "li-name" }, exerciseName(ctx.catalog, it.exerciseId, it.name)),

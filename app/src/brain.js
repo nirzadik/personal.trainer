@@ -1018,7 +1018,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         const stats = attempt(() => C.exerciseStats(sortSessionsAsc(all), id));
         return {
           label: `Read ${ex?.name ?? id} history`,
-          result: { exerciseId: id, count: matching.length, sessions: matching.slice(0, limit).map(line), stats: compactStats(stats, attempt(() => cat.measureOf?.(id)) ?? "reps") },
+          result: { exerciseId: id, count: matching.length, sessions: matching.slice(0, limit).map(line), stats: compactStats(stats, attempt(() => cat.measureOf?.(id)) ?? "reps", id) },
         };
       }
       const list = ((await store.sessions.list({ ...query, limit })) ?? []).filter(inRange).slice(0, limit);
@@ -1250,6 +1250,8 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         result: {
           id: ex.id, name: ex.name, pattern: ex.pattern, modality: ex.modality, primary: ex.primary, secondary: ex.secondary,
           equipment: ex.equipment, unit: ex.unit, skill: ex.skill, jointStress: ex.jointStress, allowed,
+          // CONTRACT-v5: per side or not, whether it takes a load at all, and with what (loadKg = one implement)
+          ...(typeof cat.loadingOf === "function" ? (({ sides, load, implements: impls, defaultImplement }) => ({ loading: { sides, load, implements: impls, defaultImplement } }))(attempt(() => cat.loadingOf(ex.id)) ?? {}) : {}),
           substitutes: (Array.isArray(subs) ? subs : []).slice(0, 3).map((id) => (exerciseName(id) ? `${id} (${exerciseName(id)})` : String(id))),
           ...(startLoad ? { startLoad } : {}),
         },
@@ -2054,9 +2056,9 @@ function sessionLabel(s) {
   return `Logged · ${clip(s.title, 30)}${detail ? ` · ${detail}` : ""}`;
 }
 
-function compactStats(stats, measure = "reps") {
+function compactStats(stats, measure = "reps", exerciseId = null) {
   if (!isPlainObject(stats)) return null;
-  const last = isPlainObject(stats.last) ? `${stats.last.date ?? ""} ${fmtSets(stats.last.sets, measure)}`.trim() : stats.last ?? null;
+  const last = isPlainObject(stats.last) ? `${stats.last.date ?? ""} ${fmtSets(stats.last.sets, measure, { exercise: exerciseId })}`.trim() : stats.last ?? null;
   return {
     exposures: Array.isArray(stats.exposures) ? stats.exposures.length : stats.exposures ?? null,
     last,

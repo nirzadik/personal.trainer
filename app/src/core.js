@@ -1,7 +1,7 @@
 // Pure training logic (owner: Agent A). See CONTRACT.md §5.2.
 // No DOM, no platform calls. Strength progression / e1RM / stall rules are a faithful port of
 // .claude/skills/personal-trainer/scripts/trainer.py (proved by tests/core.test.mjs).
-import { EXERCISES, EQUIPMENT, getExercise, findExercise, expandEquipment, equipmentCheck, measureOf, itemMeasure, usesExternalLoad } from "./catalog.js";
+import { EXERCISES, EQUIPMENT, getExercise, findExercise, expandEquipment, equipmentCheck, measureOf, itemMeasure, usesExternalLoad, loadingOf, implementCount, resolveImplement, parseImplement } from "./catalog.js";
 import { condItemLoads, kgText } from "./metcon.js";
 import {
   ANCHORS as LOAD_ANCHORS, ANCHOR_CROSS as LOAD_ANCHOR_CROSS, STANDARDS, LEVELS as LOAD_LEVELS, DEFAULT_BODYWEIGHT, RATIOS as LOAD_RATIOS,
@@ -727,6 +727,16 @@ function implementOf(ex, equip) {
   return { impl: here ? kind(here) : def, def };
 }
 
+/**
+ * The loading implement (dumbbell_pair / dumbbell_single / kettlebell_*) of a DB / KB exercise done with `impl`
+ * ("dumbbells" | "kettlebell"): the first of that family in the exercise's implements (catalog.loadingOf), else a
+ * pair unless load-ratios.js SINGLE_IMPLEMENT lists it.
+ */
+function handImplement(loading, impl, id) {
+  const fam = impl === "kettlebell" ? "kettlebell_" : "dumbbell_";
+  return loading.implements.find((x) => x.startsWith(fam)) ?? `${fam}${SINGLE_IMPLEMENT.has(id) ? "single" : "pair"}`;
+}
+
 /** Best recent 1RM-equivalent (a working load for carries / sleds / swings) of one exercise from the log, or null. */
 function loggedStrength(sessions, id, day) {
   const ex = exposuresDetailed(sessions, id).filter((x) => !isIso(x.date) || x.date <= day);
@@ -832,6 +842,8 @@ export function estimateLoad(exerciseId, { sessions = [], profile = null, reps =
   const atReps = (orm) => (working || total <= 1 ? orm : orm / (1 + total / 30));
   const basics = profileBasics(profile);
   const loaded = usesExternalLoad(ex) && ex.unit !== "reps";
+  const loading = loadingOf(ex);
+  if (loading.load === "none") return none("bodyweight", "No external load: this exercise is done with bodyweight only.");
   const own = loggedStrength(sessions, id, day);
 
   let point = null, spread = null, basis = null, from = null;
@@ -902,11 +914,13 @@ export function estimateLoad(exerciseId, { sessions = [], profile = null, reps =
       if (lo >= hi && hi - step >= min) lo = clean(hi - step);
     }
   }
-  const per = !PER_HAND.has(impl) ? "" : SINGLE_IMPLEMENT.has(id) ? ` (one ${impl === "kettlebell" ? "kettlebell" : "dumbbell"})` : " per hand";
+  // CONTRACT-v5: a DB / KB load is per hand when the exercise uses a pair (catalog.loadingOf), else one implement
+  const pair = PER_HAND.has(impl) && implementCount(handImplement(loading, impl, id)) === 2;
+  const per = !PER_HAND.has(impl) ? "" : !pair ? ` (one ${impl === "kettlebell" ? "kettlebell" : "dumbbell"})` : " per hand";
   const how = basis === "history" ? "from your log" : `est. from ${from}`;
   const range = lo < hi ? `range ${fmtN(lo)}-${fmtN(hi)} kg` : "no other size here";
   return {
-    loadKg: clean(loadKg), lo: clean(lo), hi: clean(hi), basis, from, implement: impl, perHand: PER_HAND.has(impl) && !SINGLE_IMPLEMENT.has(id),
+    loadKg: clean(loadKg), lo: clean(lo), hi: clean(hi), basis, from, implement: impl, perHand: pair,
     note: `Start at ${fmtN(loadKg)} kg${per}, ${range} (${how}): first set easy (RIR ≥ 4) → go up a step, grindy (RIR ≤ 1) → go down.${capNote}`,
   };
 }
@@ -1565,7 +1579,8 @@ const muscleLabel = (m) => String(m).replace(/_/g, " ");
  *   EQUIPMENT_MISSING, DISLIKED_EXERCISE, WORKOUT_COUNT, TOO_LONG,
  *   RUN_RAMP (planned km > max(base × 1.1, base + 3), base = max(4-week average, last week's km)),
  *   LONG_RUN_SPIKE as an error for gross spikes (a run > 30-day longest × 1.3 and > +3 km).
- * warnings: MEASURE (a time / distance item that also has reps), LONG_RUN_SPIKE (a run > 30-day longest × 1.1 and > +1 km), VOLUME_LOW (< 6 sets, major muscles), VOLUME_HIGH (> 22), INJURY_CONFLICT,
+ * warnings: MEASURE (a time / distance item that also has reps), LOAD_NOT_ALLOWED (a loadKg on an exercise whose
+ *   loadability is "none", e.g. dead bug; CONTRACT-v5), LONG_RUN_SPIKE (a run > 30-day longest × 1.1 and > +1 km), VOLUME_LOW (< 6 sets, major muscles), VOLUME_HIGH (> 22), INJURY_CONFLICT,
  *   HARD_DAYS_ADJACENT (also last → first of a rotation of ≥ 4 workouts, unless the last one is the long run: 3-day
  *   rotations run on non-consecutive days), PATTERN_FREQUENCY (with ≥ 2 strength workouts, a main pattern group
  *   (legs = squat/lunge/hinge, push, pull; with ≥ 4 also squat and hinge apart) in only one of them; skipped when
@@ -1721,6 +1736,8 @@ export function validatePlan(plan, { profile = null, sessions = [], today, previ
           } else if (it.reps == null || String(it.reps).trim() === "") err("SCHEMA", w.id, `${ip}.reps`, "reps is required (e.g. \"8-12\", \"5\", \"AMRAP\").");
           if (it.targetRir != null && num(it.targetRir) == null && typeof it.targetRir !== "string") err("SCHEMA", w.id, `${ip}.targetRir`, "targetRir must be a number.");
           if (it.loadKg != null && num(it.loadKg) == null) err("SCHEMA", w.id, `${ip}.loadKg`, "loadKg must be a number or null.");
+          // CONTRACT-v5: an exercise that is never loaded (dead bug, bird dog) takes no kg; the app drops it (applyPlanLoading)
+          else if (num(it.loadKg) > 0 && (it.exerciseId || it.name) && loadingOf(it.exerciseId || it.name).load === "none") warn("LOAD_NOT_ALLOWED", w.id, `${ip}.loadKg`, `${getExercise(it.exerciseId)?.name || it.name || "This exercise"} takes no external load: omit loadKg.`);
           if (it.progression != null && !PROGRESSIONS.includes(it.progression)) err("SCHEMA", w.id, `${ip}.progression`, `Invalid progression "${it.progression}".`);
           const ex = (it.exerciseId || it.name) ? checkExercise(w, `${ip}.exerciseId`, it.exerciseId, it.name, eq, "strength") : null;
           if (ex && ["squat", "hinge", "lunge", "olympic"].includes(ex.pattern)) h.legs += num(it.sets) || 0;
@@ -1888,6 +1905,39 @@ export function validatePlan(plan, { profile = null, sessions = [], today, previ
   return { ok: errors.length === 0, errors, warnings, stats };
 }
 
+// ================================================================== loadability (CONTRACT-v5, Agent I)
+/**
+ * A plan with each strength / conditioning item's loadability applied (CONTRACT-v5): an `implement` the exercise
+ * doesn't allow becomes null (= its default), and an exercise that is never loaded (catalog.loadingOf load "none",
+ * e.g. dead bug) gets `loadKg: null` and no implement. Run it after validatePlan (which warns LOAD_NOT_ALLOWED for
+ * a model-written kg). Returns a new plan; the input is kept.
+ * @param {object} plan
+ * @returns {object}
+ */
+export function applyPlanLoading(plan) {
+  if (!plan || typeof plan !== "object" || !Array.isArray(plan.workouts)) return plan;
+  const fix = (it) => {
+    if (!it || typeof it !== "object" || (!it.exerciseId && !it.name)) return it;
+    const L = loadingOf(it.exerciseId || it.name);
+    const out = { ...it };
+    if (L.load === "none") {
+      if (out.loadKg != null) out.loadKg = null;
+      if (out.implement != null) out.implement = null;
+    } else if (out.implement != null) {
+      const want = parseImplement(out.implement);
+      out.implement = want && (!L.implements.length || L.implements.includes(want)) ? want : null;
+    }
+    return out;
+  };
+  return {
+    ...plan,
+    workouts: plan.workouts.map((w) => (w && Array.isArray(w.blocks) ? {
+      ...w,
+      blocks: w.blocks.map((b) => (b && (b.kind === "strength" || b.kind === "conditioning") && Array.isArray(b.items) ? { ...b, items: b.items.map(fix) } : b)),
+    } : w)),
+  };
+}
+
 // ================================================================== session normalization
 const SET_TOKEN = /^(bw(?:[+-]\d+(?:\.\d+)?)?|\d+(?:\.\d+)?)\s*[x×]\s*(\d+)(?:\s*@\s*(\d+(?:\.\d+)?))?(?:\s*\*\s*(\d+))?$/i;
 /** Time / distance set token: "24x40s", "bwx60s", "60s", "100x20m", "32x1:30", "45s@2*3" (s/sec seconds, min minutes, m metres). */
@@ -1971,7 +2021,12 @@ function normStrength(entry) {
     sets = Array.from({ length: list ? list.length : count }, (_, i) => (list ? { [key]: list[i] } : { reps: entry.reps }))
       .flatMap((one) => normSet(one, defaults, measure));
   }
-  return { exerciseId: ex?.id ?? (entry.exerciseId || null), name: String(entry.name || ex?.name || entry.exerciseId || ""), sets, feedback: normalizeFeedback(entry.feedback) };
+  // CONTRACT-v5: the implement used (stored only when known; absent = the exercise's default); a never-loaded
+  // exercise keeps no kg (a 0 kg dead bug set becomes null) and no implement
+  const L = loadingOf(ex || entry.exerciseId || entry.name);
+  if (L.load === "none") sets = sets.map((st) => ({ ...st, loadKg: null, bodyweight: true }));
+  const implement = L.load === "none" ? null : parseImplement(entry.implement);
+  return { exerciseId: ex?.id ?? (entry.exerciseId || null), name: String(entry.name || ex?.name || entry.exerciseId || ""), ...(implement ? { implement } : {}), sets, feedback: normalizeFeedback(entry.feedback) };
 }
 function normDurationSec(v) {
   if (v == null || v === "") return null;
@@ -2142,6 +2197,14 @@ export function mergeSessionPatch(existing, patch) {
   const changes = [];
   for (const [k, v] of Object.entries(p)) if (v !== undefined && k !== "run" && k !== "conditioning") out[k] = v;
   if (p.run !== undefined) out.run = p.run && typeof p.run === "object" && base.run && typeof base.run === "object" ? { ...base.run, ...p.run } : p.run ?? null;
+  // CONTRACT-v5: a resent strength list keeps each exercise's logged implement unless the patch names one
+  if (Array.isArray(p.strength) && Array.isArray(base.strength)) {
+    out.strength = p.strength.map((e) => {
+      if (!e || typeof e !== "object" || e.implement != null) return e;
+      const was = base.strength.find((b) => b && b.implement && e.exerciseId && b.exerciseId === e.exerciseId);
+      return was ? { ...e, implement: was.implement } : e;
+    });
+  }
   const fmtOf = (f) => { const x = String(f || "").trim().toUpperCase().replace(/[\s-]+/g, "_"); return x || null; };
   let setFormat = null;
   if (p.conditioning !== undefined) {
@@ -2188,12 +2251,12 @@ export function mergeSessionPatch(existing, patch) {
 
 // ================================================================== logging a planned workout
 /**
- * True when an exercise needs no external load (pull-up, push-up, dip, plank…): no free-weight, machine or load-tool
- * (sandbag, sled, medicine / wall / slam ball) equipment (catalog.usesExternalLoad).
+ * True when an exercise needs no external load (pull-up, push-up, dip, plank, split squat, dead bug…): its
+ * loadability (catalog.loadingOf, CONTRACT-v5) is "optional" or "none", not "required".
  */
 function isBodyweightExercise(ex) {
   if (!ex) return false;
-  return !usesExternalLoad(ex);
+  return loadingOf(ex).load !== "required"; // CONTRACT-v5: "optional" (BW + vest / DBs) and "none" (dead bug) log without a load
 }
 /** Per-set rep prefill from a target ("9/9/8", "8", "8-12" → bottom, "AMRAP" → null). */
 function repsPerSet(targetReps, prescribed, n) {
@@ -2270,9 +2333,12 @@ export function sessionFromWorkout(workout, { sessions = [], today, planId = nul
       const ex = getExercise(it.exerciseId) || findExercise(it.name);
       const t = nextTarget(sessions, it, { today: day, profile, locationId: w.locationId });
       const n = Math.max(1, Math.trunc(num(it.sets) || 1));
-      const loadKg = num(t?.loadKg) ?? num(it.loadKg);
+      // CONTRACT-v5: a never-loaded exercise (dead bug) gets no kg; the implement is the plan's, else the default
+      const noLoad = loadingOf(ex || it.exerciseId || it.name).load === "none";
+      const loadKg = noLoad ? null : num(t?.loadKg) ?? num(it.loadKg);
+      const implement = ex ? resolveImplement(ex, it.implement) : parseImplement(it.implement);
       const rir = it.targetRir == null || it.targetRir === "" ? null : parseTargetRir(it.targetRir);
-      const bodyweight = isBodyweightExercise(ex);
+      const bodyweight = noLoad || isBodyweightExercise(ex);
       const measure = itemMeasure(it, ex || undefined);
       if (measure === "time" || measure === "distance") {
         // seconds / metres per set (carries, holds, sled work), never reps; the target's amount, else the plan's
@@ -2281,16 +2347,18 @@ export function sessionFromWorkout(workout, { sessions = [], today, planId = nul
         strength.push({
           exerciseId: ex?.id ?? it.exerciseId ?? null,
           name: String(it.name || ex?.name || it.exerciseId || ""),
+          implement,
           sets: Array.from({ length: n }, () => ({ type: "work", loadKg, bodyweight, reps: null, durationSec, distanceM, rir })),
-          target: { sets: n, reps: "", measure, durationSec, distanceM, targetRir: rir, loadKg, nextReps: null, note: t?.note || "", reason: t?.reason || null, restSec: num(it.restSec), everySec: num(it.everySec), heavy: it.heavy === true },
+          target: { sets: n, reps: "", measure, durationSec, distanceM, targetRir: rir, loadKg, implement, nextReps: null, note: t?.note || "", reason: t?.reason || null, restSec: num(it.restSec), everySec: num(it.everySec), heavy: it.heavy === true },
         });
         continue;
       }
       strength.push({
         exerciseId: ex?.id ?? it.exerciseId ?? null,
         name: String(it.name || ex?.name || it.exerciseId || ""),
+        implement,
         sets: repsPerSet(t?.reps, it.reps, n).map((reps) => ({ type: "work", loadKg, bodyweight, reps, rir })),
-        target: { sets: n, reps: String(it.reps ?? ""), targetRir: rir, loadKg, nextReps: t?.reps ?? null, note: t?.note || "", reason: t?.reason || null, restSec: num(it.restSec), everySec: num(it.everySec), heavy: it.heavy === true },
+        target: { sets: n, reps: String(it.reps ?? ""), targetRir: rir, loadKg, implement, nextReps: t?.reps ?? null, note: t?.note || "", reason: t?.reason || null, restSec: num(it.restSec), everySec: num(it.everySec), heavy: it.heavy === true },
       });
     }
   }
@@ -2470,6 +2538,7 @@ export function liveSessionInput(live, { now } = {}) {
   const strength = (Array.isArray(l.strength) ? l.strength : []).map((e) => ({
     exerciseId: e?.exerciseId ?? null,
     name: String(e?.name || ""),
+    implement: e?.implement ?? null, // CONTRACT-v5: the implement picked on the sheet (null = the default)
     sets: (Array.isArray(e?.sets) ? e.sets : []).filter((s) => s?.done && (num(s.reps) != null || num(s.durationSec) != null || num(s.distanceM) != null)).map((s) => {
       const loadKg = num(s.loadKg);
       const base = { type: "work", loadKg, bodyweight: loadKg == null || Boolean(s.bodyweight) };

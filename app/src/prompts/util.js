@@ -1,7 +1,7 @@
 // Shared, deterministic helpers for prompt building (owner: Agent B).
 // Pure functions only: no I/O, no platform calls; the only import is the pure catalog (exercise measures).
 
-import { measureOf } from "../catalog.js";
+import { measureOf, loadingOf, resolveImplement, implementCount, sidesLabel } from "../catalog.js";
 import { condItemsPromptText } from "../metcon.js"; // pure: metcon loads (CONTRACT-v4)
 
 const encoder = typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
@@ -221,26 +221,36 @@ function setAmountText(s, measure) {
  * e.g. "100×5,5,4 RIR 2/1/0" or "BW×12,10". Warm-ups are skipped unless no work sets exist.
  * Time / distance sets (carries, holds, sleds) show seconds / metres: "24×40s,40s", "100×20m"; an old reps-only set
  * of a time / distance exercise shows "?s" / "?m" (its reps are never read as the amount).
+ * With `exercise` (CONTRACT-v5): a pair's load reads "2×22.5kg", a vest / dip belt "BW+10", a never-loaded exercise
+ * (dead bug) shows only its amounts, and a one-side exercise ends "each leg": "2×22.5kg×9,9,8 each leg RIR 2".
  * @param {Array<{type?: string, loadKg?: number|null, bodyweight?: boolean, reps?: number, rir?: number|null, durationSec?: number|null, distanceM?: number|null}>} sets
  * @param {"reps"|"time"|"distance"|"calories"} [measure] the exercise's measure (catalog.measureOf)
+ * @param {{ exercise?: string|object|null, implement?: string|null }} [opts] the exercise (id, name or entry) and
+ *   the logged implement (absent = the exercise's default)
  * @returns {string}
  */
-export function fmtSets(sets, measure = "reps") {
+export function fmtSets(sets, measure = "reps", { exercise = null, implement = null } = {}) {
   const all = Array.isArray(sets) ? sets.filter(Boolean) : [];
   const work = all.filter((s) => s.type !== "warmup");
   const list = work.length ? work : all;
   if (!list.length) return "";
+  const L = exercise ? loadingOf(exercise) : null;
+  const impl = L && L.load !== "none" ? resolveImplement(exercise, implement, { strict: false }) : null;
   const groups = [];
   for (const s of list) {
-    const load = s.bodyweight || s.loadKg === null || s.loadKg === undefined
-      ? (s.loadKg ? `BW+${fmtNum(s.loadKg)}` : "BW")
-      : fmtNum(s.loadKg);
+    const load = L?.load === "none" ? ""
+      : s.bodyweight || s.loadKg === null || s.loadKg === undefined
+        ? (Number(s.loadKg) > 0 ? `BW+${fmtNum(s.loadKg)}` : "BW")
+        : impl === "weight_vest" || impl === "dip_belt" ? `BW+${fmtNum(s.loadKg)}`
+          : implementCount(impl) === 2 ? `2×${fmtNum(s.loadKg)}kg` : fmtNum(s.loadKg);
     const last = groups[groups.length - 1];
     const amt = setAmountText(s, measure);
     if (last && last.load === load) last.reps.push(amt);
     else groups.push({ load, reps: [amt] });
   }
-  let text = groups.map((g) => `${g.load}×${g.reps.join(",")}`).join(" ");
+  let text = groups.map((g) => (g.load ? `${g.load}×${g.reps.join(",")}` : g.reps.join(","))).join(" ");
+  const side = exercise ? sidesLabel(exercise) : "";
+  if (side) text += ` ${side}`;
   const rirs = list.map((s) => (s.rir === null || s.rir === undefined ? null : s.rir));
   if (rirs.some((r) => r !== null)) {
     const uniq = new Set(rirs.map(String));
@@ -272,7 +282,7 @@ export function formatSessionCompact(session, { notesChars = 140, commentChars =
   const lines = [head];
   if (Array.isArray(s.strength) && s.strength.length) {
     lines.push("  " + s.strength
-      .map((ex) => `${ex.exerciseId || clip(ex.name, 30) || "?"} ${fmtSets(ex.sets, measureOf(ex.exerciseId || ex.name))}${ex.feedback ? ` [felt ${ex.feedback}]` : ""}`.trim())
+      .map((ex) => `${ex.exerciseId || clip(ex.name, 30) || "?"} ${fmtSets(ex.sets, measureOf(ex.exerciseId || ex.name), { exercise: ex.exerciseId || ex.name, implement: ex.implement })}${ex.feedback ? ` [felt ${ex.feedback}]` : ""}`.trim())
       .join("; "));
   }
   if (isPlainObject(s.run)) {

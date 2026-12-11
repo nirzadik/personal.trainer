@@ -12,7 +12,7 @@
 // intermediate ≈ 60-70 % and beginner ≈ 35-45 % of Rx). Then capped at Rx and by the location's kit (dumbbellMaxKg,
 // kettlebellsKg), rounded to the implement. Never null for a loaded movement.
 
-import { getExercise, findExercise, usesExternalLoad } from "./catalog.js";
+import { getExercise, findExercise, usesExternalLoad, loadingOf, implementCount, parseImplement } from "./catalog.js";
 import { estimateLoad } from "./core.js";
 
 /** Stimulus tiers, by CrossFit's unbroken-set definitions: light ≥ 20 reps fresh, moderate 6-19, heavy ≤ 5. */
@@ -173,10 +173,35 @@ export function metconMove(exerciseId, equipment = null) {
   if (!m) return null;
   const eq = equipment ? (equipment instanceof Set ? equipment : new Set(equipment)) : null;
   const toolOf = { barbell: "barbell", dumbbell: "dumbbells", kettlebell: "kettlebell" };
-  if (m.alt && eq && eq.size && toolOf[m.implement] && !eq.has(toolOf[m.implement]) && eq.has(toolOf[m.alt.implement])) {
-    return { ...m, ...m.alt, alt: undefined };
-  }
-  return m;
+  const out = m.alt && eq && eq.size && toolOf[m.implement] && !eq.has(toolOf[m.implement]) && eq.has(toolOf[m.alt.implement])
+    ? { ...m, ...m.alt, alt: undefined } : m;
+  return withDataCount(exerciseId, out);
+}
+
+/**
+ * CONTRACT-v5: the researched loading data (catalog.loadingOf, src/exercise-loading.js) decides one or two DBs / KBs
+ * when it lists that family; METCON_MOVES' count is the fallback for exercises not researched yet.
+ */
+function withDataCount(exerciseId, m) {
+  if (m.implement !== "dumbbell" && m.implement !== "kettlebell") return m;
+  const L = loadingOf(exerciseId);
+  if (L.source !== "data") return m;
+  const hit = L.implements.find((x) => x.startsWith(`${m.implement}_`));
+  const count = hit ? implementCount(hit) : m.count;
+  return count === m.count ? m : { ...m, count };
+}
+
+/**
+ * Implements per rep for a CondItem: its own `implement` (CONTRACT-v5: "dumbbell_pair" → 2) when set, else the
+ * movement's (metconMove).
+ * @param {object|null|undefined} item CondItem or logged metcon item { exerciseId, implement? }
+ * @param {Set<string>|string[]|null} [equipment]
+ * @returns {1|2}
+ */
+export function condItemCount(item, equipment = null) {
+  const own = parseImplement(item?.implement);
+  if (own) return implementCount(own);
+  return metconMove(item?.exerciseId, equipment)?.count === 2 ? 2 : 1;
 }
 
 /**
@@ -423,10 +448,9 @@ export function condItemLoads(item, { workout = null, block = null, profile = nu
   const reps = num(item?.reps) ?? num(/^\s*(\d+)/.exec(String(item?.reps ?? ""))?.[1]);
   const adv = advLoad(id, { tier, reps, sessions, profile, locationId: workout?.locationId ?? null, rxKg, today, equipment: eq });
   const own = keepLoad ? num(item?.loadKg) : null;
-  const m = metconMove(id, eq);
   return {
     tier, rxKg, advKg: adv?.loadKg ?? null, loadKg: own > 0 ? own : adv?.loadKg ?? rxKg, rxNote: note,
-    count: m?.count ?? 1, basis: adv?.basis ?? null, from: adv?.from ?? "",
+    count: condItemCount({ ...item, exerciseId: id }, eq), basis: adv?.basis ?? null, from: adv?.from ?? "",
   };
 }
 
@@ -534,7 +558,7 @@ export function condLoadParts(l) {
  */
 export function condLoadPromptText(item) {
   if (!isObj(item)) return "";
-  const count = metconMove(item.exerciseId)?.count ?? 1;
+  const count = condItemCount(item);
   const you = num(item.loadKg) ?? num(item.advKg);
   const rx = num(item.rxKg);
   if (rx == null && you == null) return item.rxNote ? `Rx ${item.rxNote}` : "";
@@ -551,5 +575,5 @@ export function condLoadPromptText(item) {
 export function condItemsPromptText(items) {
   const loaded = (Array.isArray(items) ? items : []).filter((it) => isObj(it) && num(it.loadKg) > 0);
   if (!loaded.length) return "";
-  return `${loaded.slice(0, 6).map((it) => `${it.exerciseId || String(it.name || "").slice(0, 24)} ${kgText(it.loadKg, metconMove(it.exerciseId)?.count ?? 1)}`).join(", ")} kg`;
+  return `${loaded.slice(0, 6).map((it) => `${it.exerciseId || String(it.name || "").slice(0, 24)} ${kgText(it.loadKg, condItemCount(it))}`).join(", ")} kg`;
 }

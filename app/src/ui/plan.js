@@ -15,7 +15,7 @@ import { openWorkoutLog } from "./history.js";
 import { MISSED_REASONS, findLoggedSession, logAsPlanned, missingForDirectSave, skipWorkout, workoutDraft } from "./quicklog.js";
 import { LIVE_EVENT, liveDraftFor, liveElapsedText, discardLiveDraft } from "./workout.js";
 import { garminSection, hrHint } from "./runparts.js";
-import { fillCondItem, condLoadParts, metconMove } from "../metcon.js";
+import { fillCondItem, condLoadParts, condItemCount } from "../metcon.js";
 
 let runSeq = 0; // unique ids for the per-run "Add to Garmin" sections (v3)
 const garminOpen = new Set(); // workouts whose "Add to Garmin" section is open (kept across re-renders)
@@ -934,7 +934,7 @@ export function mountPlan(el, ctx) {
    */
   function condLoadLine(it, b, w) {
     const f = safe(() => fillCondItem(it, { workout: w, block: b, profile: ctx.data.profile, sessions: ctx.data.sessions, today: ctx.today() }), it);
-    const { rx, you } = condLoadParts({ ...f, count: metconMove(f?.exerciseId)?.count ?? 1 });
+    const { rx, you } = condLoadParts({ ...f, count: condItemCount(f) });
     if (!rx && !you) return null;
     return h("span", { class: "mv-load num" }, rx ? h("span", { class: "mv-rx" }, rx) : null, rx && you ? " · " : null, you ? h("strong", { class: "mv-you" }, you) : null);
   }
