@@ -571,7 +571,7 @@ export function buildPlanPrompt(d) {
     { title: PROFILE_HEADING, body: (fromHistory ? "Constraints and goals; onboarding baselines with logged history were removed (the digest wins).\n" : "") +
       "```json\n" + JSON.stringify(compactValue(profileForPrompt(profileForPlan(d.profile, d.digest))) ?? {}) + "\n```", maxBytes: B.profile },
     { title: "Coach memory", body: d.memoryText ?? "", maxBytes: B.memory },
-    { title: "Training summary (computed by the app)", body: d.trainingSummary ? compactJson(d.trainingSummary) : "No history yet.", maxBytes: B.trainingSummary },
+    { title: "Training summary (computed by the app)", body: d.trainingSummary ? compactJson(d.trainingSummary) : "Nothing logged yet (first week: use the app's start loads).", maxBytes: B.trainingSummary },
     { title: RUN_CAPS_HEADING, body: runCaps(d.runLoad).text },
     { title: "Sessions, last 14 days (oldest first)", body: sessions || "None logged.", maxBytes: B.sessions },
     { title: "App-computed next targets (copy into loadKg)", body: formatTargets(d.targets), maxBytes: B.targets },

@@ -351,10 +351,10 @@ export function nextTarget(sessions, item0, { today, profile = null, locationId 
     const est = firstLoad(id, item, { sessions, profile, reps: lo ?? prescribed, rir: targetRir, today: day, locationId });
     if (est) return { ...result(est.loadKg, prescribed, "no_history", [est.text]), lo: est.lo, hi: est.hi, basis: est.basis };
     return result(num(item?.loadKg), prescribed, "no_history", [loadability === "none"
-      ? `No history yet: ${lo ?? "the prescribed"} slow, controlled reps (~3 RIR); log them and progress from there.`
+      ? `First time: ${lo ?? "the prescribed"} slow, controlled reps (~3 RIR); progress from what you log.`
       : loadability === "optional"
-        ? `No history yet: bodyweight at ~3 RIR for ${lo ?? "the prescribed"} reps; add load only once the top of the range is easy.`
-        : `No history yet. Calibrate: work up to a load that leaves ~3 RIR at ${lo ?? "the prescribed"} reps; log it and progress from there.`]);
+        ? `First time: bodyweight at ~3 RIR for ${lo ?? "the prescribed"} reps; add load only once the top of the range is easy.`
+        : `First time: work up to a load that leaves ~3 RIR at ${lo ?? "the prescribed"} reps; progress from what you log.`]);
   }
   if (model === "none") return result(num(item?.loadKg), prescribed, "no_progression", ["No progression rule: use the prescribed load and reps."]);
 
@@ -556,7 +556,7 @@ function timedNextTarget(ex, item, { id, measure, day, inc, model, targetRir, se
     const est = firstLoad(id, item, { sessions, profile, today: day, locationId });
     if (est) return { ...out(est.loadKg, target, "no_history", [`${est.text.replace(/;.*$/, "")} for ${fmtV(target)} per set with good posture (~2 RIR); adjust by the first set.`]), lo: est.lo, hi: est.hi, basis: est.basis };
     const how = loadingOf(id || item?.name).load === "required" ? `Pick a load you can ${measure === "time" ? "hold" : "move"}` : measure === "time" ? "Hold it" : "Move";
-    return out(planned, target, "no_history", [`No history yet. ${how} for ${fmtV(target)} per set with good posture (~2 RIR); log the ${measure === "time" ? "seconds" : "metres"} and progress from there.`]);
+    return out(planned, target, "no_history", [`First time: ${how.charAt(0).toLowerCase() + how.slice(1)} for ${fmtV(target)} per set with good posture (~2 RIR); progress from the ${measure === "time" ? "seconds" : "metres"} you log.`]);
   }
   if (model === "none") return out(planned, target, "no_progression", [`No progression rule: use the prescribed load and ${per}.`]);
   const last = ex[ex.length - 1];
