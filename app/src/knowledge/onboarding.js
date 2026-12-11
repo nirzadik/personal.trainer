@@ -73,7 +73,7 @@ Running needs outdoor_route, treadmill or track; ask if a runner has none. Put e
 - **Level:** novice (adds load most sessions, or <6-12 months); late_novice (on and off or unclear: the default); intermediate (progresses week to week, ~1-3 years); advanced (progresses over months).
 
 ## Round 6: preferences
-Ask: exercises or workout types they love or hate (dislikes are always respected), tone (direct or encouraging), and logging (minimal, standard, every set with RIR).
+Ask: exercises or workout types they love or hate (dislikes are always respected), tone (direct or encouraging), and logging (minimal or standard: load × reps + how it felt).
 
 Save preferences.likes, dislikes, tone, logging.
 

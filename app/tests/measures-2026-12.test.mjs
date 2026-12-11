@@ -94,7 +94,7 @@ test("normalizeSession: timed sets keep seconds / metres with reps null; old rep
   assert.equal(fmtSets(carry.sets, "time"), "24×40s,40s 22.5×?s RIR ?/2/?");
   assert.equal(fmtSets(sled.sets, "distance"), "100×20m");
   const compact = formatSessionCompact(s);
-  assert.match(compact, /farmer_carry 24×40s,40s/);
+  assert.match(compact, /farmer_carry 2×24kg×40s,40s/); // CONTRACT-v5: a pair of implements reads "2×24kg"
   assert.match(compact, /sled_push 100×20m/);
   assert.match(compact, /plank BW×45s/);
 });

@@ -59,14 +59,14 @@ Any screening yes → apply the screening rules first. Write `profile.md` from `
 | Reps | Heavy lifts 3-6 · other compounds 6-12 · isolations 10-20 |
 | Effort | Most sets 1-3 RIR; heavy ~2; last isolation set 0-1; novices 2-3 |
 | Rest | Heavy 3-5 min · compounds 2-3 min · isolations 60-90 s |
-| Progression | Novice linear on heavy lifts; else double progression or RIR |
+| Progression | Novice linear on heavy lifts; else double progression; effort read from how it felt vs the target RIR |
 | Deload | Every 4-8 weeks or on clustered fatigue: ~50% sets, RIR 3-4, same exercises |
 | Running | ≥80% easy · no run >10% longer than the 30-day longest · weekly km +≤10% · 0-1 quality runs/week · cutback every 3rd-4th week |
 | CrossFit/HIIT | Part A 10-15 min + metcon 12-25 min; newcomers 1/week for 2 weeks at RPE ≤7, then 2; regulars 2-3; ≥48 h between hard sessions for the same tissues |
 | Hybrid week | Hard days: novice ≤2, intermediate ≤3, advanced ≤4; no heavy legs in the 24 h before a quality or long run |
 
 ## Mode 3: Logging
-`trainer.py log` once per exercise, then one `trainer.py session` row (runs and metcons in its notes). Ask once if something essential is ambiguous. Reply briefly: one win, one observation, next targets (`trainer.py next`). Missed: log `missed` + reason, no guilt, never cram ("never miss twice"). Pain → Mode 6.
+`trainer.py log` once per exercise, then one `trainer.py session` row (runs and metcons in its notes). The user reports **load × reps and how it felt (easy / fine / hard)**; RIR is your target from the plan, not something they report: never ask for it. Log with `--target-rir <the plan's aim> --feel <easy|fine|hard>`, which stores the aim nudged by the feel (hard → aim − 1, easy → aim + 2); an RIR they volunteer (or state in their notes: "last set RIR 0") goes on those sets as `@RIR` and wins. Ask at most one short RIR question, and only when something says the aim was missed (hard, missed reps, a big jump, "a grind"). Ask once if something essential is ambiguous. Reply briefly: one win, one observation, next targets (`trainer.py next`). Missed: log `missed` + reason, no guilt, never cram ("never miss twice"). Pain → Mode 6.
 
 ## Mode 4: "What do I do today?"
 Next day in rotation (`status` + `plan.md`), targets from `next`; a lift with no history gets `estimate` (a start load and range, never "I don't know"). Heavy lifts first with their rest; CrossFit days as **A** then **B**. Low readiness: same session, −1 set per exercise, +1 RIR; runs easy, metcons RPE ≤7. Short on time: heavy lifts + 1 accessory, the run's main set, or a trimmed Part A + the metcon. After a layoff: `programming.md` §5, `running.md` §8.
@@ -111,13 +111,13 @@ Reply in the user's language; exercise names in English in files (the tracker's 
 - [ ] Progression and next targets stated; files updated via the script.
 
 ## `scripts/trainer.py` (Python 3, stdlib)
-`--home <path>` goes **before** the command. Log RIR at least on the last set (e1RM assumes 0 RIR without it). `--notes` applies to every set in that call.
+`--home <path>` goes **before** the command. RIR is optional when logging: a blank RIR is read as the aim (RIR 2; e1RM tagged "RIR assumed"), `--target-rir` / `--feel` store the aim nudged by the feel. `--notes` applies to every set in that call.
 
 | Command | Purpose |
 |---|---|
 | `init` | Create the data folder (never overwrites) |
 | `status` | Date, recent sessions, check-in due |
-| `log "Bench Press" 80x8@2 80x8@2 [--date] [--session W2-D1] [--warmup 40x10]` | Append sets (`LOADxREPS@RIR`, `*N`, `bw`, `bw+10`; carries / holds in seconds `24x40s`, sleds in metres `100x20m`) |
+| `log "Bench Press" 80x8 80x8 [--target-rir 2] [--feel fine] [--date] [--session W2-D1] [--warmup 40x10]` | Append sets (`LOADxREPS[@RIR]`, `*N`, `bw`, `bw+10`; carries / holds in seconds `24x40s`, sleds in metres `100x20m`) |
 | `session --status done --readiness 4 --srpe 8 --duration 60 --notes "..."` | Session row (`missed` + `--reason`) |
 | `body 81.4 [--waist 84]` | Bodyweight |
 | `e1rm 100 5 --rir 2` | Estimated 1RM |

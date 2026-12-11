@@ -1,7 +1,7 @@
 // Pure training logic (owner: Agent A). See CONTRACT.md §5.2.
 // No DOM, no platform calls. Strength progression / e1RM / stall rules are a faithful port of
 // .claude/skills/personal-trainer/scripts/trainer.py (proved by tests/core.test.mjs).
-import { EXERCISES, EQUIPMENT, getExercise, findExercise, expandEquipment, equipmentCheck, measureOf, itemMeasure, usesExternalLoad } from "./catalog.js";
+import { EXERCISES, EQUIPMENT, getExercise, findExercise, expandEquipment, equipmentCheck, measureOf, itemMeasure, usesExternalLoad, loadingOf, implementCount, resolveImplement, parseImplement, needsKg } from "./catalog.js";
 import { condItemLoads, kgText } from "./metcon.js";
 import {
   ANCHORS as LOAD_ANCHORS, ANCHOR_CROSS as LOAD_ANCHOR_CROSS, STANDARDS, LEVELS as LOAD_LEVELS, DEFAULT_BODYWEIGHT, RATIOS as LOAD_RATIOS,
@@ -28,22 +28,67 @@ export function e1rm(loadKg, reps, rir = 0) {
   return total <= 1 ? load : load * (1 + total / 30);
 }
 
+// ------------------------------------------------------------------ RIR-free logging (2026-12)
+// The owner logs load × reps (+ Easy / Fine / Hard); RIR is the coach's aim (StrengthItem.targetRir, copied to
+// Session.strength[].targetRir). A set without a logged RIR is read as the aim, nudged by the feedback tag.
+/** Default aim when neither the logged entry nor the plan item names one. */
+export const DEFAULT_TARGET_RIR = 2;
+/** Which entry a set belongs to (filled where sets are gathered: exposures, detectPrs, sessionE1rm). */
+const SET_ENTRY = new WeakMap();
+const tagSets = (entry) => { for (const s of entry?.sets || []) if (s && typeof s === "object") SET_ENTRY.set(s, entry); };
+
+/**
+ * The RIR a set is read at, and where it comes from. Order: the set's logged RIR (a number: old logs, or one the
+ * owner volunteered / the review wrote from the notes) → the entry's aim (`entry.targetRir`, else `fallbackTarget`,
+ * else 2) nudged by the entry's feedback: "hard" → aim − 1 (less in reserve than planned; ≥ 0), "easy" → aim + 2,
+ * "fine" or untagged → the aim.
+ * @param {{ rir?: number|string|null }|null} set
+ * @param {{ targetRir?: number|string|null, feedback?: string|null }|null} [entry] the Session.strength[] entry
+ * @param {number|string|null} [fallbackTarget] the aim to use when the entry has none (e.g. the plan item's)
+ * @returns {{ rir: number, source: "logged"|"hard"|"easy"|"target" }}
+ */
+export function rirInfo(set, entry = null, fallbackTarget = null) {
+  const logged = num(set?.rir);
+  if (logged != null) return { rir: logged, source: "logged" };
+  const aimRaw = entry?.targetRir ?? fallbackTarget;
+  const aim = aimRaw == null || aimRaw === "" ? DEFAULT_TARGET_RIR : parseTargetRir(aimRaw);
+  const fb = normalizeFeedback(entry?.feedback);
+  if (fb === "hard") return { rir: Math.max(0, aim - 1), source: "hard" };
+  if (fb === "easy") return { rir: aim + 2, source: "easy" };
+  return { rir: aim, source: "target" };
+}
+
+/**
+ * Effective RIR of a logged set (rirInfo's number): the logged RIR, else the entry's aim (default 2) nudged by its
+ * Easy / Fine / Hard tag (hard → aim − 1, easy → aim + 2, fine / untagged → the aim). Used by nextTarget, e1RM,
+ * PRs, hard-set counts and load estimates, so an owner who never types an RIR still progresses.
+ * @param {{ rir?: number|string|null }|null} set
+ * @param {{ targetRir?: number|string|null, feedback?: string|null }|null} [entry]
+ * @param {number|string|null} [fallbackTarget]
+ * @returns {number}
+ */
+export function effectiveRir(set, entry = null, fallbackTarget = null) {
+  return rirInfo(set, entry, fallbackTarget).rir;
+}
+/** rirInfo for a set gathered from history (its entry looked up in SET_ENTRY). */
+const setRir = (s, fallbackTarget = null) => rirInfo(s, SET_ENTRY.get(s) ?? null, fallbackTarget);
+
 function setE1rm(s) {
   if (!s || s.bodyweight) return null; // trainer.py: "bw" loads are not numeric → no e1RM
-  return e1rm(s.loadKg, s.reps, s.rir);
+  return e1rm(s.loadKg, s.reps, setRir(s).rir);
 }
 const hasRir = (s) => num(s?.rir) != null;
 const isWarmup = (s) => /^(warmup|warm-up|warm up|w)$/i.test(String(s?.type ?? "").trim());
 
-/** Raw port of trainer.py session_e1rm → { value (unrounded, 0 when none), tag } */
+/** Port of trainer.py session_e1rm → { value (unrounded, 0 when none), tag }; unlogged RIRs read via setRir. */
 function sessionE1rmRaw(sets) {
   let pool = (sets || []).filter((s) => !isWarmup(s) && setE1rm(s));
   if (!pool.length) return { value: 0, tag: "none" };
   let tag = "ok";
   const withRir = pool.filter(hasRir);
   if (withRir.length) pool = withRir;
-  else tag = "no_rir";
-  const ok = pool.filter((s) => num(s.reps) + (num(s.rir) || 0) <= 12);
+  else tag = "assumed"; // RIR-free logging: read at the aim (± the Easy / Hard tag)
+  const ok = pool.filter((s) => num(s.reps) + setRir(s).rir <= 12);
   if (ok.length) pool = ok;
   else tag = "high_rep";
   return { value: Math.max(...pool.map(setE1rm)), tag };
@@ -52,12 +97,16 @@ const unreliable = (tag) => tag === "high_rep" || tag === "none";
 
 /**
  * Best e1RM of one exposure plus a reliability tag (trainer.py session_e1rm rules): uses only RIR-logged
- * sets when any exist ("no_rir" when none are), prefers sets with reps + RIR ≤ 12 ("high_rep" when only
- * longer sets exist). Warm-ups and bodyweight sets are ignored.
+ * sets when any exist; otherwise every set at its effective RIR (effectiveRir: the aim, nudged by Easy / Hard)
+ * tagged "assumed"; prefers sets with reps + RIR ≤ 12 ("high_rep" when only longer sets exist). Warm-ups and
+ * bodyweight sets are ignored.
  * @param {Array<{type?: string, loadKg: number|null, bodyweight?: boolean, reps: number, rir: number|null}>} sets
- * @returns {{ value: number|null, reliability: "ok"|"no_rir"|"high_rep"|"none" }} value rounded to 0.1 kg
+ * @param {{ targetRir?: number|null, feedback?: string|null }|null} [entry] the Session.strength[] entry the sets
+ *   belong to (its aim and feedback read unlogged RIRs; default aim 2)
+ * @returns {{ value: number|null, reliability: "ok"|"assumed"|"high_rep"|"none" }} value rounded to 0.1 kg
  */
-export function sessionE1rm(sets) {
+export function sessionE1rm(sets, entry = null) {
+  if (entry && typeof entry === "object") for (const s of sets || []) if (s && typeof s === "object") SET_ENTRY.set(s, entry);
   const { value, tag } = sessionE1rmRaw(sets);
   return { value: tag === "none" ? null : r1(value), reliability: tag };
 }
@@ -270,6 +319,7 @@ function exposuresDetailed(sessions, exerciseId) {
     for (const entry of s.strength || []) {
       if (entryId(entry) !== exerciseId) continue;
       entries.push(entry);
+      tagSets(entry);
       for (const set of entry.sets || []) if (!isWarmup(set)) sets.push(set);
     }
     if (sets.length) out.push({ date: s.date, sessionId: s.id ?? null, sets, session: s, feedback: exposureFeedback(entries) });
@@ -327,8 +377,11 @@ function painNote(session) {
  *   Time / distance items (catalog.itemMeasure: carries, planks, holds, sled work) return `reps: null` plus
  *   `durationSec` / `distanceM` (the other one null), see timedNextTarget; extra reasons add_time | add_distance.
  */
-export function nextTarget(sessions, item, { today, profile = null, locationId } = {}) {
+export function nextTarget(sessions, item0, { today, profile = null, locationId } = {}) {
   const day = today || todayISO();
+  // CONTRACT-v5: a never-loaded exercise (dead bug) never gets a kg target, whatever the plan item says
+  const loadability = loadingOf(item0?.exerciseId || item0?.name).load;
+  const item = loadability === "none" && item0?.loadKg != null ? { ...item0, loadKg: null } : item0;
   const id = item?.exerciseId && getExercise(item.exerciseId) ? item.exerciseId : entryId(item || {});
   const range = parseRange(item?.reps);
   const lo = range?.lo ?? null, hi = range?.hi ?? null;
@@ -347,8 +400,11 @@ export function nextTarget(sessions, item, { today, profile = null, locationId }
     // first exposure (CONTRACT-v4): a start load and a range from related lifts or standards, never "no load"
     const est = firstLoad(id, item, { sessions, profile, reps: lo ?? prescribed, rir: targetRir, today: day, locationId });
     if (est) return { ...result(est.loadKg, prescribed, "no_history", [est.text]), lo: est.lo, hi: est.hi, basis: est.basis };
-    return result(num(item?.loadKg), prescribed, "no_history",
-      [`No history yet. Calibrate: work up to a load that leaves ~3 RIR at ${lo ?? "the prescribed"} reps; log it and progress from there.`]);
+    return result(num(item?.loadKg), prescribed, "no_history", [loadability === "none"
+      ? `First time: ${lo ?? "the prescribed"} slow, controlled reps (~3 RIR); progress from what you log.`
+      : loadability === "optional"
+        ? `First time: bodyweight at ~3 RIR for ${lo ?? "the prescribed"} reps; add load only once the top of the range is easy.`
+        : `First time: work up to a load that leaves ~3 RIR at ${lo ?? "the prescribed"} reps; progress from what you log.`]);
   }
   if (model === "none") return result(num(item?.loadKg), prescribed, "no_progression", ["No progression rule: use the prescribed load and reps."]);
 
@@ -356,8 +412,13 @@ export function nextTarget(sessions, item, { today, profile = null, locationId }
   const loaded = last.sets.filter((s) => !s.bodyweight && num(s.loadKg) > 0);
   const reps = last.sets.map((s) => Math.trunc(num(s.reps) || 0));
   // effort is judged on the regular sets: a rep test's last set ("max reps, 1 in reserve") is meant to be near failure
-  const rirs = withoutRepTest(last.sets).map((s) => num(s.rir)).filter((x) => x != null);
-  const minRir = rirs.length ? Math.min(...rirs) : null;
+  // RIR-free logging (2026-12): an unlogged RIR reads as the aim (the logged entry's, else this item's), nudged by
+  // Easy / Hard (effectiveRir). The rpe model only autoregulates on a real signal (logged, easy or hard): "fine" or
+  // untagged means "on target", which progresses by reps like double progression.
+  const infos = withoutRepTest(last.sets).map((s) => setRir(s, targetRir));
+  const minRir = infos.length ? Math.min(...infos.map((x) => x.rir)) : null;
+  const signal = infos.filter((x) => x.source !== "target");
+  const minRirSignal = signal.length ? Math.min(...signal.map((x) => x.rir)) : null;
   const daysAgo = daysBetween(last.date, day) ?? 0;
   const topLoad = loaded.length ? Math.max(...loaded.map((s) => num(s.loadKg))) : null;
   const nSets = reps.length;
@@ -451,8 +512,8 @@ export function nextTarget(sessions, item, { today, profile = null, locationId }
     return result(topLoad, hi, "repeat", [`Repeat ${fmtN(topLoad)} kg for ${nSets}×${hi}.`, ...notes]);
   }
 
-  if (model === "rpe" && minRir != null) {
-    const diff = minRir - targetRir;
+  if (model === "rpe" && minRirSignal != null) {
+    const diff = minRirSignal - targetRir;
     if (diff >= 1 && Math.min(...reps) >= lo) {
       const pct = Math.min(0.1, 0.025 * diff);
       const next = Math.max(roundTo(topLoad * (1 + pct), inc), topLoad + inc);
@@ -465,7 +526,7 @@ export function nextTarget(sessions, item, { today, profile = null, locationId }
     return result(topLoad, hi, "rpe_hold", [`On target: repeat ${fmtN(topLoad)} kg @ ~${fmtN(targetRir)} RIR.`, ...notes]);
   }
 
-  // double progression (default; rpe without logged RIR falls back here)
+  // double progression (default; rpe without an RIR signal (logged / easy / hard) falls back here)
   const allTop = reps.every((r) => r >= hi);
   const effortOk = minRir == null || minRir >= targetRir - 1;
   if (allTop && effortOk) {
@@ -506,7 +567,9 @@ function firstLoad(id, item, opts) {
   const lo = planned != null ? Math.min(loadKg, Math.max(0, roundTo(loadKg * 0.925, step))) : est.lo ?? loadKg;
   const hi = planned != null ? Math.max(loadKg, roundTo(loadKg * 1.075, step)) : est.hi ?? loadKg;
   const per = est?.perHand ? " per hand" : "";
-  const text = `First time: start at ${fmtN(loadKg)} kg${per}${planned != null ? " (planned)" : ""}${lo < hi ? `, range ${fmtN(lo)}-${fmtN(hi)} kg` : ""}; adjust by the first set's feel (RIR ≥ 4 → up a step, ≤ 1 → down).${planned == null && est?.from ? ` Est. from ${est.from}.` : ""}`;
+  // CONTRACT-v5: a DB / KB pair without a per-hand estimate reads "2×22.5 kg" (loadKg is one implement)
+  const two = !est?.perHand && implementCount(resolveImplement(id || item?.exerciseId || item?.name, item?.implement)) === 2 ? "2×" : "";
+  const text = `First time: start at ${two}${fmtN(loadKg)} kg${per}${planned != null ? " (planned)" : ""}${lo < hi ? `, range ${fmtN(lo)}-${fmtN(hi)} kg` : ""}; adjust by the first set's feel (RIR ≥ 4 → up a step, ≤ 1 → down).${planned == null && est?.from ? ` Est. from ${est.from}.` : ""}`;
   return { loadKg, lo, hi, basis: planned != null ? "planned" : est.basis, text };
 }
 
@@ -547,7 +610,8 @@ function timedNextTarget(ex, item, { id, measure, day, inc, model, targetRir, se
   if (!ex.length) {
     const est = firstLoad(id, item, { sessions, profile, today: day, locationId });
     if (est) return { ...out(est.loadKg, target, "no_history", [`${est.text.replace(/;.*$/, "")} for ${fmtV(target)} per set with good posture (~2 RIR); adjust by the first set.`]), lo: est.lo, hi: est.hi, basis: est.basis };
-    return out(planned, target, "no_history", [`No history yet. Pick a load you can ${measure === "time" ? "hold" : "move"} for ${fmtV(target)} per set with good posture (~2 RIR); log the ${measure === "time" ? "seconds" : "metres"} and progress from there.`]);
+    const how = loadingOf(id || item?.name).load === "required" ? `Pick a load you can ${measure === "time" ? "hold" : "move"}` : measure === "time" ? "Hold it" : "Move";
+    return out(planned, target, "no_history", [`First time: ${how.charAt(0).toLowerCase() + how.slice(1)} for ${fmtV(target)} per set with good posture (~2 RIR); progress from the ${measure === "time" ? "seconds" : "metres"} you log.`]);
   }
   if (model === "none") return out(planned, target, "no_progression", [`No progression rule: use the prescribed load and ${per}.`]);
   const last = ex[ex.length - 1];
@@ -555,7 +619,7 @@ function timedNextTarget(ex, item, { id, measure, day, inc, model, targetRir, se
   const topLoad = loaded.length ? Math.max(...loaded.map((s) => num(s.loadKg))) : null;
   const added = Math.max(0, ...last.sets.map((s) => num(s.loadKg) || 0));
   const vals = last.sets.map((s) => timedValue(s, measure)).filter((v) => v != null && v > 0);
-  const rirs = last.sets.map((s) => num(s.rir)).filter((x) => x != null);
+  const rirs = last.sets.map((s) => setRir(s, targetRir).rir);
   const minRir = rirs.length ? Math.min(...rirs) : null;
   const daysAgo = daysBetween(last.date, day) ?? 0;
   const pain = painNote(last.session);
@@ -727,6 +791,16 @@ function implementOf(ex, equip) {
   return { impl: here ? kind(here) : def, def };
 }
 
+/**
+ * The loading implement (dumbbell_pair / dumbbell_single / kettlebell_*) of a DB / KB exercise done with `impl`
+ * ("dumbbells" | "kettlebell"): the first of that family in the exercise's implements (catalog.loadingOf), else a
+ * pair unless load-ratios.js SINGLE_IMPLEMENT lists it.
+ */
+function handImplement(loading, impl, id) {
+  const fam = impl === "kettlebell" ? "kettlebell_" : "dumbbell_";
+  return loading.implements.find((x) => x.startsWith(fam)) ?? `${fam}${SINGLE_IMPLEMENT.has(id) ? "single" : "pair"}`;
+}
+
 /** Best recent 1RM-equivalent (a working load for carries / sleds / swings) of one exercise from the log, or null. */
 function loggedStrength(sessions, id, day) {
   const ex = exposuresDetailed(sessions, id).filter((x) => !isIso(x.date) || x.date <= day);
@@ -832,6 +906,8 @@ export function estimateLoad(exerciseId, { sessions = [], profile = null, reps =
   const atReps = (orm) => (working || total <= 1 ? orm : orm / (1 + total / 30));
   const basics = profileBasics(profile);
   const loaded = usesExternalLoad(ex) && ex.unit !== "reps";
+  const loading = loadingOf(ex);
+  if (loading.load === "none") return none("bodyweight", "No external load: this exercise is done with bodyweight only.");
   const own = loggedStrength(sessions, id, day);
 
   let point = null, spread = null, basis = null, from = null;
@@ -902,11 +978,13 @@ export function estimateLoad(exerciseId, { sessions = [], profile = null, reps =
       if (lo >= hi && hi - step >= min) lo = clean(hi - step);
     }
   }
-  const per = !PER_HAND.has(impl) ? "" : SINGLE_IMPLEMENT.has(id) ? ` (one ${impl === "kettlebell" ? "kettlebell" : "dumbbell"})` : " per hand";
+  // CONTRACT-v5: a DB / KB load is per hand when the exercise uses a pair (catalog.loadingOf), else one implement
+  const pair = PER_HAND.has(impl) && implementCount(handImplement(loading, impl, id)) === 2;
+  const per = !PER_HAND.has(impl) ? "" : !pair ? ` (one ${impl === "kettlebell" ? "kettlebell" : "dumbbell"})` : " per hand";
   const how = basis === "history" ? "from your log" : `est. from ${from}`;
   const range = lo < hi ? `range ${fmtN(lo)}-${fmtN(hi)} kg` : "no other size here";
   return {
-    loadKg: clean(loadKg), lo: clean(lo), hi: clean(hi), basis, from, implement: impl, perHand: PER_HAND.has(impl) && !SINGLE_IMPLEMENT.has(id),
+    loadKg: clean(loadKg), lo: clean(lo), hi: clean(hi), basis, from, implement: impl, perHand: pair,
     note: `Start at ${fmtN(loadKg)} kg${per}, ${range} (${how}): first set easy (RIR ≥ 4) → go up a step, grindy (RIR ≤ 1) → go down.${capNote}`,
   };
 }
@@ -931,6 +1009,7 @@ export function detectPrs(session, priorSessions) {
   for (const entry of session.strength || []) {
     const id = entryId(entry);
     if (!id) continue;
+    tagSets(entry);
     byEx.set(id, [...(byEx.get(id) || []), ...(entry.sets || []).filter((s) => !isWarmup(s))]);
   }
   for (const [id, sets] of byEx) {
@@ -993,7 +1072,7 @@ const inRange = (d, from, to) => (!from || d >= from) && (!to || d <= to);
 
 /**
  * Hard work sets per muscle over [from, to] (inclusive; open when omitted): primary muscle 1, secondary 0.5;
- * a hard set is a work set with RIR ≤ 4 or not logged (trainer.py report).
+ * a hard set is a work set whose effective RIR (effectiveRir: logged, else the aim nudged by Easy / Hard) is ≤ 4.
  * @param {object[]} sessions
  * @param {{ from?: string, to?: string }} [range]
  * @returns {Record<string, number>}
@@ -1005,7 +1084,7 @@ export function weeklySetsPerMuscle(sessions, { from, to } = {}) {
     for (const entry of s.strength || []) {
       const ex = getExercise(entryId(entry));
       if (!ex) continue;
-      const hard = (entry.sets || []).filter((x) => !isWarmup(x) && !(num(x.rir) != null && num(x.rir) > 4)).length;
+      const hard = (entry.sets || []).filter((x) => !isWarmup(x) && !(effectiveRir(x, entry) > 4)).length;
       if (hard) addMuscles(tally, ex, hard);
     }
   }
@@ -1565,7 +1644,8 @@ const muscleLabel = (m) => String(m).replace(/_/g, " ");
  *   EQUIPMENT_MISSING, DISLIKED_EXERCISE, WORKOUT_COUNT, TOO_LONG,
  *   RUN_RAMP (planned km > max(base × 1.1, base + 3), base = max(4-week average, last week's km)),
  *   LONG_RUN_SPIKE as an error for gross spikes (a run > 30-day longest × 1.3 and > +3 km).
- * warnings: MEASURE (a time / distance item that also has reps), LONG_RUN_SPIKE (a run > 30-day longest × 1.1 and > +1 km), VOLUME_LOW (< 6 sets, major muscles), VOLUME_HIGH (> 22), INJURY_CONFLICT,
+ * warnings: MEASURE (a time / distance item that also has reps), LOAD_NOT_ALLOWED (a loadKg on an exercise whose
+ *   loadability is "none", e.g. dead bug; CONTRACT-v5), LONG_RUN_SPIKE (a run > 30-day longest × 1.1 and > +1 km), VOLUME_LOW (< 6 sets, major muscles), VOLUME_HIGH (> 22), INJURY_CONFLICT,
  *   HARD_DAYS_ADJACENT (also last → first of a rotation of ≥ 4 workouts, unless the last one is the long run: 3-day
  *   rotations run on non-consecutive days), PATTERN_FREQUENCY (with ≥ 2 strength workouts, a main pattern group
  *   (legs = squat/lunge/hinge, push, pull; with ≥ 4 also squat and hinge apart) in only one of them; skipped when
@@ -1721,6 +1801,8 @@ export function validatePlan(plan, { profile = null, sessions = [], today, previ
           } else if (it.reps == null || String(it.reps).trim() === "") err("SCHEMA", w.id, `${ip}.reps`, "reps is required (e.g. \"8-12\", \"5\", \"AMRAP\").");
           if (it.targetRir != null && num(it.targetRir) == null && typeof it.targetRir !== "string") err("SCHEMA", w.id, `${ip}.targetRir`, "targetRir must be a number.");
           if (it.loadKg != null && num(it.loadKg) == null) err("SCHEMA", w.id, `${ip}.loadKg`, "loadKg must be a number or null.");
+          // CONTRACT-v5: an exercise that is never loaded (dead bug, bird dog) takes no kg; the app drops it (applyPlanLoading)
+          else if (num(it.loadKg) > 0 && (it.exerciseId || it.name) && loadingOf(it.exerciseId || it.name).load === "none") warn("LOAD_NOT_ALLOWED", w.id, `${ip}.loadKg`, `${getExercise(it.exerciseId)?.name || it.name || "This exercise"} takes no external load: omit loadKg.`);
           if (it.progression != null && !PROGRESSIONS.includes(it.progression)) err("SCHEMA", w.id, `${ip}.progression`, `Invalid progression "${it.progression}".`);
           const ex = (it.exerciseId || it.name) ? checkExercise(w, `${ip}.exerciseId`, it.exerciseId, it.name, eq, "strength") : null;
           if (ex && ["squat", "hinge", "lunge", "olympic"].includes(ex.pattern)) h.legs += num(it.sets) || 0;
@@ -1888,6 +1970,39 @@ export function validatePlan(plan, { profile = null, sessions = [], today, previ
   return { ok: errors.length === 0, errors, warnings, stats };
 }
 
+// ================================================================== loadability (CONTRACT-v5, Agent I)
+/**
+ * A plan with each strength / conditioning item's loadability applied (CONTRACT-v5): an `implement` the exercise
+ * doesn't allow becomes null (= its default), and an exercise that is never loaded (catalog.loadingOf load "none",
+ * e.g. dead bug) gets `loadKg: null` and no implement. Run it after validatePlan (which warns LOAD_NOT_ALLOWED for
+ * a model-written kg). Returns a new plan; the input is kept.
+ * @param {object} plan
+ * @returns {object}
+ */
+export function applyPlanLoading(plan) {
+  if (!plan || typeof plan !== "object" || !Array.isArray(plan.workouts)) return plan;
+  const fix = (it) => {
+    if (!it || typeof it !== "object" || (!it.exerciseId && !it.name)) return it;
+    const L = loadingOf(it.exerciseId || it.name);
+    const out = { ...it };
+    if (L.load === "none") {
+      if (out.loadKg != null) out.loadKg = null;
+      if (out.implement != null) out.implement = null;
+    } else if (out.implement != null) {
+      const want = parseImplement(out.implement);
+      out.implement = want && (!L.implements.length || L.implements.includes(want)) ? want : null;
+    }
+    return out;
+  };
+  return {
+    ...plan,
+    workouts: plan.workouts.map((w) => (w && Array.isArray(w.blocks) ? {
+      ...w,
+      blocks: w.blocks.map((b) => (b && (b.kind === "strength" || b.kind === "conditioning") && Array.isArray(b.items) ? { ...b, items: b.items.map(fix) } : b)),
+    } : w)),
+  };
+}
+
 // ================================================================== session normalization
 const SET_TOKEN = /^(bw(?:[+-]\d+(?:\.\d+)?)?|\d+(?:\.\d+)?)\s*[x×]\s*(\d+)(?:\s*@\s*(\d+(?:\.\d+)?))?(?:\s*\*\s*(\d+))?$/i;
 /** Time / distance set token: "24x40s", "bwx60s", "60s", "100x20m", "32x1:30", "45s@2*3" (s/sec seconds, min minutes, m metres). */
@@ -1960,6 +2075,8 @@ function normStrength(entry) {
   const ex = (entry.exerciseId && getExercise(entry.exerciseId)) || findExercise(entry.exerciseId || entry.name, { modality: "strength" });
   const measure = measureOf(ex);
   let sets = [];
+  // an RIR given per exercise (e.g. the review fixing "squat felt like RIR 0" from the notes) fills sets without one
+  const exRir = num(entry.rir);
   if (Array.isArray(entry.sets)) sets = entry.sets.flatMap((s) => normSet(s, {}, measure));
   else if (typeof entry.sets === "string") sets = entry.sets.split(/[\s,]+/).flatMap((t) => normSet(t, { bodyweight: Boolean(ex) && !usesExternalLoad(ex) }, measure));
   else {
@@ -1971,7 +2088,17 @@ function normStrength(entry) {
     sets = Array.from({ length: list ? list.length : count }, (_, i) => (list ? { [key]: list[i] } : { reps: entry.reps }))
       .flatMap((one) => normSet(one, defaults, measure));
   }
-  return { exerciseId: ex?.id ?? (entry.exerciseId || null), name: String(entry.name || ex?.name || entry.exerciseId || ""), sets, feedback: normalizeFeedback(entry.feedback) };
+  // CONTRACT-v5: the implement used (stored only when known; absent = the exercise's default); a never-loaded
+  // exercise keeps no kg (a 0 kg dead bug set becomes null) and no implement; a band set has no kg either
+  const L = loadingOf(ex || entry.exerciseId || entry.name);
+  const implement = L.load === "none" ? null : parseImplement(entry.implement);
+  const used = L.load === "none" ? null : implement ?? L.defaultImplement;
+  if (L.load === "none" || used === "band") sets = sets.map((st) => ({ ...st, loadKg: null, bodyweight: true })); // band tension has no kg
+  if (exRir != null) sets = sets.map((st) => (st.rir == null && st.type !== "warmup" ? { ...st, rir: exRir } : st));
+  // RIR-free logging (2026-12): the coach's aim for this exercise (stored only when known, like implement)
+  const aim = entry.targetRir == null || entry.targetRir === "" ? null : parseTargetRir(entry.targetRir);
+  const targetRir = aim != null && Number.isFinite(aim) ? clamp(aim, 0, 10) : null;
+  return { exerciseId: ex?.id ?? (entry.exerciseId || null), name: String(entry.name || ex?.name || entry.exerciseId || ""), ...(implement ? { implement } : {}), ...(targetRir != null ? { targetRir } : {}), sets, feedback: normalizeFeedback(entry.feedback) };
 }
 function normDurationSec(v) {
   if (v == null || v === "") return null;
@@ -2142,6 +2269,20 @@ export function mergeSessionPatch(existing, patch) {
   const changes = [];
   for (const [k, v] of Object.entries(p)) if (v !== undefined && k !== "run" && k !== "conditioning") out[k] = v;
   if (p.run !== undefined) out.run = p.run && typeof p.run === "object" && base.run && typeof base.run === "object" ? { ...base.run, ...p.run } : p.run ?? null;
+  // CONTRACT-v5: a resent strength list keeps each exercise's logged implement unless the patch names one;
+  // 2026-12: likewise its aim (targetRir) and its Easy / Fine / Hard tag when the patch leaves them out
+  if (Array.isArray(p.strength) && Array.isArray(base.strength)) {
+    out.strength = p.strength.map((e) => {
+      if (!e || typeof e !== "object") return e;
+      const was = base.strength.find((b) => b && e.exerciseId && b.exerciseId === e.exerciseId);
+      if (!was) return e;
+      const keep = {};
+      if (e.implement == null && was.implement) keep.implement = was.implement;
+      if (e.targetRir == null && was.targetRir != null) keep.targetRir = was.targetRir;
+      if (e.feedback === undefined && was.feedback) keep.feedback = was.feedback;
+      return Object.keys(keep).length ? { ...e, ...keep } : e;
+    });
+  }
   const fmtOf = (f) => { const x = String(f || "").trim().toUpperCase().replace(/[\s-]+/g, "_"); return x || null; };
   let setFormat = null;
   if (p.conditioning !== undefined) {
@@ -2188,12 +2329,12 @@ export function mergeSessionPatch(existing, patch) {
 
 // ================================================================== logging a planned workout
 /**
- * True when an exercise needs no external load (pull-up, push-up, dip, plank…): no free-weight, machine or load-tool
- * (sandbag, sled, medicine / wall / slam ball) equipment (catalog.usesExternalLoad).
+ * True when an exercise needs no external load (pull-up, push-up, dip, plank, split squat, dead bug…): its
+ * loadability (catalog.loadingOf, CONTRACT-v5) is "optional" or "none", not "required".
  */
-function isBodyweightExercise(ex) {
+function isBodyweightExercise(ex, implement = null) {
   if (!ex) return false;
-  return !usesExternalLoad(ex);
+  return !needsKg(ex, implement); // CONTRACT-v5: "optional" (BW + vest / DBs), "none" (dead bug) and band moves log without kg
 }
 /** Per-set rep prefill from a target ("9/9/8", "8", "8-12" → bottom, "AMRAP" → null). */
 function repsPerSet(targetReps, prescribed, n) {
@@ -2246,7 +2387,8 @@ function condDescription(b, loads = null) {
 /**
  * Prefilled Session draft for logging a planned Workout (the Plan tab's "Mark as done").
  * Strength items become exercises with `sets` work sets at the nextTarget load (else the planned loadKg) and
- * reps (per set for "9/9/8", the bottom of a range, null for AMRAP) @ targetRir; time / distance items (carries,
+ * reps (per set for "9/9/8", the bottom of a range, null for AMRAP), sets with `rir: null` and the plan's aim on the
+ * entry (`targetRir`, RIR-free logging 2026-12); time / distance items (carries,
  * holds, sleds) get `reps: null` and `durationSec` / `distanceM` per set instead, and `target.measure`; run blocks become one `run`
  * (summed distance incl. warm-up / cool-down / jog recoveries at easy pace, estimated duration, the main block's
  * runType and target rpe); conditioning blocks become
@@ -2270,9 +2412,13 @@ export function sessionFromWorkout(workout, { sessions = [], today, planId = nul
       const ex = getExercise(it.exerciseId) || findExercise(it.name);
       const t = nextTarget(sessions, it, { today: day, profile, locationId: w.locationId });
       const n = Math.max(1, Math.trunc(num(it.sets) || 1));
-      const loadKg = num(t?.loadKg) ?? num(it.loadKg);
+      // CONTRACT-v5: a never-loaded exercise (dead bug) gets no kg; the implement is the plan's, else the default
+      const implement = ex ? resolveImplement(ex, it.implement) : parseImplement(it.implement);
+      const noLoad = loadingOf(ex || it.exerciseId || it.name).load === "none" || implement === "band";
+      const loadKg = noLoad ? null : num(t?.loadKg) ?? num(it.loadKg);
+      // RIR-free logging (2026-12): the aim rides on the entry (targetRir); the owner logs load × reps, so sets carry no RIR
       const rir = it.targetRir == null || it.targetRir === "" ? null : parseTargetRir(it.targetRir);
-      const bodyweight = isBodyweightExercise(ex);
+      const bodyweight = noLoad || isBodyweightExercise(ex, implement);
       const measure = itemMeasure(it, ex || undefined);
       if (measure === "time" || measure === "distance") {
         // seconds / metres per set (carries, holds, sled work), never reps; the target's amount, else the plan's
@@ -2281,16 +2427,18 @@ export function sessionFromWorkout(workout, { sessions = [], today, planId = nul
         strength.push({
           exerciseId: ex?.id ?? it.exerciseId ?? null,
           name: String(it.name || ex?.name || it.exerciseId || ""),
-          sets: Array.from({ length: n }, () => ({ type: "work", loadKg, bodyweight, reps: null, durationSec, distanceM, rir })),
-          target: { sets: n, reps: "", measure, durationSec, distanceM, targetRir: rir, loadKg, nextReps: null, note: t?.note || "", reason: t?.reason || null, restSec: num(it.restSec), everySec: num(it.everySec), heavy: it.heavy === true },
+          implement, targetRir: rir,
+          sets: Array.from({ length: n }, () => ({ type: "work", loadKg, bodyweight, reps: null, durationSec, distanceM, rir: null })),
+          target: { sets: n, reps: "", measure, durationSec, distanceM, targetRir: rir, loadKg, implement, nextReps: null, note: t?.note || "", reason: t?.reason || null, restSec: num(it.restSec), everySec: num(it.everySec), heavy: it.heavy === true },
         });
         continue;
       }
       strength.push({
         exerciseId: ex?.id ?? it.exerciseId ?? null,
         name: String(it.name || ex?.name || it.exerciseId || ""),
-        sets: repsPerSet(t?.reps, it.reps, n).map((reps) => ({ type: "work", loadKg, bodyweight, reps, rir })),
-        target: { sets: n, reps: String(it.reps ?? ""), targetRir: rir, loadKg, nextReps: t?.reps ?? null, note: t?.note || "", reason: t?.reason || null, restSec: num(it.restSec), everySec: num(it.everySec), heavy: it.heavy === true },
+        implement, targetRir: rir,
+        sets: repsPerSet(t?.reps, it.reps, n).map((reps) => ({ type: "work", loadKg, bodyweight, reps, rir: null })),
+        target: { sets: n, reps: String(it.reps ?? ""), targetRir: rir, loadKg, implement, nextReps: t?.reps ?? null, note: t?.note || "", reason: t?.reason || null, restSec: num(it.restSec), everySec: num(it.everySec), heavy: it.heavy === true },
       });
     }
   }
@@ -2470,6 +2618,8 @@ export function liveSessionInput(live, { now } = {}) {
   const strength = (Array.isArray(l.strength) ? l.strength : []).map((e) => ({
     exerciseId: e?.exerciseId ?? null,
     name: String(e?.name || ""),
+    implement: e?.implement ?? null, // CONTRACT-v5: the implement picked on the sheet (null = the default)
+    targetRir: num(e?.targetRir ?? e?.target?.targetRir), // 2026-12: the coach's aim; the sheet logs no RIR per set
     sets: (Array.isArray(e?.sets) ? e.sets : []).filter((s) => s?.done && (num(s.reps) != null || num(s.durationSec) != null || num(s.distanceM) != null)).map((s) => {
       const loadKg = num(s.loadKg);
       const base = { type: "work", loadKg, bodyweight: loadKg == null || Boolean(s.bodyweight) };

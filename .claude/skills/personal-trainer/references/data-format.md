@@ -31,6 +31,9 @@ date,session,exercise,set,type,load,unit,reps,rir,notes
 2026-11-02,W3-D1,Plank,1,work,bw,kg,45s,,
 2026-11-02,W3-D1,Farmer Carry,1,work,24,kg,40s,2,
 2026-11-02,W3-D1,Sled Push,1,work,100,kg,20m,,
+2026-11-02,W3-D1,Bulgarian Split Squat,1,work,22.5,kg,9,2,2 DB; each leg
+2026-11-02,W3-D1,Dead Bug,1,work,bw,kg,10,,
+2026-11-02,W3-D1,Dip,1,work,bw+10,kg,8,2,dip belt
 ```
 
 | Field | Meaning |
@@ -40,9 +43,16 @@ date,session,exercise,set,type,load,unit,reps,rir,notes
 | `type` | `warmup` (excluded from volume and e1RM), `work`, `top`, `backoff`, `amrap`, `drop` |
 | `load` | A number, or `bw` / `bw+10` / `bw-20` (assisted). e1RM is computed only for numeric loads |
 | `reps` | Reps, or the amount for exercises that are not counted in reps: seconds with an `s` suffix (`40s`) for carries, planks, holds and hangs; metres with an `m` suffix (`20m`) for sleds, crawls, handstand walks and sprints. Suffixed sets never get an e1RM but still count as hard sets. A bare number on a hold (older logs) is read as reps |
-| `rir` | Reps in reserve, 0-5. RPE ≈ 10 − RIR. Leave empty if unknown |
+| `rir` | Reps in reserve, 0-5. RPE ≈ 10 − RIR. The user does not report it: leave it empty (read as the plan's aim, RIR 2) or let `log --target-rir N --feel easy|fine|hard` fill it (aim, hard −1, easy +2; the note says so). Only a stated RIR ("last set RIR 0") is written as `@RIR` |
+| `notes` | Free text. For DB / KB work say how many implements (`2 DB`, `1 KB`) and, for per-side exercises, `each leg` / `each arm` / `each side` |
 
-`trainer.py log` syntax: `LOADxREPS[@RIR][*N]`, for example `100x5@2*3` (3 sets), `bw+10x6@1`, or `60x12`. Timed and distance sets put the unit on the amount: `24x40s*3` (farmer carry, 40 s per set), `bwx45s` (plank), `100x20m*4` (sled push, 20 m per set). `trainer.py next` progresses these by +5 s/m (under 30) or +10, up to 1.5 × the starting value (or `--range 30-60` in seconds / metres), then adds load and goes back; sleds keep their distance and progress load only.
+**Sides and implement count** (see `exercise-library.md` §1, "Sides, implement count and loadability"):
+- `load` is **one implement's weight**. BSS with two 22.5 kg dumbbells is load `22.5` with `2 DB` in notes, never `45`. A single DB / KB / barbell is its own weight (`22.5`, notes `1 DB` when the exercise also takes a pair). A vest or dip belt is `bw+10`.
+- `reps` (or `40s` / `20m`) is **per side** for per-side exercises: "9 each leg" is `9` with `each leg` in notes, one row per set (not 18). For alternating conditioning moves counted in total (DB snatch, box step-overs) log the total.
+- **Load-"none" exercises** (dead bug, bird dog, hollow, burpees, box jumps, kipping pull-ups, runs and ergs; full list in `exercise-library.md`) are always logged `bw`: never a number, never `0`. Optional-load exercises (push-up, pull-up, dip, BSS, plank…) are `bw` unless a load was used (`bw+10` for a vest / belt, the DB weight for held DBs).
+- In `plan.md`, write the side and the count in the prescription: "Bulgarian split squat | 3 × 9 each leg | 2×22.5 kg @ RIR 2"; "Bird dog | 3 × 8 each side | no load"; "Dead bug | 3 × 10 | no load".
+
+`trainer.py log` syntax: `LOADxREPS[@RIR][*N]` (LOAD = one implement; add `--notes "2 DB; each leg"` for pairs and per-side sets), for example `100x5*3 --target-rir 2 --feel fine` (3 sets at the plan's aim), `60x12`, or `100x5@0` when the user said "RIR 0". Timed and distance sets put the unit on the amount: `24x40s*3` (farmer carry, 40 s per set), `bwx45s` (plank), `100x20m*4` (sled push, 20 m per set). `trainer.py next` progresses these by +5 s/m (under 30) or +10, up to 1.5 × the starting value (or `--range 30-60` in seconds / metres), then adds load and goes back; sleds keep their distance and progress load only.
 
 ## sessions.csv: one row per session (or missed session)
 ```
@@ -79,4 +89,4 @@ Separate multiple muscles with semicolons. This file overrides the built-in map.
 ```
 
 ## Plan prescriptions
-Every exercise row in `plan.md` needs: exercise | sets × reps (or range) | target RIR and/or load | rest | progression rule | alternatives. A client should be able to run it without asking a question.
+Every exercise row in `plan.md` needs: exercise | sets × reps (or range) | target RIR and/or load | rest | progression rule | alternatives. The target RIR is the coach's aim, shown once per exercise ("aim RIR 2"); the user logs load × reps and how it felt. A client should be able to run it without asking a question.

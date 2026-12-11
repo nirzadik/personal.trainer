@@ -1,7 +1,7 @@
 // Plan generation prompts: Plan JSON spec, compact example, allowed-exercise list, repair prompt (owner: Agent B).
 
 import { formatPlanOverview, formatWorkout } from "./context.js";
-import { itemMeasure, parseAmount } from "../catalog.js";
+import { itemMeasure, parseAmount, loadingOf, resolveImplement, exerciseLoadText, withSides } from "../catalog.js";
 import {
   clip, compactJson, compactValue, fmtDuration as fmtDurationLocal, fmtNum, fmtPace as fmtPaceLocal, formatSessionCompact,
   isPlainObject, joinSections, truncateBytes, utf8Bytes, weekdayName,
@@ -65,10 +65,10 @@ Block is one of:
  {"kind": "conditioning", "format": "AMRAP"|"EMOM"|"FOR_TIME"|"RFT"|"INTERVALS"|"TABATA"|"CHIPPER", "minutes"?, "rounds"?, "timeCapMin"?, "workSec"?, "restSec"?, "items": [CondItem], "targetRpe"?, "scaling": one line, keeps the stimulus, ≤ 80 chars, "notes": the stimulus, ≤ 80 chars}
  {"kind": "run", "runType": "easy"|"long"|"tempo"|"threshold"|"intervals"|"hills"|"fartlek"|"recovery"|"strides"|"race", "warmupMin"?=0, "cooldownMin"?=0, "totalKm" (whole run), "segments": [Segment], "notes"?: ≤ 80 chars}
 Segment = {"reps"?=1, "distanceM" or "durationSec", "target": {"paceSecPerKm"?: [lo, hi], "hrZone": 1-5 or "R" (strides; the app shows bpm), "rpe"?}, "recoverySec"?, "recoveryType"?: "jog"|"walk"|"stand"}
-StrengthItem = {"exerciseId", "name"?=catalog name (omit), "sets", "reps": string "8-12"|"5"|"AMRAP" (rep exercises only), "durationSec" instead of reps for timed exercises (carries, planks, holds, hangs: seconds per set), "distanceM" instead of reps for sleds, crawls, handstand walks (metres per set), "targetRir"?, "loadKg"?, "restSec", "everySec"? (EMOM: start a set every N s; then omit restSec), "heavy"?: true (1-2 main compounds per gym strength workout), "progression"?="double" (|"linear"|"rpe"|"none"), "incrementKg"?, "tempo"?, "notes"?: ≤ 6 words, "alternatives": [1-2 ids], "supersetGroup"?: "A"|"B"}
-CondItem = {"exerciseId", "name"?=catalog name (omit), "reps"?, "calories"?, "distanceM"?, "durationSec"?, "tier": "light"|"moderate"|"heavy" on every loaded move (the intended stimulus; omit for bodyweight and ergs), "notes"?: ≤ 8 words}. NO loadKg on CondItems: the app writes the CrossFit Rx load for the tier and the owner's load from history.
+StrengthItem = {"exerciseId", "name"?=catalog name (omit), "sets", "reps": string "8-12"|"5"|"AMRAP" (rep exercises only), "durationSec" instead of reps for timed exercises (carries, planks, holds, hangs: seconds per set), "distanceM" instead of reps for sleds, crawls, handstand walks (metres per set), "targetRir"?, "loadKg"?, "restSec", "everySec"? (EMOM: start a set every N s; then omit restSec), "heavy"?: true (1-2 main compounds per gym strength workout), "progression"?="double" (|"linear"|"rpe"|"none"), "incrementKg"?, "tempo"?, "notes"?: ≤ 6 words, "alternatives": [1-2 ids], "supersetGroup"?: "A"|"B", "implement"?: only to change the default ("dumbbell_single"|"dumbbell_pair"|"barbell"…)}
+CondItem = {"exerciseId", "name"?=catalog name (omit), "reps"?, "calories"?, "distanceM"?, "durationSec"?, "tier": "light"|"moderate"|"heavy" on every loaded move (the intended stimulus; omit for bodyweight and ergs), "implement"?, "notes"?: ≤ 8 words}. NO loadKg on CondItems: the app writes the CrossFit Rx load for the tier and the owner's load from history.
 - Every exerciseId and alternatives entry MUST come from the provided exercise list for that workout's locationId. Never invent ids.
-- loadKg (StrengthItems): copy the app-computed target when one is listed (first-time lifts included), else omit it: the app shows a start load and range for any loaded lift. paceSecPerKm: from the app-computed paces (s/km). Never estimate or convert.
+- loadKg (StrengthItems): copy the app-computed target when one is listed (first-time lifts included), else omit it: the app shows a start load and range for any loaded lift. loadKg = ONE implement (2×22.5 kg → 22.5), never on a no-load move (dead bug). One-side moves: reps / seconds per side. paceSecPerKm: from the app-computed paces (s/km). Never estimate or convert.
 - Be brief (the app flags TOO_VERBOSE): never restate numbers the fields hold (sets, reps, RIR, rest, load, pace) in notes; each cue once per plan.`;
 
 /** The example plan in the full CONTRACT shape (tests round-trip it through compactPlan / expandPlan). */
@@ -193,6 +193,18 @@ function measuredItem(it) {
   return [out, m === "time" || m === "distance"];
 }
 
+/**
+ * CONTRACT-v5: an item's `implement` checked against the exercise's implements (catalog.loadingOf): an allowed one
+ * is kept (loose words like "2 DBs" become the id), anything else becomes null (= the exercise's default). Items
+ * without the key are unchanged.
+ */
+function withImplement(it) {
+  if (!isPlainObject(it) || it.implement === undefined || it.implement === null) return it;
+  const def = loadingOf(it.exerciseId || it.name).defaultImplement;
+  const v = resolveImplement(it.exerciseId || it.name, it.implement);
+  return { ...it, implement: v && v !== def ? v : null };
+}
+
 function inferType(blocks) {
   const kinds = new Set(blocks.map((b) => b?.kind));
   const main = ["strength", "run", "conditioning"].filter((k) => kinds.has(k));
@@ -221,12 +233,12 @@ export function expandPlan(raw, { nameOf, defaultLocationId, block: defaultBlock
     if (b.kind === "strength") {
       return fill(b, t, { items: (v) => list(v, (it) => {
         const [m, timed] = measuredItem(it);
-        return fill({ ...m, name: named(m) }, T_STRENGTH_ITEM, {
+        return fill({ ...withImplement(m), name: named(m) }, T_STRENGTH_ITEM, {
           reps: (r) => (timed ? null : typeof r === "number" ? String(r) : r),
         });
       }) });
     }
-    if (b.kind === "conditioning") return fill(b, t, { items: (v) => list(v, (it) => fill({ ...it, name: named(it) }, T_COND_ITEM)) });
+    if (b.kind === "conditioning") return fill(b, t, { items: (v) => list(v, (it) => fill({ ...withImplement(it), name: named(it) }, T_COND_ITEM)) });
     if (b.kind === "run") {
       return fill(b, t, { segments: (v) => list(v, (sg) => fill(sg, T_SEGMENT, { target: (tg) => fill(tg, T_TARGET) })) });
     }
@@ -276,7 +288,10 @@ export function compactPlan(plan, { nameOf, defaultLocationId } = {}) {
     return out;
   };
   const catalogName = (it) => (typeof nameOf === "function" && it.exerciseId ? nameOf(String(it.exerciseId)) : undefined);
-  const nameMap = { name: (n, it) => (catalogName(it) && String(n).trim().toLowerCase() === String(catalogName(it)).trim().toLowerCase() ? undefined : n) };
+  const nameMap = {
+    name: (n, it) => (catalogName(it) && String(n).trim().toLowerCase() === String(catalogName(it)).trim().toLowerCase() ? undefined : n),
+    implement: (v, it) => (v === loadingOf(it.exerciseId || it.name).defaultImplement ? undefined : v), // CONTRACT-v5: the default is implied
+  };
   const block = (b) => {
     const t = BLOCK_TEMPLATES[b.kind];
     if (!t) return b;
@@ -383,10 +398,13 @@ function formatTargets(targets) {
   // first exposures (CONTRACT-v4) carry an estimate: "60 kg (start; range 55-65)" with a short note
   const first = (t) => /^First time\b/.test(String(t.note ?? ""));
   const range = (t) => (t.lo != null && t.hi != null && t.lo < t.hi ? `; range ${fmtNum(t.lo)}-${fmtNum(t.hi)}` : "");
+  // CONTRACT-v5: loads with the implement count ("2×22.5 kg" = loadKg 22.5) and per-side amounts ("× 9 each leg")
+  const kg = (t) => exerciseLoadText(t.exerciseId, t.loadKg, t.implement ?? null) || `${fmtNum(t.loadKg)} kg`;
+  const amtS = (t) => { const a = amt(t); return a ? withSides(a, t.exerciseId) : a; };
   const lines = loaded.map((t) => (first(t)
-    ? `- ${t.exerciseId}: ${fmtNum(t.loadKg)} kg${amt(t)} (first time: start load${range(t)}, adjust by the first set)`
-    : `- ${t.exerciseId}: ${fmtNum(t.loadKg)} kg${amt(t)}${t.note ? ` (${clip(t.note, 100)})` : ""}`));
-  if (open.length) lines.push(`- bodyweight (no external load): ${open.map((t) => `${t.exerciseId}${amt(t).replace(" × ", " ×")}`).join(", ")}`);
+    ? `- ${t.exerciseId}: ${kg(t)}${amtS(t)} (first time: start load${range(t)}, adjust by the first set)`
+    : `- ${t.exerciseId}: ${kg(t)}${amtS(t)}${t.note ? ` (${clip(t.note, 100)})` : ""}`));
+  if (open.length) lines.push(`- bodyweight (no external load): ${open.map((t) => `${t.exerciseId}${amtS(t).replace(" × ", " ×")}`).join(", ")}`);
   return lines.join("\n");
 }
 
@@ -553,7 +571,7 @@ export function buildPlanPrompt(d) {
     { title: PROFILE_HEADING, body: (fromHistory ? "Constraints and goals; onboarding baselines with logged history were removed (the digest wins).\n" : "") +
       "```json\n" + JSON.stringify(compactValue(profileForPrompt(profileForPlan(d.profile, d.digest))) ?? {}) + "\n```", maxBytes: B.profile },
     { title: "Coach memory", body: d.memoryText ?? "", maxBytes: B.memory },
-    { title: "Training summary (computed by the app)", body: d.trainingSummary ? compactJson(d.trainingSummary) : "No history yet.", maxBytes: B.trainingSummary },
+    { title: "Training summary (computed by the app)", body: d.trainingSummary ? compactJson(d.trainingSummary) : "Nothing logged yet (first week: use the app's start loads).", maxBytes: B.trainingSummary },
     { title: RUN_CAPS_HEADING, body: runCaps(d.runLoad).text },
     { title: "Sessions, last 14 days (oldest first)", body: sessions || "None logged.", maxBytes: B.sessions },
     { title: "App-computed next targets (copy into loadKg)", body: formatTargets(d.targets), maxBytes: B.targets },

@@ -84,7 +84,8 @@ test("sessionE1rm reliability rules", () => {
   assert.deepEqual(core.sessionE1rm([w(100, 5, 2), w(100, 5, 1)]), { value: 123.3, reliability: "ok" });
   // RIR-logged sets win over unlogged ones even when the unlogged one estimates higher
   assert.deepEqual(core.sessionE1rm([w(100, 8), w(100, 5, 1)]), { value: 120, reliability: "ok" });
-  assert.equal(core.sessionE1rm([w(100, 5)]).reliability, "no_rir");
+  // RIR-free logging (2026-12): an unlogged RIR reads as the aim (default 2), tagged "assumed" (was "no_rir" at RIR 0)
+  assert.deepEqual(core.sessionE1rm([w(100, 5)]), { value: 123.3, reliability: "assumed" });
   assert.deepEqual(core.sessionE1rm([w(50, 15, 2)]), { value: 78.3, reliability: "high_rep" });
   assert.equal(core.sessionE1rm([w(50, 15, 2), w(60, 8, 2)]).value, 60 * (1 + 10 / 30));
   assert.deepEqual(core.sessionE1rm([w(null, 10, 2, { bodyweight: true })]), { value: null, reliability: "none" });
@@ -712,7 +713,9 @@ test("sessionFromWorkout: strength items prefilled from nextTarget", () => {
     const t = core.nextTarget(sessions, it, { today: TODAY });
     assert.equal(ex.exerciseId, it.exerciseId);
     assert.equal(ex.sets.length, it.sets, `${it.exerciseId} planned set count`);
-    assert.ok(ex.sets.every((st) => st.type === "work" && st.rir === it.targetRir), `${it.exerciseId} rir`);
+    // RIR-free logging (2026-12): the aim rides on the entry; sets carry no RIR (the owner logs load × reps)
+    assert.ok(ex.sets.every((st) => st.type === "work" && st.rir === null), `${it.exerciseId} rir`);
+    assert.equal(ex.targetRir, it.targetRir ?? null, `${it.exerciseId} targetRir`);
     assert.equal(ex.sets[0].loadKg, t.loadKg ?? it.loadKg, `${it.exerciseId} target load`);
     assert.equal(ex.target.reason, t.reason);
     assert.equal(ex.target.reps, it.reps);
@@ -736,10 +739,12 @@ test("sessionFromWorkout: per-set reps, ranges, AMRAP and no history", () => {
   const w = { id: "W1", title: "Push", type: "strength", blocks: [{ kind: "strength", items: [item, { exerciseId: "push_up", sets: 2, reps: "AMRAP", targetRir: null }, { exerciseId: "overhead_press", sets: 2, reps: "6-10", targetRir: "1-2" }] }] };
   const d = core.sessionFromWorkout(w, { sessions: [last], today: TODAY });
   assert.equal(core.nextTarget([last], item, { today: TODAY }).reps, "10/10/9");
-  assert.deepEqual(d.strength[0].sets.map((st) => [st.loadKg, st.reps, st.rir]), [[80, 10, 2], [80, 10, 2], [80, 9, 2]]);
+  assert.deepEqual(d.strength[0].sets.map((st) => [st.loadKg, st.reps, st.rir]), [[80, 10, null], [80, 10, null], [80, 9, null]]);
+  assert.equal(d.strength[0].targetRir, 2);
   assert.deepEqual(d.strength[1].sets.map((st) => [st.loadKg, st.reps, st.rir, st.bodyweight]), [[null, null, null, true], [null, null, null, true]], "AMRAP leaves reps blank");
   // CONTRACT-v4: a first exposure is prefilled with an estimate (press ≈ 0.63 × the logged bench 1RM), never blank
-  assert.deepEqual(d.strength[2].sets.map((st) => [st.loadKg, st.reps, st.rir]), [[55, 6, 1], [55, 6, 1]], "no history: bottom of range, load estimated");
+  assert.deepEqual(d.strength[2].sets.map((st) => [st.loadKg, st.reps, st.rir]), [[55, 6, null], [55, 6, null]], "no history: bottom of range, load estimated");
+  assert.equal(d.strength[2].targetRir, 1, "aim \"1-2\" → 1");
   assert.equal(d.strength[2].target.reason, "no_history");
   assert.ok(d.durationMin > 0, "estimated when estMinutes is missing");
 });

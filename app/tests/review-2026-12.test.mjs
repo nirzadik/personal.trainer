@@ -93,7 +93,7 @@ test("reviewGaps: the owner's strides run with the 3.6 km only in the notes, no 
   assert.ok(reviewGaps({ ...parted, run: { ...parted.run, distanceKm: null } }).some((g) => /no distance/.test(g)));
 });
 
-test("reviewGaps: strength without RIR or load, a metcon without result, a partial without notes; skips are never asked about", () => {
+test("reviewGaps: strength without a load, a metcon without result, a partial without notes; skips are never asked about", () => {
   const planned = PLAN.workouts[1];
   const s = {
     status: "partial", notes: "",
@@ -106,7 +106,8 @@ test("reviewGaps: strength without RIR or load, a metcon without result, a parti
     conditioning: [{ format: "amrap", description: "x", result: { rounds: null, reps: null, timeSec: null, calories: null, completed: false } }],
   };
   const gaps = reviewGaps(s, { plannedWorkout: planned });
-  assert.ok(gaps.includes("no RIR on Back squat"), gaps.join(" | "));
+  // RIR-free logging (2026-12): an untagged set without RIR was done at the aim, so it is no longer a gap
+  assert.ok(!gaps.some((g) => /RIR/.test(g)), gaps.join(" | "));
   assert.ok(gaps.includes("no load on Bench press"), "a bodyweight push-up or a timed carry is not missing a load");
   assert.ok(gaps.some((g) => /metcon \(amrap\): no result/.test(g)));
   assert.ok(gaps.some((g) => /partial/.test(g)));

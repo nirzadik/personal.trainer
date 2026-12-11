@@ -1,6 +1,6 @@
 {
   "generatedBy": "node tests/fixtures/a-gen-trainer-expected.mjs  (python3 .claude/skills/personal-trainer/scripts/trainer.py --home <tmp> init / log / next / report --weeks 8)",
-  "generatedOn": "2026-11-07",
+  "generatedOn": "2026-12-11",
   "note": "Results depend only on days-ago offsets, so tests replay them against any fixed 'today'.",
   "log": [
     {
@@ -30,7 +30,7 @@
     {
       "name": "Barbell Row",
       "daysAgo": 25,
-      "best": 88.7,
+      "best": 93.3,
       "prPrevious": null
     },
     {
@@ -78,7 +78,7 @@
     {
       "name": "Barbell Row",
       "daysAgo": 18,
-      "best": 86.3,
+      "best": 91,
       "prPrevious": null
     },
     {
@@ -126,7 +126,7 @@
     {
       "name": "Barbell Row",
       "daysAgo": 11,
-      "best": 86.3,
+      "best": 91,
       "prPrevious": null
     },
     {
@@ -162,7 +162,7 @@
     {
       "name": "Dumbbell Curl",
       "daysAgo": 6,
-      "best": 21.3,
+      "best": 22.4,
       "prPrevious": 21
     },
     {
@@ -276,7 +276,7 @@
       },
       "Barbell Row": {
         "n": 3,
-        "best": 88.7,
+        "best": 93.3,
         "flags": []
       },
       "Bench Press": {
@@ -286,7 +286,7 @@
       },
       "Dumbbell Curl": {
         "n": 4,
-        "best": 21.3,
+        "best": 22.4,
         "flags": []
       },
       "Incline Dumbbell Press": {
