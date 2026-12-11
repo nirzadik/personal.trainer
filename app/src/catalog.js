@@ -915,12 +915,13 @@ export function implementCount(implement) {
 
 /**
  * A load in the owner's words (loadKg is always ONE implement's weight): a pair "2×22.5 kg", a single implement /
- * bar / machine "22.5 kg", a vest or dip belt "+10 kg", no load (null / 0) "BW".
+ * bar / machine "22.5 kg", a vest or dip belt "+10 kg", a band "band" (no kg), no load (null / 0) "BW".
  * @param {number|string|null|undefined} kg
  * @param {string|null|undefined} implement
  * @returns {string}
  */
 export function formatLoad(kg, implement) {
+  if (implement === "band") return "band"; // band tension has no kg: name the band
   const n = posNum(kg);
   if (n == null) return "BW";
   const v = String(Math.round(n * 10) / 10);
@@ -986,8 +987,8 @@ export function resolveImplement(exerciseOrId, implement, { strict = true } = {}
 
 /**
  * Load text for one exercise and implement, by its loadability: "" for load "none" (no kg anywhere), "BW" for a
- * bodyweight set of an optional-load exercise, "" for a required load not set, else formatLoad ("2×22.5 kg",
- * "22.5 kg", "+10 kg"). A null implement uses the exercise's default.
+ * bodyweight set of an optional-load exercise, "" for a required load not set, "band" for a band, else formatLoad
+ * ("2×22.5 kg", "22.5 kg", "+10 kg"; the assisted pull-up machine "20 kg assist"). A null implement uses the default.
  * @param {object|string|null|undefined} exerciseOrId
  * @param {number|string|null|undefined} kg
  * @param {string|null} [implement]
@@ -996,8 +997,23 @@ export function resolveImplement(exerciseOrId, implement, { strict = true } = {}
 export function exerciseLoadText(exerciseOrId, kg, implement = null) {
   const L = loadingOf(exerciseOrId);
   if (L.load === "none") return "";
+  const impl = resolveImplement(exerciseOrId, implement, { strict: false });
+  if (impl === "band") return "band";
   if (posNum(kg) == null) return L.load === "required" ? "" : "BW";
-  return formatLoad(kg, resolveImplement(exerciseOrId, implement, { strict: false }));
+  const text = formatLoad(kg, impl);
+  return resolveExercise(exerciseOrId)?.id === "assisted_pull_up" ? `${text} assist` : text; // the counterweight
+}
+
+/**
+ * True when a set of this exercise needs a kg value to be logged: load "required" and not done with a band (band
+ * tension has no kg). Optional-load (BW + vest / DBs) and never-loaded exercises log without one.
+ * @param {object|string|null|undefined} exerciseOrId
+ * @param {string|null} [implement] the implement used (null = the default)
+ * @returns {boolean}
+ */
+export function needsKg(exerciseOrId, implement = null) {
+  const L = loadingOf(exerciseOrId);
+  return L.load === "required" && resolveImplement(exerciseOrId, implement, { strict: false }) !== "band";
 }
 
 /**

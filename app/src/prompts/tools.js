@@ -134,7 +134,7 @@ export const TOOL_SPECS = {
     startLabel: "Logging workout…",
     description:
       "Save a workout the owner reports (or a missed day with status \"missed\"). Expand set notation: \"100x5,5,4\" = 3 sets; \"3x8 @60\" = 3 sets of 8 at 60 kg. " +
-      "Use exerciseId when known, else name (the app maps names); per set omit loadKg for bodyweight, rir = reps in reserve (omit if not given), warmup true for a warm-up set; conditioning summary = what the workout was, movements = each loaded movement with the kg used. Set workoutId to the planned id, or \"next\" when they did the up-next workout; omit for unplanned sessions. status \"missed\" WITH a workoutId skips that workout (Up next moves on); for a missed day they will still do, omit workoutId. " +
+      "Use exerciseId when known, else name (the app maps names); per set omit loadKg for bodyweight (loadKg = one DB/KB; implement e.g. dumbbell_pair|dumbbell_single), rir = reps in reserve, warmup true for a warm-up set; conditioning summary = what the workout was, movements = each loaded movement with the kg used. Set workoutId to the planned id, or \"next\" when they did the up-next workout; omit for unplanned sessions. status \"missed\" WITH a workoutId skips that workout (Up next moves on); for a missed day they will still do, omit workoutId. " +
       "Omit any number the owner did not give. feedback = how an exercise or metcon felt overall (easy/fine/hard), only when the owner said so. " +
       "The app computes pace, PRs and the rotation. Returns {id, prs, nextTargets, upNext}. Log only what the owner said; never invent numbers. A duplicate of an already logged session is refused.",
     // Flat (no `session` wrapper) to keep the schema small; brain.js also accepts { session: {...} }.
@@ -159,9 +159,10 @@ export const TOOL_SPECS = {
               // inputSchema at 8 JSON levels and strength[].sets[].properties.x made 9.
               sets: {
                 type: "array",
-                description: "per set {reps,loadKg,rir,warmup:bool}; holds/carries: durationSec, sleds: distanceM (no reps)",
+                description: "per set {reps,loadKg,rir,warmup:bool}; holds/carries: durationSec, sleds: distanceM",
                 items: { type: "object" },
               },
+              implement: STR,
               feedback: strEnum(FEEDBACK),
             },
           },

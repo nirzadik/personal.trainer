@@ -1,7 +1,7 @@
 // Pure training logic (owner: Agent A). See CONTRACT.md §5.2.
 // No DOM, no platform calls. Strength progression / e1RM / stall rules are a faithful port of
 // .claude/skills/personal-trainer/scripts/trainer.py (proved by tests/core.test.mjs).
-import { EXERCISES, EQUIPMENT, getExercise, findExercise, expandEquipment, equipmentCheck, measureOf, itemMeasure, usesExternalLoad, loadingOf, implementCount, resolveImplement, parseImplement } from "./catalog.js";
+import { EXERCISES, EQUIPMENT, getExercise, findExercise, expandEquipment, equipmentCheck, measureOf, itemMeasure, usesExternalLoad, loadingOf, implementCount, resolveImplement, parseImplement, needsKg } from "./catalog.js";
 import { condItemLoads, kgText } from "./metcon.js";
 import {
   ANCHORS as LOAD_ANCHORS, ANCHOR_CROSS as LOAD_ANCHOR_CROSS, STANDARDS, LEVELS as LOAD_LEVELS, DEFAULT_BODYWEIGHT, RATIOS as LOAD_RATIOS,
@@ -327,8 +327,11 @@ function painNote(session) {
  *   Time / distance items (catalog.itemMeasure: carries, planks, holds, sled work) return `reps: null` plus
  *   `durationSec` / `distanceM` (the other one null), see timedNextTarget; extra reasons add_time | add_distance.
  */
-export function nextTarget(sessions, item, { today, profile = null, locationId } = {}) {
+export function nextTarget(sessions, item0, { today, profile = null, locationId } = {}) {
   const day = today || todayISO();
+  // CONTRACT-v5: a never-loaded exercise (dead bug) never gets a kg target, whatever the plan item says
+  const loadability = loadingOf(item0?.exerciseId || item0?.name).load;
+  const item = loadability === "none" && item0?.loadKg != null ? { ...item0, loadKg: null } : item0;
   const id = item?.exerciseId && getExercise(item.exerciseId) ? item.exerciseId : entryId(item || {});
   const range = parseRange(item?.reps);
   const lo = range?.lo ?? null, hi = range?.hi ?? null;
@@ -347,8 +350,11 @@ export function nextTarget(sessions, item, { today, profile = null, locationId }
     // first exposure (CONTRACT-v4): a start load and a range from related lifts or standards, never "no load"
     const est = firstLoad(id, item, { sessions, profile, reps: lo ?? prescribed, rir: targetRir, today: day, locationId });
     if (est) return { ...result(est.loadKg, prescribed, "no_history", [est.text]), lo: est.lo, hi: est.hi, basis: est.basis };
-    return result(num(item?.loadKg), prescribed, "no_history",
-      [`No history yet. Calibrate: work up to a load that leaves ~3 RIR at ${lo ?? "the prescribed"} reps; log it and progress from there.`]);
+    return result(num(item?.loadKg), prescribed, "no_history", [loadability === "none"
+      ? `No history yet: ${lo ?? "the prescribed"} slow, controlled reps (~3 RIR); log them and progress from there.`
+      : loadability === "optional"
+        ? `No history yet: bodyweight at ~3 RIR for ${lo ?? "the prescribed"} reps; add load only once the top of the range is easy.`
+        : `No history yet. Calibrate: work up to a load that leaves ~3 RIR at ${lo ?? "the prescribed"} reps; log it and progress from there.`]);
   }
   if (model === "none") return result(num(item?.loadKg), prescribed, "no_progression", ["No progression rule: use the prescribed load and reps."]);
 
@@ -506,7 +512,9 @@ function firstLoad(id, item, opts) {
   const lo = planned != null ? Math.min(loadKg, Math.max(0, roundTo(loadKg * 0.925, step))) : est.lo ?? loadKg;
   const hi = planned != null ? Math.max(loadKg, roundTo(loadKg * 1.075, step)) : est.hi ?? loadKg;
   const per = est?.perHand ? " per hand" : "";
-  const text = `First time: start at ${fmtN(loadKg)} kg${per}${planned != null ? " (planned)" : ""}${lo < hi ? `, range ${fmtN(lo)}-${fmtN(hi)} kg` : ""}; adjust by the first set's feel (RIR ≥ 4 → up a step, ≤ 1 → down).${planned == null && est?.from ? ` Est. from ${est.from}.` : ""}`;
+  // CONTRACT-v5: a DB / KB pair without a per-hand estimate reads "2×22.5 kg" (loadKg is one implement)
+  const two = !est?.perHand && implementCount(resolveImplement(id || item?.exerciseId || item?.name, item?.implement)) === 2 ? "2×" : "";
+  const text = `First time: start at ${two}${fmtN(loadKg)} kg${per}${planned != null ? " (planned)" : ""}${lo < hi ? `, range ${fmtN(lo)}-${fmtN(hi)} kg` : ""}; adjust by the first set's feel (RIR ≥ 4 → up a step, ≤ 1 → down).${planned == null && est?.from ? ` Est. from ${est.from}.` : ""}`;
   return { loadKg, lo, hi, basis: planned != null ? "planned" : est.basis, text };
 }
 
@@ -547,7 +555,8 @@ function timedNextTarget(ex, item, { id, measure, day, inc, model, targetRir, se
   if (!ex.length) {
     const est = firstLoad(id, item, { sessions, profile, today: day, locationId });
     if (est) return { ...out(est.loadKg, target, "no_history", [`${est.text.replace(/;.*$/, "")} for ${fmtV(target)} per set with good posture (~2 RIR); adjust by the first set.`]), lo: est.lo, hi: est.hi, basis: est.basis };
-    return out(planned, target, "no_history", [`No history yet. Pick a load you can ${measure === "time" ? "hold" : "move"} for ${fmtV(target)} per set with good posture (~2 RIR); log the ${measure === "time" ? "seconds" : "metres"} and progress from there.`]);
+    const how = loadingOf(id || item?.name).load === "required" ? `Pick a load you can ${measure === "time" ? "hold" : "move"}` : measure === "time" ? "Hold it" : "Move";
+    return out(planned, target, "no_history", [`No history yet. ${how} for ${fmtV(target)} per set with good posture (~2 RIR); log the ${measure === "time" ? "seconds" : "metres"} and progress from there.`]);
   }
   if (model === "none") return out(planned, target, "no_progression", [`No progression rule: use the prescribed load and ${per}.`]);
   const last = ex[ex.length - 1];
@@ -2022,10 +2031,11 @@ function normStrength(entry) {
       .flatMap((one) => normSet(one, defaults, measure));
   }
   // CONTRACT-v5: the implement used (stored only when known; absent = the exercise's default); a never-loaded
-  // exercise keeps no kg (a 0 kg dead bug set becomes null) and no implement
+  // exercise keeps no kg (a 0 kg dead bug set becomes null) and no implement; a band set has no kg either
   const L = loadingOf(ex || entry.exerciseId || entry.name);
-  if (L.load === "none") sets = sets.map((st) => ({ ...st, loadKg: null, bodyweight: true }));
   const implement = L.load === "none" ? null : parseImplement(entry.implement);
+  const used = L.load === "none" ? null : implement ?? L.defaultImplement;
+  if (L.load === "none" || used === "band") sets = sets.map((st) => ({ ...st, loadKg: null, bodyweight: true })); // band tension has no kg
   return { exerciseId: ex?.id ?? (entry.exerciseId || null), name: String(entry.name || ex?.name || entry.exerciseId || ""), ...(implement ? { implement } : {}), sets, feedback: normalizeFeedback(entry.feedback) };
 }
 function normDurationSec(v) {
@@ -2254,9 +2264,9 @@ export function mergeSessionPatch(existing, patch) {
  * True when an exercise needs no external load (pull-up, push-up, dip, plank, split squat, dead bug…): its
  * loadability (catalog.loadingOf, CONTRACT-v5) is "optional" or "none", not "required".
  */
-function isBodyweightExercise(ex) {
+function isBodyweightExercise(ex, implement = null) {
   if (!ex) return false;
-  return loadingOf(ex).load !== "required"; // CONTRACT-v5: "optional" (BW + vest / DBs) and "none" (dead bug) log without a load
+  return !needsKg(ex, implement); // CONTRACT-v5: "optional" (BW + vest / DBs), "none" (dead bug) and band moves log without kg
 }
 /** Per-set rep prefill from a target ("9/9/8", "8", "8-12" → bottom, "AMRAP" → null). */
 function repsPerSet(targetReps, prescribed, n) {
@@ -2334,11 +2344,11 @@ export function sessionFromWorkout(workout, { sessions = [], today, planId = nul
       const t = nextTarget(sessions, it, { today: day, profile, locationId: w.locationId });
       const n = Math.max(1, Math.trunc(num(it.sets) || 1));
       // CONTRACT-v5: a never-loaded exercise (dead bug) gets no kg; the implement is the plan's, else the default
-      const noLoad = loadingOf(ex || it.exerciseId || it.name).load === "none";
-      const loadKg = noLoad ? null : num(t?.loadKg) ?? num(it.loadKg);
       const implement = ex ? resolveImplement(ex, it.implement) : parseImplement(it.implement);
+      const noLoad = loadingOf(ex || it.exerciseId || it.name).load === "none" || implement === "band";
+      const loadKg = noLoad ? null : num(t?.loadKg) ?? num(it.loadKg);
       const rir = it.targetRir == null || it.targetRir === "" ? null : parseTargetRir(it.targetRir);
-      const bodyweight = noLoad || isBodyweightExercise(ex);
+      const bodyweight = noLoad || isBodyweightExercise(ex, implement);
       const measure = itemMeasure(it, ex || undefined);
       if (measure === "time" || measure === "distance") {
         // seconds / metres per set (carries, holds, sled work), never reps; the target's amount, else the plan's

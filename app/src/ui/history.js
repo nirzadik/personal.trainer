@@ -189,10 +189,34 @@ function amountText(s, measure) {
   return n < 90 ? `${n} s` : n % 60 === 0 ? `${n / 60} min` : `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")} min`;
 }
 
-function setText(s, measure = "reps") {
+/**
+ * CONTRACT-v5: how an exercise entry is loaded: { none, band, pair, added, side, impl } (catalog.loadingOf; a logged
+ * entry without `implement` uses the exercise's default).
+ */
+function loadInfo(ctx, ex) {
+  const id = ex?.exerciseId || ex?.name;
+  const L = safe(() => ctx.catalog.loadingOf(id), null) || { load: "optional", implements: [], sides: null };
+  const impl = L.load === "none" ? null : safe(() => ctx.catalog.resolveImplement(id, ex?.implement, { strict: false }), null);
+  return {
+    none: L.load === "none", band: impl === "band", impl, implements: L.implements || [],
+    pair: safe(() => ctx.catalog.implementCount(impl), 1) === 2, added: impl === "weight_vest" || impl === "dip_belt",
+    side: L.sides ? `each ${L.sides}` : "",
+  };
+}
+
+/** One set's load cell: "2×22.5", "+10", "30", "BW", "BW+10", "band"; "" for a never-loaded exercise (dead bug). */
+function loadCell(s, li) {
+  if (li?.none) return "";
+  if (li?.band) return "band";
+  if (s.bodyweight || s.loadKg == null) return Number(s.loadKg) > 0 ? `BW+${fmtKg(s.loadKg)}` : "BW";
+  return `${li?.pair ? "2×" : li?.added ? "+" : ""}${fmtKg(s.loadKg)}`;
+}
+
+function setText(s, measure = "reps", li = null) {
   if (!s) return "";
-  const load = s.bodyweight || s.loadKg == null ? (s.loadKg ? `BW+${fmtKg(s.loadKg)}` : "BW") : fmtKg(s.loadKg);
-  return `${load}×${amountText(s, measure)}`;
+  const load = loadCell(s, li);
+  const amt = `${amountText(s, measure)}${li?.side ? ` ${li.side}` : ""}`;
+  return load ? `${load}×${amt}` : amt;
 }
 
 /** One-line metrics for a session card. */
@@ -206,7 +230,7 @@ export function sessionMetrics(ctx, s) {
       (r.parts || []).length > 1 ? r.parts.map((p) => `${p.reps ? `${p.reps} ` : ""}${String(p.label || p.kind || "").toLowerCase()}`).join(" + ") : ""].filter(Boolean).join(" · "));
   }
   if (s.strength?.length) {
-    const parts = s.strength.slice(0, 3).map((ex) => { const m = exMeasure(ctx, ex); return `${shortName(exerciseName(ctx.catalog, ex.exerciseId, ex.name))} ${setText(topSet(ex, m), m)}`; });
+    const parts = s.strength.slice(0, 3).map((ex) => { const m = exMeasure(ctx, ex); return `${shortName(exerciseName(ctx.catalog, ex.exerciseId, ex.name))} ${setText(topSet(ex, m), m, loadInfo(ctx, ex))}`; });
     if (s.strength.length > 3) parts.push(`+${s.strength.length - 3} more`);
     lines.push(parts.join(" · "));
   }
@@ -449,6 +473,7 @@ function detailBody(ctx, s, localComment, commentJob) {
         const measure = exMeasure(ctx, ex);
         // no e1RM for carries / holds / sleds (an old `reps: 1` carry set is not a 1RM)
         const e1 = measure === "reps" ? safe(() => core.sessionE1rm(ex.sets || []), null) : null;
+        const li = loadInfo(ctx, ex); // CONTRACT-v5: "2×22.5" pairs, no kg column for a never-loaded move, "each leg"
         return h("div", { class: "ex-block" },
           h("div", { class: "ex-head" },
             h("h4", { class: "ex-name" }, exerciseName(ctx.catalog, ex.exerciseId, ex.name)),
@@ -457,7 +482,7 @@ function detailBody(ctx, s, localComment, commentJob) {
           ),
           h("div", { class: "table-scroll" },
             h("table", { class: "sets-table" },
-              h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Set"), h("th", { scope: "col" }, "kg"), h("th", { scope: "col" }, { reps: "Reps", time: "Time", distance: "Distance" }[measure]), h("th", { scope: "col" }, "RIR"))),
+              h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Set"), li.none ? null : h("th", { scope: "col" }, li.band ? "Band" : li.pair ? "kg each" : "kg"), h("th", { scope: "col" }, `${{ reps: "Reps", time: "Time", distance: "Distance" }[measure]}${li.side ? ` (${li.side})` : ""}`), h("th", { scope: "col" }, "RIR"))),
               h("tbody", {}, (() => {
                 let n = 0;
                 return (ex.sets || []).map((st) => {
@@ -465,7 +490,7 @@ function detailBody(ctx, s, localComment, commentJob) {
                   if (!warm) n += 1;
                   return h("tr", { class: warm ? "is-warmup" : "" },
                     h("td", {}, warm ? "W" : String(n)),
-                    h("td", { class: "num" }, st.bodyweight ? (st.loadKg ? `BW+${fmtKg(st.loadKg)}` : "BW") : fmtKg(st.loadKg) || "–"),
+                    li.none ? null : h("td", { class: "num" }, loadCell(st, li) || "–"),
                     h("td", { class: "num" }, measure === "reps" ? st.reps ?? "–" : amountText(st, measure)),
                     h("td", { class: "num" }, st.rir ?? "–"),
                   );
@@ -609,6 +634,7 @@ function draftFrom(ctx, s) {
       exerciseId: ex.exerciseId || null,
       name: exerciseName(ctx.catalog, ex.exerciseId, ex.name),
       measure: exMeasure(ctx, ex),
+      implement: ex.implement ?? null, // CONTRACT-v5 (null = the exercise's default)
       sets: (ex.sets || []).map(formSet),
       target: ex.target || null,
       feedback: ex.feedback || null,
@@ -792,13 +818,19 @@ function openForm(ctx, existing) {
 
   // ---- strength --------------------------------------------------------------------------
   function strengthSection() {
-    const rows = draft.strength.map((ex, ei) => h("div", { class: "ex-edit" },
+    const rows = draft.strength.map((ex, ei) => { const li = loadInfo(ctx, ex); return h("div", { class: "ex-edit" },
       h("div", { class: "ex-edit-head" },
-        h("span", { class: "ex-edit-name" }, ex.name || prettifyId(ex.exerciseId)),
+        h("span", { class: "ex-edit-name" }, ex.name || prettifyId(ex.exerciseId), li.side ? h("span", { class: "ex-edit-side" }, ` · ${li.side}`) : null),
         button({ id: `wf-ex-${ei}-remove`, icon: "close", kind: "ghost", small: true, ariaLabel: `Remove ${ex.name}`, onClick: () => { draft.strength.splice(ei, 1); render(); } }),
       ),
+      // CONTRACT-v5: one or two dumbbells etc., when the exercise allows several
+      !li.none && li.implements.length > 1 ? h("div", { class: "ws-impl" },
+        h("label", { class: "field-label", for: `wf-ex-${ei}-impl` }, "With"),
+        h("select", { id: `wf-ex-${ei}-impl`, class: "input select ws-impl-select", onChange: (e) => { ex.implement = e.target.value; render(`wf-ex-${ei}-impl`); } },
+          (li.implements.includes(li.impl) ? li.implements : [li.impl, ...li.implements].filter(Boolean)).map((v) => h("option", { value: v, selected: v === li.impl }, ctx.catalog.IMPLEMENT_LABELS?.[v] || v))),
+      ) : null,
       h("div", { class: "set-grid", role: "group", "aria-label": `${ex.name} sets` },
-        h("span", { class: "set-h" }, "#"), h("span", { class: "set-h" }, "kg"), h("span", { class: "set-h" }, { reps: "Reps", time: "Sec", distance: "Metres" }[ex.measure || "reps"]), h("span", { class: "set-h" }, "RIR"), h("span", { class: "set-h", "aria-hidden": "true" }),
+        h("span", { class: "set-h" }, "#"), h("span", { class: "set-h" }, li.none ? "" : li.band ? "Band" : li.pair ? "kg each" : li.added ? "+kg" : "kg"), h("span", { class: "set-h" }, { reps: "Reps", time: "Sec", distance: "Metres" }[ex.measure || "reps"]), h("span", { class: "set-h" }, "RIR"), h("span", { class: "set-h", "aria-hidden": "true" }),
         ex.sets.map((st, si) => [
           h("button", {
             type: "button",
@@ -807,7 +839,9 @@ function openForm(ctx, existing) {
             "aria-label": `Set ${si + 1}: ${st.type === "warmup" ? "warm-up" : "work"} set. Tap to toggle.`,
             onClick: () => { st.type = st.type === "warmup" ? "work" : "warmup"; render(`wf-ex-${ei}-set-${si}-type`); },
           }, st.type === "warmup" ? "W" : String(ex.sets.slice(0, si + 1).filter((x) => x.type !== "warmup").length)),
-          h("input", { id: `wf-ex-${ei}-set-${si}-load`, class: "input input-num", inputmode: "decimal", value: st.loadKg ?? "", placeholder: "BW", "aria-label": `Set ${si + 1} load in kg`, onInput: (e) => { st.loadKg = e.target.value; } }),
+          // no kg for a never-loaded exercise (dead bug) or a band (CONTRACT-v5)
+          li.none || li.band ? h("span", { class: "set-noload", "aria-hidden": "true" }, li.band ? "band" : "—")
+            : h("input", { id: `wf-ex-${ei}-set-${si}-load`, class: "input input-num", inputmode: "decimal", value: st.loadKg ?? "", placeholder: "BW", "aria-label": `Set ${si + 1} load in kg${li.pair ? " (each dumbbell)" : ""}`, onInput: (e) => { st.loadKg = e.target.value; } }),
           // reps, or seconds (carries, holds) / metres (sleds) per set: never reps for those (CONTRACT-v3)
           (() => {
             const f = AMOUNT_FIELD[ex.measure || "reps"];
@@ -831,7 +865,7 @@ function openForm(ctx, existing) {
         },
       }),
       feedbackControl({ id: `wf-ex-${ei}-fb`, label: ex.name || prettifyId(ex.exerciseId), value: ex.feedback, onChange: (v) => { ex.feedback = v; } }),
-    ));
+    ); });
 
     return h("fieldset", { class: "fs" },
       h("legend", { class: "fs-legend" }, "Exercises"),
@@ -1045,6 +1079,7 @@ function openForm(ctx, existing) {
       base.strength = draft.strength.map((ex) => ({
         exerciseId: ex.exerciseId,
         name: ex.name,
+        ...(ex.implement ? { implement: ex.implement } : {}), // CONTRACT-v5; normalizeSession drops kg on no-load moves
         sets: ex.sets
           .filter((st) => num(st[AMOUNT_FIELD[ex.measure || "reps"]]) != null
             || ((ex.measure === "time" || ex.measure === "distance") && num(st.loadKg) != null))

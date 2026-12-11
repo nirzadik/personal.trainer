@@ -611,6 +611,7 @@ export const SEED_EXERCISE_IDS = Object.freeze([
   "back_squat", "bench_press", "deadlift", "romanian_deadlift", "overhead_press", "barbell_row",
   "pull_up", "lat_pulldown", "dumbbell_bench_press", "leg_press", "kettlebell_swing", "burpee",
   "box_jump", "wall_ball", "rower", "hang_power_clean", "dumbbell_thruster", "dumbbell_snatch", "row_cal",
+  "bulgarian_split_squat", "reverse_lunge", "side_plank", "plank", "dead_bug", "bird_dog",
 ]);
 
 const strengthItem = (exerciseId, name, sets, reps, targetRir, loadKg, restSec, progression, incrementKg, alternatives, extra = {}) => ({
@@ -683,6 +684,10 @@ function seedPlan({ weekStart, status, w }) {
             strengthItem("deadlift", "Deadlift", 3, "3", 2, w.deadlift, 180, "linear", 5, ["romanian_deadlift"]),
             strengthItem("lat_pulldown", "Lat pulldown", 3, "10-12", 2, w.pulldown, 90, "double", 2.5, ["pull_up"]),
             strengthItem("dumbbell_bench_press", "Dumbbell bench press", 3, "10", 2, w.dbBench, 90, "double", 2, ["bench_press"], { notes: "Load is per dumbbell" }),
+            // CONTRACT-v5: per-side reps with a DB pair, a per-side hold, and a never-loaded core move
+            strengthItem("bulgarian_split_squat", "Bulgarian split squat", 3, "9", 2, 22.5, 90, "double", 2.5, ["reverse_lunge"]),
+            strengthItem("side_plank", "Side plank", 3, null, 2, null, 45, "double", 0, ["plank"], { durationSec: 30 }),
+            strengthItem("dead_bug", "Dead bug", 3, "10", 2, null, 45, "double", 0, ["bird_dog"]),
           ] },
           w.metcon,
           { kind: "cooldown", minutes: 4, items: [{ name: "Easy walk, then breathe down", detail: "4 min" }] },

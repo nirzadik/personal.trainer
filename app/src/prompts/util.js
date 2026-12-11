@@ -238,7 +238,7 @@ export function fmtSets(sets, measure = "reps", { exercise = null, implement = n
   const impl = L && L.load !== "none" ? resolveImplement(exercise, implement, { strict: false }) : null;
   const groups = [];
   for (const s of list) {
-    const load = L?.load === "none" ? ""
+    const load = L?.load === "none" ? "" : impl === "band" ? "band"
       : s.bodyweight || s.loadKg === null || s.loadKg === undefined
         ? (Number(s.loadKg) > 0 ? `BW+${fmtNum(s.loadKg)}` : "BW")
         : impl === "weight_vest" || impl === "dip_belt" ? `BW+${fmtNum(s.loadKg)}`

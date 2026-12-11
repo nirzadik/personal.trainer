@@ -525,7 +525,8 @@ export function mountPlan(el, ctx) {
   }
 
   function prescription(it, kind) {
-    if (kind === "strength") return [`${it.sets} × ${safe(() => ctx.catalog.itemAmount(it).text, null) ?? it.reps}`, it.targetRir != null ? `@ RIR ${it.targetRir}` : null].filter(Boolean).join(" ");
+    // CONTRACT-v5: "3 × 9 each leg · 2×22.5 kg", "3 × 10 each side" (dead bug: never a load)
+    if (kind === "strength") return [safe(() => ctx.catalog.strengthItemText(it), null) ?? `${it.sets} × ${safe(() => ctx.catalog.itemAmount(it).text, null) ?? it.reps}`, it.targetRir != null ? `@ RIR ${it.targetRir}` : null].filter(Boolean).join(" ");
     return [it.reps ? `${it.reps} reps` : null, it.calories ? `${it.calories} cal` : null, it.distanceM ? `${it.distanceM} m` : null, it.durationSec ? `${it.durationSec} s` : null].filter(Boolean).join(" · ");
   }
 
@@ -841,16 +842,22 @@ export function mountPlan(el, ctx) {
         // time / distance exercises (carries, holds, sleds): "3 × 40 s" / "3 × 20 m", never reps (CONTRACT-v3)
         const amount = safe(() => ctx.catalog.itemAmount(it), null);
         const timed = amount?.measure === "time" || amount?.measure === "distance";
-        const rx = [`${it.sets} × ${timed ? amount.text : it.reps}`, it.targetRir != null ? `@ RIR ${it.targetRir}` : null].filter(Boolean).join(" ");
+        // CONTRACT-v5: per-side amounts ("3 × 9 each leg", "3 × 30 s each side")
+        const side = safe(() => ctx.catalog.sidesLabel(it.exerciseId || it.name), "") || "";
+        const rx = [`${it.sets} × ${timed ? amount.text : it.reps}${side ? ` ${side}` : ""}`, it.targetRir != null ? `@ RIR ${it.targetRir}` : null].filter(Boolean).join(" ");
         const extra = [it.everySec ? `every ${fmtRest(it.everySec)}` : it.restSec ? `rest ${fmtRest(it.restSec)}` : null, it.tempo ? `tempo ${it.tempo}` : null].filter(Boolean).join(" · ");
         const target = withTargets ? safe(() => ctx.core.nextTarget(ctx.data.sessions, it, { today: ctx.today(), profile: ctx.data.profile ?? null, locationId: w?.locationId }), null) : null;
-        const tLoad = target?.loadKg ?? it.loadKg ?? null;
+        const loading = safe(() => ctx.catalog.loadingOf(it.exerciseId || it.name), null);
+        const noLoad = loading?.load === "none"; // dead bug, bird dog: no kg anywhere
+        const impl = safe(() => ctx.catalog.resolveImplement(it.exerciseId || it.name, it.implement), null);
+        const band = impl === "band";
+        const tLoad = noLoad || band ? null : target?.loadKg ?? it.loadKg ?? null;
         const tAmt = target?.durationSec != null ? ctx.catalog.formatAmount(target.durationSec, "time")
           : target?.distanceM != null ? ctx.catalog.formatAmount(target.distanceM, "distance") : null;
         const tReps = timed ? tAmt ?? (amount.value != null ? amount.text : null) : target?.reps ?? null;
         const alts = (it.alternatives || []).map((id) => exerciseName(ctx.catalog, id)).filter(Boolean);
         const swapBtn = swapControl(sw, it);
-        const bw = tLoad == null && isBodyweight(it.exerciseId);
+        const bw = tLoad == null && !noLoad && !band && (loading ? loading.load !== "required" : isBodyweight(it.exerciseId));
         return h("li", { class: ["lift", it.swappedFrom && "is-swapped"] },
           h("div", { class: "lift-main" },
             h("p", { class: "lift-name" }, tag ? h("span", { class: "ss-tag" }, tag) : null, it.heavy ? h("span", { class: "hv-tag" }, "Heavy") : null, it.name || exerciseName(ctx.catalog, it.exerciseId), swappedMark(it)),
@@ -862,14 +869,29 @@ export function mountPlan(el, ctx) {
           withTargets || tLoad != null || swapBtn ? h("div", { class: "lift-side" },
             withTargets || tLoad != null ? h("div", { class: "lift-target", title: target?.reason || "" },
               h("span", { class: "target-label" }, "Target"),
-              h("span", { class: "target-val num" }, tLoad != null ? `${fmtKg(tLoad)}` : bw ? "BW" : "—", tLoad != null ? h("span", { class: "target-unit" }, "kg") : null),
-              tReps != null ? h("span", { class: "target-reps num" }, `× ${tReps}`) : h("span", { class: "target-reps num" }, tLoad == null && !bw ? "pick a load" : `× ${timed ? amount.text : it.reps}`),
+              noLoad ? null : targetLoad(tLoad, impl, bw, band, it.exerciseId),
+              tReps != null ? h("span", { class: "target-reps num" }, `× ${tReps}`) : h("span", { class: "target-reps num" }, tLoad == null && !bw && !noLoad && !band ? "pick a load" : `× ${timed ? amount.text : it.reps}`),
             ) : null,
             swapBtn,
           ) : null,
         );
       })),
     );
+  }
+
+  /**
+   * CONTRACT-v5: the target load with its implement count: "2×22.5 kg" (a pair: the "2×" small before the number),
+   * "+10 kg" (vest / dip belt), "30 kg", "Band", "BW", or "—" when a required load is not known yet.
+   */
+  function targetLoad(kg, impl, bw, band, exerciseId) {
+    if (band) return h("span", { class: "target-val target-word num" }, "Band");
+    if (kg == null) return h("span", { class: "target-val num" }, bw ? "BW" : "—");
+    const pair = safe(() => ctx.catalog.implementCount(impl), 1) === 2;
+    const added = impl === "weight_vest" || impl === "dip_belt";
+    const assist = exerciseId === "assisted_pull_up";
+    return h("span", { class: "target-val num", "aria-label": safe(() => ctx.catalog.exerciseLoadText(exerciseId, kg, impl), null) || `${fmtKg(kg)} kg` },
+      pair ? h("span", { class: "target-count" }, "2×") : added ? h("span", { class: "target-count" }, "+") : null,
+      fmtKg(kg), h("span", { class: "target-unit" }, assist ? "kg assist" : "kg"));
   }
 
   /** No barbell, dumbbell, kettlebell, machine or load tool (sandbag, sled, med ball) in its equipment: the target is bodyweight, not "pick a load". */

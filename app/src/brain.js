@@ -665,6 +665,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
           item.alternatives =[old, ...(Array.isArray(item.alternatives) ? item.alternatives : [])].filter((x, i, a) => x && x !== ex.id && a.indexOf(x) === i).slice(0, 4);
           item.exerciseId = ex.id;
           item.name = ex.name;
+          delete item.implement; // CONTRACT-v5: the new exercise's default implement
           if (isStrength && numOr(ch.loadKg) === undefined) item.loadKg = null; // recalibrate on the new exercise
           if (!isStrength) { // v4: a metcon swap recomputes Rx and the owner's load for the new movement
             delete item.rxKg; delete item.advKg; delete item.rxNote;
@@ -700,7 +701,13 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         const v = clampNum(Math.round(rir), 0, 5);
         if (v !== item.targetRir) { parts.push(`${nameOf(item)} RIR ${item.targetRir ?? "?"}→${v}`); item.targetRir = v; }
       }
-      const load = numOr(ch.loadKg);
+      // CONTRACT-v5: one or two dumbbells etc. (an implement the exercise allows), and never a kg on a no-load move
+      if (ch.implement !== undefined && typeof cat.resolveImplement === "function") {
+        const impl = attempt(() => cat.resolveImplement(item.exerciseId, ch.implement), null) ?? null;
+        if (impl && impl !== item.implement) { parts.push(`${nameOf(item)} with ${attempt(() => cat.IMPLEMENT_LABELS?.[impl], null) ?? impl}`); item.implement = impl; }
+      }
+      const noKg = typeof cat.canLoad === "function" && attempt(() => !cat.canLoad(item.exerciseId), false);
+      const load = noKg ? undefined : numOr(ch.loadKg);
       if (load !== undefined) {
         const v = load > 0 ? Math.round(clampNum(load, 0, 500) * 4) / 4 : null;
         if (v !== item.loadKg) { parts.push(`${nameOf(item)} ${v === null ? "load cleared" : `${fmtNum(v)} kg`}`); item.loadKg = v; }
@@ -1628,6 +1635,8 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       if (!plan.workouts.length || !plan.workouts.some((w) => Array.isArray(w.blocks) && w.blocks.length)) {
         throw { code: "invalid_json", message: "the reply had no workouts (not a plan)" };
       }
+      // CONTRACT-v5: after validation (LOAD_NOT_ALLOWED warns), drop kg on never-loaded moves and implements not allowed
+      if (typeof C.applyPlanLoading === "function") plan = attempt(() => C.applyPlanLoading(plan), plan) ?? plan;
       plan.validation = isPlainObject(validation) ? validation : null;
       plan.weeklyTargets = weeklyTargetsOf(plan, validation);
 

@@ -1186,6 +1186,8 @@ input[type="date"].input { padding-block: 0; line-height: 46px; }
   gap: 6px;
   align-items: center;
 }
+.set-noload { text-align: center; color: var(--ink-3); } /* CONTRACT-v5: no kg for a dead bug / a band */
+.ex-edit-side { font-weight: 500; color: var(--ink-3); }
 .set-h { font-size: var(--fs-xs); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-3); text-align: center; }
 .set-n {
   min-height: 44px;
@@ -1372,6 +1374,8 @@ details > summary::-webkit-details-marker { display: none; }
 .target-label { font-size: 0.6875rem; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-3); }
 .target-val { font-family: var(--font-display); font-stretch: var(--display-stretch); font-weight: 800; font-size: 2rem; }
 .target-unit { font-size: 0.875rem; margin-left: 2px; color: var(--ink-2); }
+.target-count { font-size: 1.125rem; margin-right: 1px; color: var(--ink-2); } /* "2×" of a DB pair (CONTRACT-v5) */
+.target-word { font-size: 1.25rem; }
 .target-reps { font-family: var(--font-display); font-stretch: var(--display-stretch); font-weight: 700; font-size: 1.0625rem; color: var(--ink-2); }
 
 .segments { list-style: none; display: grid; gap: 6px; }
@@ -1744,6 +1748,11 @@ dialog.ws-sheet { height: calc(var(--vvh, 100dvh) - env(safe-area-inset-top, 0px
 .ws-ex.is-open .ws-chev { transform: rotate(180deg); }
 .ws-ex-body { display: grid; gap: 10px; padding: 0 12px 12px; }
 .ws-hint { font-size: var(--fs-sm); color: var(--ink-3); }
+/* CONTRACT-v5: implement picker, "2×" of a pair, "each leg" after the reps */
+.ws-impl { display: flex; align-items: center; gap: 8px; }
+.ws-impl-select { width: auto; min-width: 7.5rem; min-height: 40px; padding-block: 0; }
+.ws-v-load .ws-v-count { margin: 0 1px 0 0; font-size: 1.125rem; }
+.ws-v-side { font-family: var(--font-body, inherit); font-size: 0.875rem; font-weight: 500; color: var(--ink-3); }
 .ws-rest { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--ink-2); }
 
 /* set rows: number · value (tap to edit) · ✓ */
