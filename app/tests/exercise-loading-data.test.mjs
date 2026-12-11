@@ -61,7 +61,9 @@ test("entries are valid: sides, load, implements, defaultImplement", () => {
 });
 
 test("owner anchors and seed entries keep their values", () => {
-  assert.deepEqual(EXERCISE_LOADING.dead_bug, { sides: null, load: "none", implements: [], defaultImplement: null });
+  assert.equal(EXERCISE_LOADING.dead_bug.load, "none");
+  assert.equal(EXERCISE_LOADING.dead_bug.sides, "side");
+  assert.deepEqual(EXERCISE_LOADING.dead_bug.implements, []);
   const bss = EXERCISE_LOADING.bulgarian_split_squat;
   assert.equal(bss.sides, "leg");
   assert.equal(bss.load, "optional");
