@@ -220,7 +220,7 @@ This section owns the concurrent-training evidence; the weekly scheduling rules 
 
 **Running-specific rules** (with `conditioning.md` §10):
 1. Same day: hard run and heavy legs 3-6 h apart (intermediate+), priority first; easy runs pair with anything (after upper body, or 3-6 h after legs).
-2. At ≥3 runs or ≥30 km/week, keep lower-body strength at 2 sessions/week, 6-12 hard sets per muscle, 3-8 reps at 2-3 RIR (heavy), plus calf and hip work. Upper body unaffected.
+2. At ≥3 runs or ≥30 km/week, keep lower-body strength at 2 sessions/week, 6-12 hard sets per muscle, 3-8 reps at 2-3 RIR (heavy; +1 within ~24 h of a quality or long run), plus calf and hip work. Upper body unaffected.
 3. Plyometrics for experienced runners: 1-2×/week, 40-80 low-intensity contacts (pogos, skips, bounds) on a strength day; skip with pain or in peak-volume weeks.
 
 ## 12. Logging and progress signals

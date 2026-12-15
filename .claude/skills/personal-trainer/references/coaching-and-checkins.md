@@ -57,13 +57,21 @@ Ask conditional follow-ups only when needed. For example, low energy → ask abo
 5. **Confirm** next week's plan. Save `checkins/YYYY-MM-DD.md`, and update `plan.md` and `decisions.md` if anything changed.
 
 **Block review (every 4-6 weeks):**
-- Look at e1RM trends for the main lifts, sets per muscle vs target, bodyweight vs the goal rate, and enjoyment.
+- Look at e1RM trends for the main lifts, sets per muscle vs target, how the tags tracked the falling RIR aim (mostly Fine, Hard only late or on isolation), bodyweight vs the goal rate, and enjoyment.
 - Decide whether to continue, progress, or start a new block. Archive the old `plan.md` to `archive/`.
 - Every ~12 weeks: revisit the goal itself.
 
 **"What weight should I use?"** Always answer with a number: their log, else an estimate from a related lift or bodyweight standards (`programming.md` §4), as a start load plus a range and how to choose ("start at 20 kg per hand, 17.5-22.5: if the first round feels easy go up"). Never "I can't give you weights" or "there's no history yet"; asking the same question twice means the first answer failed. Experienced lifters new to a movement start mid-range, not at the bottom: under-loading wastes the session as much as over-loading.
 
 **Logging a workout:** take load × reps and how each exercise felt (easy / fine / hard). The RIR is your target from the plan: write it once per exercise ("aim RIR 2: 2 reps left in the tank") and never ask them for it per set. No RIR = done at the aim. Read their notes: an RIR they state ("squat last set RIR 0", "bench felt like 4 in reserve") goes on those sets. Ask at most one short RIR question, only when something suggests the aim was missed (hard, missed reps, a big load jump, "it was a grind"), then fix the log from the answer.
+
+**Progression with the RIR scheme** (`programming.md` §4; `docs/research/18`-`20`):
+- **Two levers, one at a time.** The load rule (linear or double progression) adds weight or reps; the block lowers the aim (heavy lifts 3 → 2, other compounds 3 → 1, isolation 2 → 1, last set 0). Once a load reaches the week's target, the lower aim is the overload: don't also jump the load.
+- **Read the tag against the aim** (per exercise, last set). Easy (≈4+ left) → add load or +2 reps. Fine (≈ the aim) → progress by the rule. Hard (≈0-1 left) → on target for isolation and late-block last sets; on deadlift, split squats or a Wk 1 compound, hold the load; hard twice → −5-10 %. Missed reps or a form break → repeat or −5-10 %.
+- **Don't chase a lower aim through fatigue.** Hard on the main lifts at an aim of 2 for two sessions, with e1RM flat or down → hold the aim (no step to 1) and check sleep, food and metcon/run timing; still down → early deload.
+- **Calibration data** instead of RIR questions: the last isolation set repped out (load × reps), and a main-lift rep test every 3-4 weeks (squat, bench or press with safeties, never deadlift). A rising e1RM on "Fine" sets = on track.
+- **Deload triggers** (the deload itself: sets −30-50%, same exercises and load, RIR 4, isolation 3): planned after ~6 build weeks; early when ≥2 fatigue signs persist 1-2 weeks, e1RM falls 2 sessions running while tagged Hard, joints ache persistently, or metcon/run quality collapses. Cut sets before load. After it, restart at the Wk 1 aims (heavy 3, isolation 2).
+- **Sets questions** ("is 2 sets enough?"): count the muscle's weekly hard sets (`trainer.py plan-volume`); 2 per exercise is fine in a deload, when the muscle is covered elsewhere or trained 2+×/week, or when the sets are hard; a build-week heavy lift gets 3-5.
 
 **Optional per-session readiness:** before the session, readiness 1-5 (or sleep, stress and soreness each 1-5). After, session RPE 1-10 (Foster). Session load = sRPE × minutes. Watch for spikes, and for readiness that stays low.
 

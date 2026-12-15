@@ -40,8 +40,9 @@ const tagSets = (entry) => { for (const s of entry?.sets || []) if (s && typeof 
 /**
  * The RIR a set is read at, and where it comes from. Order: the set's logged RIR (a number: old logs, or one the
  * owner volunteered / the review wrote from the notes) → the entry's aim (`entry.targetRir`, else `fallbackTarget`,
- * else 2) nudged by the entry's feedback: "hard" → aim − 1 (less in reserve than planned; ≥ 0), "easy" → aim + 2,
- * "fine" or untagged → the aim.
+ * else 2) nudged by the entry's feedback. The tags map to RIR bands (docs/research/18 §5): Hard ≈ 0-1, Fine ≈ the
+ * aim, Easy ≈ 4+. So "hard" → min(aim − 1, 1) (≥ 0: a "hard" set at aim 3 is read at 1, not 2, which is "fine"
+ * territory), "easy" → max(aim + 2, 4) (an "easy" set at aim 1 is read at 4, not 3); "fine" or untagged → the aim.
  * @param {{ rir?: number|string|null }|null} set
  * @param {{ targetRir?: number|string|null, feedback?: string|null }|null} [entry] the Session.strength[] entry
  * @param {number|string|null} [fallbackTarget] the aim to use when the entry has none (e.g. the plan item's)
@@ -53,14 +54,14 @@ export function rirInfo(set, entry = null, fallbackTarget = null) {
   const aimRaw = entry?.targetRir ?? fallbackTarget;
   const aim = aimRaw == null || aimRaw === "" ? DEFAULT_TARGET_RIR : parseTargetRir(aimRaw);
   const fb = normalizeFeedback(entry?.feedback);
-  if (fb === "hard") return { rir: Math.max(0, aim - 1), source: "hard" };
-  if (fb === "easy") return { rir: aim + 2, source: "easy" };
+  if (fb === "hard") return { rir: Math.max(0, Math.min(aim - 1, 1)), source: "hard" };
+  if (fb === "easy") return { rir: Math.max(aim + 2, 4), source: "easy" };
   return { rir: aim, source: "target" };
 }
 
 /**
  * Effective RIR of a logged set (rirInfo's number): the logged RIR, else the entry's aim (default 2) nudged by its
- * Easy / Fine / Hard tag (hard → aim − 1, easy → aim + 2, fine / untagged → the aim). Used by nextTarget, e1RM,
+ * Easy / Fine / Hard tag (hard → min(aim − 1, 1), easy → max(aim + 2, 4), fine / untagged → the aim). Used by nextTarget, e1RM,
  * PRs, hard-set counts and load estimates, so an owner who never types an RIR still progresses.
  * @param {{ rir?: number|string|null }|null} set
  * @param {{ targetRir?: number|string|null, feedback?: string|null }|null} [entry]
@@ -70,6 +71,73 @@ export function rirInfo(set, entry = null, fallbackTarget = null) {
 export function effectiveRir(set, entry = null, fallbackTarget = null) {
   return rirInfo(set, entry, fallbackTarget).rir;
 }
+// ------------------------------------------------------------------ RIR aim by category × block week (2026-12)
+// docs/research/18 (proximity to failure) + 19 (sets per exercise), merged in docs/research/20: one RIR for every
+// exercise and week is not what the evidence or the major systems do. Strength is flat across ~1-6 RIR while fatigue
+// rises near failure, so heavy lifts sit at 2-3; growth keeps rising toward 0-2 RIR and RIR estimates are worst far
+// from failure and in high-rep sets, so isolation ends closer; the aim falls across the block, then a light deload.
+/**
+ * RIR aim per category for block weeks [1, 2, 3-4, 5+, deload]. Calibration and return weeks use RIR_CALIBRATION.
+ * main = the heavy lifts; compound = other compounds, single-leg and bodyweight pulls / dips; isolation = isolation
+ * and machine moves (the last set may go to 0 from Wk 3); power = Olympic lifts, jumps, throws (stop at the first
+ * slow rep). Hinges (deadlift, RDL, swings…) and lunges / split squats never go below RIR_FLOOR_HINGE_LUNGE. Holds,
+ * carries and sleds have no RIR: they are dosed by time or distance, ending 3-5 s before form breaks.
+ */
+export const RIR_SCHEME = Object.freeze({
+  main: Object.freeze([3, 3, 2, 2, 4]),
+  compound: Object.freeze([3, 2, 2, 1, 4]),
+  isolation: Object.freeze([2, 2, 1, 1, 3]),
+  power: Object.freeze([3, 3, 3, 3, 4]),
+});
+/** First week of a plan, new exercises, returns after a layoff: RIR 3 everywhere (3-4 in the research). */
+export const RIR_CALIBRATION = 3;
+export const RIR_FLOOR_HINGE_LUNGE = 2;
+
+/**
+ * Which RIR category a strength item belongs to: "timed" (holds, carries, sleds: no RIR), "power" (olympic / plyo),
+ * "main" (heavy: true), "isolation" (catalog pattern isolation), else "compound" (core moves dosed in reps included).
+ * @param {{ exerciseId?: string, name?: string, heavy?: boolean }} item
+ * @returns {"timed"|"power"|"main"|"isolation"|"compound"}
+ */
+export function rirCategory(item) {
+  const ex = item?.exerciseId ? getExercise(item.exerciseId) : findExercise(item?.name);
+  const m = itemMeasure(item, ex?.id);
+  if (m === "time" || m === "distance") return "timed";
+  if (ex && ["olympic", "plyo"].includes(ex.pattern)) return "power";
+  if (item?.heavy === true) return "main";
+  return ex?.pattern === "isolation" ? "isolation" : "compound";
+}
+
+/**
+ * The week's RIR aim for a category (RIR_SCHEME by block week; deload column for phase "deload"; RIR_CALIBRATION for
+ * phase "calibrate" / "return"; taper and race weeks use Wk 1). null for "timed".
+ * @param {string} category rirCategory's value
+ * @param {{ week?: number, phase?: string }} [block] the plan's (or digest's) block
+ * @param {{ pattern?: string }} [ex] the catalog exercise: hinges and lunges keep RIR ≥ 2
+ * @returns {number|null}
+ */
+export function rirAim(category, block = {}, ex = null) {
+  const row = RIR_SCHEME[category];
+  if (!row) return null;
+  const phase = String(block?.phase ?? "build").toLowerCase();
+  const wk = Math.max(1, Math.trunc(num(block?.week) ?? 1));
+  let aim = phase === "calibrate" || phase === "return" ? RIR_CALIBRATION
+    : phase === "deload" ? row[4]
+      : phase === "taper" || phase === "race" ? row[0]
+        : row[wk <= 1 ? 0 : wk === 2 ? 1 : wk <= 4 ? 2 : 3];
+  if (["hinge", "lunge"].includes(ex?.pattern)) aim = Math.max(aim, RIR_FLOOR_HINGE_LUNGE);
+  return aim;
+}
+
+/**
+ * This week's aims per category, as the plan digest shows them ({ main, compound, isolation, power }).
+ * @param {{ week?: number, phase?: string }} block
+ * @returns {{ main: number, compound: number, isolation: number, power: number }}
+ */
+export function rirAims(block = {}) {
+  return Object.fromEntries(Object.keys(RIR_SCHEME).map((c) => [c, rirAim(c, block)]));
+}
+
 /** rirInfo for a set gathered from history (its entry looked up in SET_ENTRY). */
 const setRir = (s, fallbackTarget = null) => rirInfo(s, SET_ENTRY.get(s) ?? null, fallbackTarget);
 
@@ -456,9 +524,12 @@ export function nextTarget(sessions, item0, { today, profile = null, locationId 
   }
 
   const overshoot = minRir != null && minRir < targetRir - 1;
+  // 2026-12: "hard" reads as ≤ 1 RIR, so at an aim ≥ 3 the tag alone overshoots; the feedback hold below says it
+  // ("felt hard: hold"), so the logged-RIR effort note is kept for a real logged number
+  const tagOnly = overshoot && infos.filter((x) => x.rir === minRir).every((x) => x.source === "hard");
   if (overshoot) {
     flags.push("effort_overshoot");
-    notes.push(`Effort note: a set reached RIR ${fmtN(minRir)} vs target ${fmtN(targetRir)}. Don't add load yet; consolidate first (and check readiness/pain notes).`);
+    if (!tagOnly) notes.push(`Effort note: a set reached RIR ${fmtN(minRir)} vs target ${fmtN(targetRir)}. Don't add load yet; consolidate first (and check readiness/pain notes).`);
   }
   if (pain) { flags.push("pain"); notes.push(`Pain was noted (${pain}): the pain protocol (traffic light) overrides this progression suggestion.`); }
 
@@ -478,7 +549,9 @@ export function nextTarget(sessions, item0, { today, profile = null, locationId 
   }
 
   const base = progressByModel();
-  if (fb === "hard" && ["add_load", "add_reps", "rpe_increase"].includes(base.reason)) {
+  // a single "hard" holds (twice → −5-10 % above); a tag-only overshoot (aim ≥ 3) holds rather than effort-holds or
+  // cuts 5 % on the rpe model: only a logged RIR far below the aim cuts after one exposure
+  if (fb === "hard" && (["add_load", "add_reps", "rpe_increase"].includes(base.reason) || (tagOnly && ["effort_hold", "rpe_reduce"].includes(base.reason)))) {
     const same = reps.every((r) => r === reps[0]) ? String(reps[0]) : reps.join("/");
     return result(topLoad, same, "feedback_hold", [`Felt hard last time: hold ${fmtN(topLoad)} kg and repeat ${same} reps before progressing.`, ...notes]);
   }
@@ -1639,6 +1712,37 @@ const PART_A_MAX_MIN = 16;
 const muscleLabel = (m) => String(m).replace(/_/g, " ");
 
 /**
+ * RIR_SCHEME warnings (2026-12, docs/research/18-20; at most one per kind, never errors):
+ * - build or test week ≥ 2 (block.phase "build" | "test"): every rep-dosed item at the same RIR ≥ 3 ("RIR 3 everywhere"), else any
+ *   isolation item at RIR ≥ 3 (isolation ends at 1-2 from Wk 2, the last set 0-1);
+ * - a hold, carry or sled with a targetRir (dosed by time or distance, ending 3-5 s before form breaks);
+ * - a deadlift-family or heavy hinge below RIR 2, or written as AMRAP (never a rep test).
+ * @param {object} plan
+ * @param {Array<{ it: object, ex: object|null, path: string, wid: string }>} items every strength item
+ * @param {(code: string, workoutId: string|null, path: string, message: string) => void} warn
+ */
+function checkRirScheme(plan, items, warn) {
+  const name = (g) => g.ex?.name || g.it.name || g.it.exerciseId || "item";
+  const rirOf = (g) => (g.it.targetRir == null || g.it.targetRir === "" ? null : parseTargetRir(g.it.targetRir));
+  const timed = items.filter((g) => rirCategory(g.it) === "timed" && rirOf(g) != null);
+  if (timed.length) warn("RIR_SCHEME", timed[0].wid, `${timed[0].path}.targetRir`, `${timed.slice(0, 3).map(name).join(", ")}: dosed by time or distance, not RIR; drop targetRir (end 3-5 s before form breaks).`);
+  const hinge = items.filter((g) => g.ex?.pattern === "hinge" && (g.it.heavy === true || /deadlift|good_morning|rack_pull/.test(g.ex.id))
+    && ((rirOf(g) != null && rirOf(g) < RIR_FLOOR_HINGE_LUNGE) || /amrap|max/i.test(String(g.it.reps ?? ""))));
+  if (hinge.length) warn("RIR_SCHEME", hinge[0].wid, `${hinge[0].path}.targetRir`, `${name(hinge[0])}: deadlifts and heavy hinges stay at RIR ≥ 2, never a rep test.`);
+  const week = num(plan?.block?.week);
+  if (!["build", "test"].includes(String(plan?.block?.phase ?? "").toLowerCase()) || !(week >= 2)) return;
+  const reps = items.filter((g) => !["timed", "power"].includes(rirCategory(g.it)) && rirOf(g) != null);
+  const rirs = reps.map(rirOf);
+  const aims = rirAims({ week, phase: "build" });
+  if (reps.length >= 4 && rirs.every((r) => r === rirs[0]) && rirs[0] >= 3) {
+    warn("RIR_SCHEME", null, "workouts", `Every lift at RIR ${rirs[0]} in Wk ${week}: the aim falls across the block (now heavy lifts ${aims.main}, other compounds ${aims.compound}, isolation ${aims.isolation}).`);
+    return;
+  }
+  const iso = reps.filter((g) => rirCategory(g.it) === "isolation" && rirOf(g) >= 3);
+  if (iso.length) warn("RIR_SCHEME", iso[0].wid, `${iso[0].path}.targetRir`, `${iso.slice(0, 3).map(name).join(", ")} at RIR ≥ 3 in Wk ${week}: isolation aims ${aims.isolation} (last set 0-1).`);
+}
+
+/**
  * Validate a Plan against the schema, catalog, owner profile and recent history.
  * errors: SCHEMA (incl. a time / distance strength item without durationSec / distanceM), UNKNOWN_EXERCISE,
  *   EQUIPMENT_MISSING, DISLIKED_EXERCISE, WORKOUT_COUNT, TOO_LONG,
@@ -1650,6 +1754,8 @@ const muscleLabel = (m) => String(m).replace(/_/g, " ");
  *   rotations run on non-consecutive days), PATTERN_FREQUENCY (with ≥ 2 strength workouts, a main pattern group
  *   (legs = squat/lunge/hinge, push, pull; with ≥ 4 also squat and hinge apart) in only one of them; skipped when
  *   strength is not a goal), DELOAD_NOT_REDUCED (block.phase "deload" but strength sets > 75 % of `previousPlan`'s),
+ *   RIR_SCHEME (checkRirScheme: a flat RIR ≥ 3 or isolation at RIR ≥ 3 in a build week ≥ 2, a hold / carry with a
+ *   targetRir, a deadlift or heavy hinge below RIR 2 or as AMRAP; docs/research/20),
  *   NO_REST_RUN_EASY (< 70 % easy km), MISSING_ALTERNATIVES, COND_NO_STIMULUS (conditioning block without a
  *   stimulus note), COND_REPEAT (consecutive conditioning blocks with the same format and the same dominant modal
  *   element M/G/W; ties count as mixed), COND_TIME_DOMAIN (≥ 2 conditioning blocks, all in one time domain), TOO_VERBOSE (text over PLAN_TEXT_LIMITS: at most one
@@ -1689,6 +1795,7 @@ export function validatePlan(plan, { profile = null, sessions = [], today, previ
   let easyKm = 0, totalRunKm = 0;
   const hardness = [];
   const metcons = [];
+  const rirItems = []; // every strength item, for the RIR_SCHEME checks
   const phase = String(plan.block?.phase ?? "").toLowerCase();
   const lightWeek = ["deload", "return"].includes(phase);
   const age = num(profile?.age);
@@ -1805,6 +1912,7 @@ export function validatePlan(plan, { profile = null, sessions = [], today, previ
           else if (num(it.loadKg) > 0 && (it.exerciseId || it.name) && loadingOf(it.exerciseId || it.name).load === "none") warn("LOAD_NOT_ALLOWED", w.id, `${ip}.loadKg`, `${getExercise(it.exerciseId)?.name || it.name || "This exercise"} takes no external load: omit loadKg.`);
           if (it.progression != null && !PROGRESSIONS.includes(it.progression)) err("SCHEMA", w.id, `${ip}.progression`, `Invalid progression "${it.progression}".`);
           const ex = (it.exerciseId || it.name) ? checkExercise(w, `${ip}.exerciseId`, it.exerciseId, it.name, eq, "strength") : null;
+          rirItems.push({ it, ex, path: ip, wid: w.id });
           if (ex && ["squat", "hinge", "lunge", "olympic"].includes(ex.pattern)) h.legs += num(it.sets) || 0;
           if (ex) h.patterns.add(ex.pattern);
           h.strength = true;
@@ -1935,6 +2043,8 @@ export function validatePlan(plan, { profile = null, sessions = [], today, previ
     const cur = setsOf(plan), prev = setsOf(previousPlan);
     if (prev > 0 && cur > prev * 0.75) warn("DELOAD_NOT_REDUCED", null, "block", `Deload week but ${cur} strength sets vs ${prev} in the previous plan: aim for about half.`);
   }
+
+  checkRirScheme(plan, rirItems, warn);
 
   const ELEMENT = { M: "cardio", G: "bodyweight", W: "loaded" };
   for (let i = 0; i + 1 < metcons.length; i++) {

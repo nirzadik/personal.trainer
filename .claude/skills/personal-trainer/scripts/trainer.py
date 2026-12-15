@@ -8,7 +8,8 @@ Commands:
   status    date anchoring: today, recent sessions with days-ago, check-in due?
   log       append sets for one exercise:  log "Bench Press" 80x8 80x8 80x7 --feel fine
             (RIR is optional: @RIR only when the owner volunteers it; a blank RIR is read as the aim, default 2;
-             --target-rir N / --feel easy|fine|hard store blank RIRs as the aim nudged by the feel)
+             --target-rir N / --feel easy|fine|hard store blank RIRs as the aim read through the feel:
+             hard -> min(aim - 1, 1), easy -> max(aim + 2, 4))
             (carries / holds in seconds, sleds in metres:  log "Farmer Carry" 24x40s*3 / log "Sled Push" 100x20m*4)
   session   append a session row (done / partial / missed)
   body      append a bodyweight entry
@@ -255,17 +256,22 @@ def work_sets(rows: list[dict]) -> list[dict]:
 
 
 # RIR-free logging (2026-12): the owner logs load x reps (+ how it felt); RIR is the coach's aim. A blank RIR is
-# read as the aim (default 2); `log --feel` stores it nudged: hard -> aim - 1, easy -> aim + 2, fine -> the aim.
+# read as the aim (default 2); `log --feel` stores it read through the feel's RIR band (docs/research/18 and 20:
+# Hard ~ 0-1, Fine ~ the aim, Easy ~ 4+): hard -> min(aim - 1, 1), easy -> max(aim + 2, 4), fine -> the aim.
 ASSUMED_RIR = 2.0
-FEEL_NUDGE = {"easy": 2.0, "fine": 0.0, "hard": -1.0}
 
 
 def effective_rir(rir, aim: float = ASSUMED_RIR, feel: str | None = None) -> float:
-    """A set's RIR: the logged one, else the aim nudged by the feel (hard -1, easy +2, fine / none 0; >= 0)."""
+    """A set's RIR: the logged one, else the aim read through the feel (hard min(aim-1, 1), easy max(aim+2, 4); >= 0)."""
     v = fnum(rir)
     if v is not None:
         return v
-    return max(0.0, aim + FEEL_NUDGE.get((feel or "").lower(), 0.0))
+    f = (feel or "").lower()
+    if f == "hard":
+        return max(0.0, min(aim - 1.0, 1.0))
+    if f == "easy":
+        return max(aim + 2.0, 4.0)
+    return max(0.0, aim)
 
 
 def set_e1rm(r: dict) -> float | None:
@@ -1063,7 +1069,7 @@ def main():
     lg.add_argument("--target-rir", type=float, default=None,
                     help="the coach's aim for this exercise: sets without @RIR are stored at it (default: left blank, read as 2)")
     lg.add_argument("--feel", choices=["easy", "fine", "hard"], default=None,
-                    help="how it felt: sets without @RIR are stored at the aim nudged by it (hard -1, easy +2)")
+                    help="how it felt: sets without @RIR are stored at the aim read through it (hard: min(aim-1, 1), easy: max(aim+2, 4))")
 
     se = sub.add_parser("session", help="append a session row")
     se.add_argument("--status", default="done", choices=["done", "partial", "missed"])
