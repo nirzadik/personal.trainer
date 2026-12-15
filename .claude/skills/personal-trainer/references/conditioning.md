@@ -75,7 +75,7 @@ Every CrossFit-style session (in the app: a workout of type "conditioning") has 
 Part A is practice, not a second workout. Short on time: trim A to 8 min or drop it; never cut the metcon. (CrossFit.com's class guide: warm-up 5-10, skill/strength 10-20, WOD 10-20 min; skill work is the first thing cut when a class runs long.) A gym strength day with a metcon finisher is different: there the strength block is the main part and the metcon ≤12 min.
 
 **Part A menu** (rotate; ≥2 types per week; repeat last week's only as a clear progression):
-- **Power:** power or hang clean, power or hang snatch (coached only, §7), push press, push jerk, DB/KB snatch, box jumps, med-ball throws. EMOM 8-12 × 1-3 reps (every 60-90 s), or 5-6 × 2-3 building to a crisp double (~70-80%, RIR 2+).
+- **Power:** power or hang clean, power or hang snatch (coached only, §7), push press, push jerk, DB/KB snatch, box jumps, med-ball throws. EMOM 8-12 × 1-3 reps (every 60-90 s), or 5-6 × 2-3 building to a crisp double (~70-80%, RIR 3+: stop at the first slow or ugly rep).
 - **Strength-skill:** front squat, overhead squat, strict press, deadlift, weighted pull-up: 4-5 × 3-5, rest 90-120 s, ≤15 min. Not a lift trained heavy in the last 48 h.
 - **Gymnastics:** strict pull-ups (ring-row and banded progressions), strict or box-pike HSPU, toes-to-bar, dips, handstand holds, wall walks, L-sit, pistols, rope climbs, muscle-up drills. EMOM 8-12 or 4-5 sets, 2-3 reps short of failure.
 - **Skill:** double-unders, handstand walks, kipping drills (only past the §7 gates).
@@ -264,7 +264,7 @@ Example, 2/week: W1 A = DB thruster + burpee 8 min (W), B = row + push-up + air 
 | Quality run + metcon | no | Separate days |
 | Long run + anything hard | no | Alone, or + mobility/light upper |
 
-5. **Interference** [MA]: concurrent training doesn't blunt max strength or hypertrophy overall; same-session work can blunt explosive strength and trained lifters' lower-body strength; the cardio mode (running vs cycling) made no difference (Schumann 2022; Petré 2021; details `running.md` §11). So at ≥3 runs or ≥30 km/week, or conditioning ≥2/week: lower-body strength about 6-12 hard sets/muscle/week, bike/row metcons to limit impact, and hard sessions 3-6 h or a day apart.
+5. **Interference** [MA]: concurrent training doesn't blunt max strength or hypertrophy overall; same-session work can blunt explosive strength and trained lifters' lower-body strength; the cardio mode (running vs cycling) made no difference (Schumann 2022; Petré 2021; details `running.md` §11). So at ≥3 runs or ≥30 km/week, or conditioning ≥2/week: lower-body strength about 6-12 hard lifting sets/muscle/week (≈10-14 counting a leg-heavy metcon as 1-3 sets; upper body ~10-16; +1 RIR on leg lifts within ~24 h of a hard metcon; `docs/research/19`, `20`), bike/row metcons to limit impact, and hard sessions 3-6 h or a day apart.
 6. **Priorities by goal:**
    - **Strength/muscle:** 3-4 strength sessions, 1-2 easy runs or zone 2, 0-1 short metcons.
    - **Race:** 3-5 runs (1-2 quality + long), 2 strength, 0-1 low-impact metcon.

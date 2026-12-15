@@ -47,20 +47,24 @@ export function feedbackControl({ id, label, value = null, onChange }) {
 export function aimText(targetRir, measure = "reps") {
   const n = targetRir == null || targetRir === "" ? null : Number(targetRir);
   if (n == null || !Number.isFinite(n)) return "";
-  if (measure === "time" || measure === "distance") return `Aim: RIR ${n} · stop with a little left, form intact`;
+  // holds, carries, sleds have no RIR (docs/research/18 §3): the cue is time-based
+  if (measure === "time" || measure === "distance") return "Aim: end 3-5 s before form breaks";
   return `Aim: RIR ${n} · ${n === 0 ? "no reps left: last good rep" : `${n} ${n === 1 ? "rep" : "reps"} left in the tank`}`;
 }
 
 /**
- * One-line key for the Easy / Fine / Hard tag against the aim (it drives progression): "Hard = fewer than 2 left ·
- * Easy = 4+ left". Defaults to an aim of 2.
+ * One-line key for the Easy / Fine / Hard tag against the aim (it drives progression; core.rirInfo reads Hard as
+ * min(aim − 1, 1) and Easy as max(aim + 2, 4), docs/research/20): "Hard = fewer than 2 left · Easy = 4+ left".
+ * Defaults to an aim of 2.
  * @param {number|string|null} targetRir
  * @returns {string}
  */
 export function feelHint(targetRir) {
   const raw = targetRir == null || targetRir === "" ? 2 : Number(targetRir);
   const n = Number.isFinite(raw) ? raw : 2;
-  return n > 0 ? `Hard = fewer than ${n} left · Easy = ${n + 2}+ left` : `Hard = a grind or missed reps · Easy = ${n + 2}+ left`;
+  const easy = Math.max(n + 2, 4);
+  if (n >= 2) return `Hard = fewer than 2 left · Easy = ${easy}+ left`;
+  return n > 0 ? `Hard = no reps left · Easy = ${easy}+ left` : `Hard = a grind or missed reps · Easy = ${easy}+ left`;
 }
 
 /** Short chip label for a feedback value ("Hard"), or "". */

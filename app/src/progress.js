@@ -6,7 +6,7 @@
 // Decision rules and sources: docs/research/08-adaptive-planning.md.
 
 import {
-  adherence, daysBetween, exerciseStats, exposures, formatPace, nextTarget, paceSecPerKm, runningLoad, todayISO, weekStartOf,
+  adherence, daysBetween, exerciseStats, exposures, formatPace, nextTarget, paceSecPerKm, rirAims, runningLoad, todayISO, weekStartOf,
 } from "./core.js";
 import { normalizePlanBlock } from "./prompts/plan.js";
 
@@ -456,9 +456,10 @@ function conditioningDecision(cond, weekAct) {
  * @param {number} [args.weeks=2] look-back window for per-exercise rows and trends
  * @param {string} [args.planWeekStart] Sunday of the plan being written (default: as brain.planWeekStart: this week, or
  *   next week when the latest plan already covers this week); dates the event timeline
- * @returns {object} ≤ DIGEST_MAX_BYTES of JSON: { v, asOf, basis, week, block, event, signals, deloadDue, strength, run,
- *   conditioning, pain, wellness, adjustments, baselines }. block = { week, phase, weeksSinceDeload, deloadDue } for the
- *   plan being written (Plan.block defaults to { week, phase }).
+ * @returns {object} ≤ DIGEST_MAX_BYTES of JSON: { v, asOf, basis, week, block, rirAim, event, signals, deloadDue, strength,
+ *   run, conditioning, pain, wellness, adjustments, baselines }. block = { week, phase, weeksSinceDeload, deloadDue } for
+ *   the plan being written (Plan.block defaults to { week, phase }); rirAim = core.rirAims for that week
+ *   ({ main, compound, isolation, power }; 3 everywhere in a calibration or return week).
  */
 export function progressionDigest({ sessions = [], plans = [], wellness = [], profile = {}, today, weeks = 2, planWeekStart } = {}) {
   const t = typeof today === "string" && /^\d{4}-\d{2}-\d{2}$/.test(today) ? today : todayISO();
@@ -492,11 +493,11 @@ export function progressionDigest({ sessions = [], plans = [], wellness = [], pr
   let weekAct, weekWhy;
   if (!hasHistory) { weekAct = "calibrate"; weekWhy = "no logged sessions: calibration week from profile baselines"; }
   else if (severe || signals.length >= R.fatigueSignalsDeload || (deloadDue && signals.length >= 1)) {
-    weekAct = "deload"; weekWhy = `${signals.join("; ")}${deloadDue ? "; deload due" : ""}: ~50% sets, RIR 3-4, loads −10-20%`;
+    weekAct = "deload"; weekWhy = `${signals.join("; ")}${deloadDue ? "; deload due" : ""}: ~50% sets, RIR 4, loads same or −10%`;
   } else if (week.daysSinceLast != null && week.daysSinceLast >= R.gapReturnDays) {
     weekAct = "return"; weekWhy = `${week.daysSinceLast} days since last session: −30% volume, loads per targets`;
   } else if (deloadDue && !noviceExempt && !raceWeek) {
-    weekAct = "deload"; weekWhy = `${weeksSinceDeload} build weeks since the last deload: planned deload, ~50% sets, last week's loads at RIR 3-4`;
+    weekAct = "deload"; weekWhy = `${weeksSinceDeload} build weeks since the last deload: planned deload, ~50% sets, last week's loads at RIR 4`;
   } else if (week.pct != null && week.pct < R.completeRepeatPct) {
     const sick = (week.missedWhy?.sick ?? 0) + (week.missedWhy?.pain ?? 0) > 0;
     weekAct = sick ? "reduce_volume" : "repeat";
@@ -511,7 +512,7 @@ export function progressionDigest({ sessions = [], plans = [], wellness = [], pr
   const adjustments = [{ scope: "week", act: weekAct, why: weekWhy }];
   for (const row of strengthRows) {
     let d = row._decision;
-    if (weekAct === "deload" && RANK[d.act] < RANK.deload && d.act !== "calibrate") d = { act: "deload", kg: null, why: "deload week: RIR 3-4, ~50% sets" };
+    if (weekAct === "deload" && RANK[d.act] < RANK.deload && d.act !== "calibrate") d = { act: "deload", kg: null, why: "deload week: RIR 4 (isolation 3), ~50% sets" };
     else if (["reduce_volume", "return"].includes(weekAct) && d.act === "progress") d = { ...d, act: "hold", why: `${d.why}; week is ${weekAct.replace("_", " ")}: hold` };
     else if (weekAct === "hold" && d.act === "progress" && signals.some((s) => /readiness|HRV|RPE/.test(s))) d = { ...d, act: "hold", why: `${d.why}; low recovery: hold` };
     adjustments.push({ scope: "strength", id: row.id, act: d.act, ...(d.kg != null ? { kg: d.kg } : {}), ...(row.next?.reps && d.act !== "swap" ? { reps: row.next.reps } : {}), why: clipS(d.why, 90) });
@@ -538,10 +539,14 @@ export function progressionDigest({ sessions = [], plans = [], wellness = [], pr
   const phase = weekAct === "deload" ? "deload" : weekAct === "return" ? "return"
     : event?.stage === "race week" ? "race" : event?.stage === "taper" ? "taper" : "build";
   const block = { week: phase === "return" ? 1 : weeksSinceDeload + 1, phase, weeksSinceDeload, deloadDue };
+  // 2026-12 (docs/research/20): this week's RIR aim per category (PLAN_RULES §3.1); calibration (no history) and
+  // return weeks: 3 everywhere
+  const rirAim = rirAims(!hasHistory ? { phase: "calibrate" } : block);
   const digest = {
     v: 1, asOf: t, basis: hasHistory ? "history" : "profile",
     week: { ...week, ...(ad4?.pct != null ? { adherence4wPct: ad4.pct } : {}), thisWeekStart: weekStartOf(t) },
     block,
+    rirAim,
     ...(event ? { event } : {}),
     ...(signals.length ? { signals } : {}),
     ...(deloadDue ? { deloadDue: true } : {}),

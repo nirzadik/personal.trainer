@@ -43,7 +43,7 @@ date,session,exercise,set,type,load,unit,reps,rir,notes
 | `type` | `warmup` (excluded from volume and e1RM), `work`, `top`, `backoff`, `amrap`, `drop` |
 | `load` | A number, or `bw` / `bw+10` / `bw-20` (assisted). e1RM is computed only for numeric loads |
 | `reps` | Reps, or the amount for exercises that are not counted in reps: seconds with an `s` suffix (`40s`) for carries, planks, holds and hangs; metres with an `m` suffix (`20m`) for sleds, crawls, handstand walks and sprints. Suffixed sets never get an e1RM but still count as hard sets. A bare number on a hold (older logs) is read as reps |
-| `rir` | Reps in reserve, 0-5. RPE ≈ 10 − RIR. The user does not report it: leave it empty (read as the plan's aim, RIR 2) or let `log --target-rir N --feel easy|fine|hard` fill it (aim, hard −1, easy +2; the note says so). Only a stated RIR ("last set RIR 0") is written as `@RIR` |
+| `rir` | Reps in reserve, 0-5. RPE ≈ 10 − RIR. The user does not report it: leave it empty (read as the plan's aim, RIR 2) or let `log --target-rir N --feel easy|fine|hard` fill it (the aim; hard → min(aim − 1, 1), easy → max(aim + 2, 4); the note says so). Only a stated RIR ("last set RIR 0") is written as `@RIR` |
 | `notes` | Free text. For DB / KB work say how many implements (`2 DB`, `1 KB`) and, for per-side exercises, `each leg` / `each arm` / `each side` |
 
 **Sides and implement count** (see `exercise-library.md` §1, "Sides, implement count and loadability"):
@@ -83,7 +83,7 @@ Separate multiple muscles with semicolons. This file overrides the built-in map.
 ## decisions.md entry
 ```
 ## 2026-11-04: Bench: hold load, deload next week
-- What: Bench stays at 82.5 kg; week 5 becomes a deload (sets −50%, RIR 3-4).
+- What: Bench stays at 82.5 kg; week 5 becomes a deload (sets −50%, RIR 4).
 - Why: e1RM down 7% over 2 sessions at higher RPE; readiness 2/5; sleep ~6 h (check-in).
 - Watch: bench e1RM back to ≥115 by W6-D1; sleep ≥7 h.
 ```

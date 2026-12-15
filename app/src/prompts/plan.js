@@ -84,7 +84,7 @@ export const PLAN_EXAMPLE_FULL = Object.freeze({
         { kind: "strength", label: "", items: [
           { exerciseId: "back_squat", name: "Back Squat", sets: 4, reps: "5", durationSec: null, distanceM: null, targetRir: 2, loadKg: 102.5, restSec: 210, everySec: null, heavy: true, progression: "linear", incrementKg: 2.5, tempo: null, notes: "ramp: bar×8, 50%×5, 70%×3, 85%×1", alternatives: ["front_squat"], supersetGroup: null },
           { exerciseId: "romanian_deadlift", name: "Romanian Deadlift", sets: 3, reps: "8-10", durationSec: null, distanceM: null, targetRir: 2, loadKg: null, restSec: 120, everySec: null, heavy: false, progression: "double", incrementKg: 2.5, tempo: null, notes: "", alternatives: ["dumbbell_romanian_deadlift"], supersetGroup: null },
-          { exerciseId: "farmer_carry", name: "Farmer's Carry", sets: 3, reps: null, durationSec: 40, distanceM: null, targetRir: 2, loadKg: null, restSec: 90, everySec: null, heavy: false, progression: "double", incrementKg: 2, tempo: null, notes: "", alternatives: ["suitcase_carry"], supersetGroup: null },
+          { exerciseId: "farmer_carry", name: "Farmer's Carry", sets: 3, reps: null, durationSec: 40, distanceM: null, targetRir: null, loadKg: null, restSec: 90, everySec: null, heavy: false, progression: "double", incrementKg: 2, tempo: null, notes: "", alternatives: ["suitcase_carry"], supersetGroup: null },
         ] },
       ],
     },

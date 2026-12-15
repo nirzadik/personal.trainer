@@ -31,15 +31,16 @@ function logged(date, exerciseId, sets, { targetRir = 2, feedback = null, id } =
 const ITEM = { exerciseId: "bench_press", sets: 3, reps: "8-10", targetRir: 2, progression: "double", incrementKg: 2.5 };
 
 // ---------------------------------------------------------------- effectiveRir
-test("effectiveRir: logged RIR wins; else the aim (default 2), Hard → aim − 1, Easy → aim + 2, Fine / untagged → aim", () => {
+// 2026-12 (docs/research/20): Hard reads min(aim − 1, 1) and Easy max(aim + 2, 4) (was aim − 1 / aim + 2); see rir-sets-2026-12.test.mjs
+test("effectiveRir: logged RIR wins; else the aim (default 2), Hard → min(aim − 1, 1), Easy → max(aim + 2, 4), Fine / untagged → aim", () => {
   assert.equal(core.effectiveRir({ rir: 0 }, { targetRir: 3, feedback: "easy" }), 0, "a stored RIR always wins");
   assert.equal(core.effectiveRir({ rir: null }, { targetRir: 3 }), 3);
   assert.equal(core.effectiveRir({ rir: null }, { targetRir: 3, feedback: "fine" }), 3);
-  assert.equal(core.effectiveRir({ rir: null }, { targetRir: 3, feedback: "hard" }), 2);
+  assert.equal(core.effectiveRir({ rir: null }, { targetRir: 3, feedback: "hard" }), 1, "Hard ≈ 0-1 RIR, not 2 (Fine)");
   assert.equal(core.effectiveRir({ rir: null }, { targetRir: 2, feedback: "easy" }), 4);
   assert.equal(core.effectiveRir({ rir: null }, { targetRir: 0, feedback: "hard" }), 0, "never below 0");
   assert.equal(core.effectiveRir({ rir: null }, {}), 2, "no aim anywhere: RIR 2");
-  assert.equal(core.effectiveRir({ rir: null }, { feedback: "tough" }, 3), 2, "the plan item's aim as fallback; synonyms map");
+  assert.equal(core.effectiveRir({ rir: null }, { feedback: "tough" }, 3), 1, "the plan item's aim as fallback; synonyms map");
   assert.equal(core.effectiveRir({ rir: "" }, { targetRir: "1-2" }), 1, "a range aim reads as its low end");
   assert.deepEqual(core.rirInfo({ rir: null }, { targetRir: 2, feedback: "hard" }), { rir: 1, source: "hard" });
   assert.deepEqual(core.rirInfo({ rir: 1 }, null), { rir: 1, source: "logged" });
@@ -213,7 +214,7 @@ test("UI text: one aim line per exercise and a key for the Easy / Fine / Hard ta
   assert.equal(aimText(2), "Aim: RIR 2 · 2 reps left in the tank");
   assert.equal(aimText(1), "Aim: RIR 1 · 1 rep left in the tank");
   assert.equal(aimText(null), "");
-  assert.match(aimText(2, "time"), /^Aim: RIR 2 · /);
+  assert.equal(aimText(2, "time"), "Aim: end 3-5 s before form breaks", "2026-12: holds and carries have no RIR");
   assert.equal(feelHint(2), "Hard = fewer than 2 left · Easy = 4+ left");
   assert.equal(feelHint(null), feelHint(2));
 });

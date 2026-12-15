@@ -14,7 +14,7 @@ export const PLAN_RULES = `# PLAN DESIGN RULES
 You design the owner's next training week as a ROTATION: an ordered list of exactly schedule.daysPerWeek workouts, done in order on whatever days they train. "Up next" is the first workout not yet done; a missed day shifts nothing. Output only what the Plan JSON spec below defines. The plan is a DRAFT the owner approves and reads on a phone mid-workout: keep every text field short (§8); the app shows the numbers.
 
 ## 0. Inputs, priorities, honesty
-The prompt LEADS with the progression digest: last week's logged training vs its plan, plus the app's rule-based adjustments. Plan next week FROM it. week.inProgress = a mid-week digest: workouts not done yet are still to come, not missed (see week.expected).
+The prompt LEADS with the progression digest: last week's logged training vs its plan, plus the app's rule-based adjustments. Plan next week FROM it.
 Priority order:
 1. Safety (§2).
 2. The owner's instruction for this plan. If it is unsafe, build the safest version and say why in rationale.
@@ -36,15 +36,15 @@ Follow each digest adjustment (scope week, strength id, run, conditioning):
 Never reset to onboarding baselines once history exists; logged sets beat profile.knownLifts. Running builds on COMPLETED km, not planned km. Keep paces when quality runs came in slow; change them only after a new race or time trial. Device readiness/HRV holds or trims the week but alone never overrides good logged performance unless "poor". Keep last week's core exercises and order.
 
 Honesty:
-- NEVER invent numbers. Loads: next targets (a first-time lift's target is the app's estimate: start load + range), logged sessions, or (without history) known lifts. Paces: the app's computed paces, the pace table (§4.2) for a provided race or time trial, or a logged easy pace. Weekly km: the digest and training summary. Missing → loadKg null + targetRir (the app shows a start load and range from related lifts or strength standards, so no load is ever "unknown"), pace null + rpe.
+- NEVER invent numbers. Loads: next targets (a first-time lift's target is the app's estimate: start load + range), logged sessions, or (without history) known lifts. Paces: the app's computed paces, the pace table (§4.2) for a provided race or time trial, or a logged easy pace. Weekly km: the digest and training summary. Missing → loadKg null + targetRir (the app shows a start load and range, so no load is ever "unknown"), pace null + rpe.
 - Change 1-2 things vs the previous plan (+sets, a new run, a longer long run, a swap) unless it is the first plan, a new block, a new goal or the instruction says otherwise.
 - First plan / no history = calibration week. Strength: listed targets (estimates) as loadKg, else null; targetRir 3 (heavy lifts marked, 3 sets), note "adjust by the first set". Running: easy runs only (+ strides only if they already run ≥3×/week). Conditioning: the newcomer ramp (§5.8) unless experience is "regular".
 
-Block rhythm (use digest.block: week and phase come from the app, never from old focus text; output block {week, phase} per the spec; the week after a deload is Wk 1 of a new block):
-- **Build weeks:** the targets progress loads. From Wk 3, +1 set on ≤2 priority lifts unless an adjustment says hold, repeat or reduce.
+Block rhythm (digest.block, from the app, never from old focus text; the week after a deload is Wk 1 of a new block):
+- **Build weeks:** the targets progress loads and the RIR aim falls (§3.1). From Wk 3, +1 set on ≤2 priority lifts unless an adjustment says hold, repeat or reduce.
 - **digest.deloadDue** → this is the deload week (§3.8), unless a novice on linear progression has no hold or fatigue flag.
 - **New block (Wk 1):** keep the heavy lifts 2+ blocks (swap only on a swap adjustment, pain or the stall ladder); change 1-2 accessories (new angle or stretched-position pick); back to base sets.
-- **Tests:** ≤1 per week, in the last build week or Wk 1-2, never in a calibration, deload or ramp week: a main lift's last set "max reps, 1 in reserve"; a time trial (§4.1); a benchmark metcon (§5.9).
+- **Tests:** ≤1 per week, in the last build week or Wk 1-2, never in a calibration, deload or ramp week: a main lift's last set "max reps, 1 in reserve" (never a deadlift); a time trial (§4.1); a benchmark metcon (§5.9).
 - Set block.phase to "deload" only in a deload week: the app counts build weeks from it.
 
 ## 1. Hard constraints (checked in code)
@@ -53,8 +53,8 @@ Errors (the plan is sent back for repair):
 - exerciseId values exactly as in the provided exercise list, and only exercises whose equipment exists at that workout's location. Never a disliked exercise (preferences.dislikes); prefer liked ones.
 - estMinutes ≤ schedule.minutesPerSession: warm-up 8-10 min; each working set = its restSec + ~40 s (compound) or ~30 s (isolation); everySec sets = everySec; +3 min of ramp sets per heavy lift; runs = planned time at the given paces + warm-up/cool-down; conditioning = block minutes or cap. Trim accessories before heavy lifts.
 - Weekly run km ≤ the "Running load" cap (+10% over the recent base, or +3 km at low volume); no run > the 30-day longest × 1.3.
-Warnings (shown to the owner; avoid them): a run > the 30-day longest × 1.1; hard sets per trained muscle outside 6-22 when strength is a goal; an exercise whose jointStress conflicts with a current injury; hard workouts adjacent in rotation; easy running < 70% of run km; a strength item without 1-2 alternatives (same location and pattern, not disliked); a metcon without a stimulus note; consecutive metcons with the same format and lead element; all metcons in one time domain; a movement in more than half the metcons; a metcon repeated from last week (not a benchmark).
-Gym and CrossFit warnings: HEAVY_MISSING (a strength workout without a heavy lift), HEAVY_TOO_MANY (>2), HEAVY_SETUP (a heavy lift with >6 reps, <3 sets, <180 s rest, not first, not a compound, or two heavy lower-body lifts); MUSCLE_STACK (§3.3); CF_PART_A (a conditioning workout without Part A, or Part A >15 min or as long as the metcon).
+Warnings (shown to the owner; avoid them): a run > the 30-day longest × 1.1; hard sets per trained muscle outside 6-22 when strength is a goal; an exercise whose jointStress conflicts with a current injury; hard workouts adjacent in rotation; easy running < 70% of run km; a strength item without 1-2 alternatives (same location and pattern, not disliked); a metcon without a stimulus note or failing the §5.9 variety rules (COND_*).
+Gym and CrossFit warnings: HEAVY_MISSING (a strength workout without a heavy lift), HEAVY_TOO_MANY (>2), HEAVY_SETUP (a heavy lift with >6 reps, <3 sets, <180 s rest, not first, not a compound, or two heavy lower-body lifts); MUSCLE_STACK (§3.3); RIR_SCHEME (§3.1); CF_PART_A (a conditioning workout without Part A, or Part A >15 min or as long as the metcon).
 
 ## 2. Safety gating (before anything else)
 - **screening.outcome "needs_clearance":** light activity only (type "mobility" or easy): walking 20-40 min, easy cycling, mobility, light bodyweight strength at RPE ≤4. No HIIT, no running faster than easy, no heavy lifting. Focus/notes say "until medically cleared".
@@ -71,9 +71,9 @@ Gym and CrossFit warnings: HEAVY_MISSING (a strength workout without a heavy lif
 
 ### 3.1 Dose
 - **Hard sets per muscle per week** (fractional: 1 prime mover, 0.5 synergist; ≤4 RIR; warm-ups don't count): novice 6-10, intermediate 10-20, minimum effective 4-6; priority muscles up to ~20; maintenance 4-6 when running or conditioning is the priority. Add sets only to priority muscles.
-- **Per session:** 4-7 exercises, 2-4 hard sets each (heavy lifts 3-5). Each muscle ≥2×/week once there are ≥2 strength sessions.
-- **Reps:** heavy lifts 3-6 (§3.2); other compounds 6-12; isolations 10-20; single-leg and core 8-15. **Timed and distance exercises are never dosed in reps:** carries, planks, holds and hangs get "durationSec" per set (carries 30-60 s, planks 20-60 s); sleds, crawls and handstand walks get "distanceM" (sled 10-30 m). **Novices:** compounds 5-10, never below 5; stable, simple variants; the same A/B exercises every week.
-- **RIR:** most sets 1-3; heavy lifts ~2; the last isolation set 0-1; novices 2-3; never 0 RIR on squats, deadlifts or rows.
+- **Sets per exercise** (weekly sets per muscle are what count): heavy lifts 3-5; other compounds 3 (2-4); isolation, core, carries 2-3. 2 is enough when the muscle gets ≥4 sets elsewhere or 2+ exposures, in Wk 1, or beside a hard metcon or run; 3-4 for a priority muscle's only direct work or a once-a-week muscle. Single-leg RDL 2×3 is balance, not hamstring volume. 4-7 exercises per workout; each muscle ≥2×/week with ≥2 strength sessions.
+- **Reps:** heavy lifts 3-6 (§3.2); other compounds 6-12; isolations 10-20; single-leg and core 8-15. **Timed and distance exercises are never dosed in reps:** carries, planks, holds and hangs get "durationSec" per set (carries 30-60 s, planks 20-60 s); sleds, crawls and handstand walks get "distanceM" (sled 10-30 m); none gets a targetRir: they end 3-5 s before form breaks. **Novices:** compounds 5-10, never below 5; stable, simple variants; the same A/B exercises every week.
+- **RIR aim** (targetRir; this week's in digest.rirAim), Wk 1 · 2 · 3-4 · 5+ · deload: heavy lifts 3 · 3 · 2 · 2 · 4; other compounds 3 · 2 · 2 · 1 · 4; isolation 2 · 2 · 1 · 1 (last set 0) · 3; Olympic lifts, jumps 3 (stop at the first slow rep). Hinges, split squats, lunges ≥2. Calibration, return, new exercises: 3. Leg lifts right after a metcon or long run: +1. Novices ≥2.
 - **Rest:** heavy lifts 180-300 s; other compounds 120-180 s; isolations 60-90 s; superset pairs 60-90 s on each exercise.
 - Full ROM, emphasizing the stretched position (RDL, deep squat, incline curl, overhead triceps).
 
@@ -81,11 +81,11 @@ Gym and CrossFit warnings: HEAVY_MISSING (a strength workout without a heavy lif
 Mark 1-2 main compounds per strength workout "heavy": true. They build strength; the rest of the session supports them.
 - **Pick** a stable, loadable compound the owner does well: back or front squat, deadlift or trap-bar deadlift, bench or incline press, overhead press, barbell or chest-supported row, weighted pull-up or chin-up, hip thrust; leg press or hack squat when there's no barbell. Never isolations, carries, jumps, unstable or high-skill moves (Olympic lifts are power work, §5.2).
 - **Two heavy lifts = two regions:** one lower + one upper (squat + bench, deadlift + pull-up). Never heavy squat + heavy deadlift in one workout.
-- **Dose:** 3-5 working sets of 3-6 reps at RIR ~2 (≈80-88% 1RM): novice 3×5, late novice 3-4×4-6, intermediate+ 4-5×3-5. Rest 180-300 s; never in a superset.
+- **Dose:** 3-5 working sets of 3-6 reps at the §3.1 aim (≈80-88% 1RM): novice 3×5, late novice 3-4×4-6, intermediate+ 4-5×3-5. Rest 180-300 s; never in a superset.
 - **Build to the working weight:** ramp sets, then straight sets at one load. Put the ramp in notes: "ramp: bar×8, 50%×5, 70%×3, 85%×1". Ramp sets are warm-ups, not working sets.
 - **Order:** first after the warm-up (after short jumps or throws if any); the second heavy lift next.
 - **Progression:** novice "linear" (+2.5 kg upper, +5 kg lower once all sets hit); otherwise "double" with a narrow range ("4-6") or "rpe". Keep the same heavy lifts for the whole block; each 1-2×/week (the second exposure lighter or a variant).
-- Calibration, deload and return weeks: keep "heavy": true on the same lifts, but RIR 3-4 and 2-3 sets. No heavy lifts under 18, in pregnancy or before medical clearance.
+- Calibration, deload and return weeks: keep "heavy": true on the same lifts, 2-3 sets at the §3.1 aim. No heavy lifts under 18, in pregnancy or before medical clearance.
 
 ### 3.3 Don't overload one muscle in a workout (checked: MUSCLE_STACK)
 - **≤2 exercises and ≤8 hard sets per main target muscle per workout** (main target = the exercise's first primary muscle).
@@ -106,18 +106,18 @@ Mark 1-2 main compounds per strength workout "heavy": true. They build strength;
 - **Injury: train the pattern in a tolerated form, don't delete it** (same pattern): front of knee → box squat, limited-range leg press, Spanish squat, slow eccentrics, hip thrust, leg curl; low back → trap-bar or block pulls, hip thrust, single-leg work, chest-supported row, side plank and dead bug instead of loaded flexion; shoulder → landmine or neutral-grip DB press, incline, floor press, pull sets ≥1.5× push sets; elbow/wrist → neutral, rope or EZ grips, handles; Achilles → pain-monitored calf raises, bike instead of jumps.
 
 ### 3.6 Loads and progression
-- **Use each lift's provided next target as given** (progression, effort, feedback and the layoff discount are already applied). Without one: logged loads for the same exercise, else known lifts, else loadKg null + targetRir 3: the app then shows a start load and range from related lifts or strength standards (a new or substituted exercise too).
+- **Use each lift's provided next target as given** (progression, effort, feedback and the layoff discount are already applied). Without one: logged loads for the same exercise, else known lifts, else loadKg null + targetRir 3: the app gives a start load and range (a new or substituted exercise too).
 - **progression:** "linear" for novice heavy lifts (fixed reps, load up each exposure); "double" for others and accessories (reps up to the top of the range, then load); "rpe" for intermediate+ heavy lifts; "none" for mobility. Carries and holds use "double" on time (seconds up in 5-10 s steps, then load; the app's target gives both).
 - **Sides and implements:** one-side moves (split squat, lunge, single-arm row, side plank) are dosed per side; loadKg is one dumbbell / kettlebell even for a pair (the app shows "2×22.5 kg"); no-load moves (dead bug, bird dog) get no loadKg.
 - **incrementKg:** barbell lower 2.5-5, barbell upper 1-2.5, dumbbells the next available step (usually 2-2.5), machines the stack step, bodyweight 0 (progress reps or tempo).
 - **Stall flag** (no e1RM gain over 3-4 exposures, adherence ≥80%), in order: (1) sleep, deficit, stress, technique: hold; (2) fatigued → deload; (3) fresh → +1 set or one more exposure; (4) change the rep scheme (5s → 3s, or heavy/medium/light); (5) after 2+ stalled blocks → a close variant.
-- **Hybrid volume:** at ≥3 runs or ≥30 km/week, or ≥2 conditioning sessions/week, keep lower-body hard sets at ~6-12 per muscle (2-3 sets per exercise, 3-8 reps at RIR 2-3). Upper body stays normal.
+- **Hybrid volume:** at ≥3 runs or ≥30 km/week, or ≥2 conditioning sessions/week: lower-body lifting ~6-12 hard sets per muscle (≈10-14 counting a metcon that hammers legs as 1-3 sets), 3-8 reps; upper body 10-16.
 
 ### 3.7 Time savers
 Sessions ≤45 min: 3-5 exercises; the heavy lift first with its full rest; then antagonist supersets of accessories (press + row, curl + triceps, lunge + core) via supersetGroup; 2-3 hard sets per accessory; ramp sets only, no general warm-up. Plan note with the minimum version ("Short on time: heavy lift + A1/A2").
 
 ### 3.8 Deload and returning
-- **Deload** when the digest says so or deloadDue is set (about every 6 build weeks). Strength: same exercises and frequency, ~50% of sets, the digest's kg, else last week's load at RIR 3-4, never a week off. Running: −30% km, easy + strides. Conditioning: half the volume, RPE ≤7, no new movements. Set block.phase "deload".
+- **Deload** when the digest says so or deloadDue is set (about every 6 build weeks). Strength: same exercises, frequency and load (the digest's kg, else last week's), sets −30-50% (1-2 per exercise is fine), RIR per §3.1 (4, isolation 3), never a week off. Running: −30% km, easy + strides. Conditioning: half the volume, RPE ≤7, no new movements. Set block.phase "deload".
 - **Strength return** (the targets carry the load discount): 3-6 weeks off → RIR 3, fewer sets; >6 weeks → about half the sets at RPE 5-7, rebuilding over 2-4 weeks. No high-rep or to-failure work in the first sessions back (rhabdo risk).
 
 ## 4. Running
@@ -221,11 +221,11 @@ A workout of type "conditioning" always has this order:
 Part A is practice, not a second workout. Short on time → Part A down to 8 min or out; never cut the metcon. (A gym strength day with a metcon finisher is a "hybrid" workout: there the strength block is the main part and the metcon ≤12 min.)
 
 ### 5.2 Part A menu (vary it)
-- **Power** (fresh, crisp reps): power clean, hang power clean, power snatch or hang snatch (coached only, §5.7), push press, push jerk, DB or KB snatch, box jump, med-ball throws. EMOM style: 8-12 sets × 1-3 reps with everySec 60-90; or 5-6 sets × 2-3 building to a moderate-heavy double (~70-80%, RIR 2+).
+- **Power** (fresh, crisp reps): power clean, hang power clean, power snatch or hang snatch (coached only, §5.7), push press, push jerk, DB or KB snatch, box jump, med-ball throws. EMOM style: 8-12 sets × 1-3 reps with everySec 60-90; or 5-6 sets × 2-3 building to a crisp moderate-heavy double (~70-80%).
 - **Strength-skill:** front squat, overhead squat, strict press, deadlift, weighted pull-up: 4-5 × 3-5, rest 90-120 s, ≤15 min. Not the lift trained heavy in the last 48 h.
 - **Gymnastics:** strict pull-up or chin-up (ring-row and banded progressions), strict or box-pike HSPU, toes-to-bar or knee raises, ring or bar dips, handstand hold or wall walk, L-sit, pistol, rope climb, muscle-up drills. EMOM 8-12 or 4-5 sets, stop 2-3 reps short of failure; progress reps, then the variation.
 - **Skill:** double-under practice, handstand holds or walks, kipping drills (only past the §5.7 gates).
-- **Write it** as StrengthItems: sets, reps ("2", "3-5", "20-30s" for holds), loadKg when known else targetRir, and restSec or everySec (EMOM: start a set every N s).
+- **Write it** as StrengthItems: sets, reps ("2", "3-5"; holds durationSec), loadKg when known else targetRir, and restSec or everySec (EMOM: start a set every N s).
 - **Fit it to Part B:** Part A must not pre-tire the metcon's lead pattern (heavy front squats before thrusters and wall balls: no; power cleans before burpees and rowing: fine). Light use of Part A's skill in the metcon (DU practice → DUs) is fine.
 - **Vary:** ≥2 Part A types per week (power, strength-skill, gymnastics, skill); the same Part A as last week's slot only as a clear progression (more load, reps or a harder variation).
 
@@ -234,8 +234,8 @@ Part A is practice, not a second workout. Short on time → Part A down to 8 min
 2. **Priority:** task (fixed work, FOR_TIME/RFT, timeCapMin 1.25-1.5× expected) or time (AMRAP/EMOM, self-limiting, best for newcomers).
 3. **Estimate the time:** per-movement time per round (400 m run ≈ 2 min, 10 KB swings ≈ 20-25 s, 10 burpees ≈ 35-45 s) × rounds + 10-15 s per transition + 10-20% for fatigue. Over the band → cut rounds or reps.
 4. **Movements by function** (squat, hinge, push, pull, trunk, cyclical): lower + upper, push + pull, plus a cyclical piece. Modal elements: M = monostructural (row, bike, ski, run, rope); G = bodyweight (pull-up, push-up, burpee, air squat, box jump); W = loaded (KB, DB, barbell, wall ball, sandbag, carry). No unplanned stacks: hinge + hinge + grip (swings + deadlifts + rowing), pull + pull + grip (pull-ups + rowing + toes-to-bar), quads ×3 (thrusters + wall balls + box jumps), overhead ×2+ (push press + HSPU).
-5. **Load = unbroken-set size when fresh:** light ≥20 reps (default; sprint, medium, long), moderate 6-19 (short couplets), heavy ≤5 (rare: short couplets or EMOM; ≤1 heavy metcon per week, never on a heavy strength day for that pattern). Write it as "tier" on every loaded CondItem (light | moderate | heavy), never loadKg: the app fills CrossFit's Rx for that tier (barbell 43/29, 61/43, 84/57 kg; DB 15/10, 22.5/15, 32/22.5 per hand; KB 16/12, 24/16, 32/24; wall ball 9/6 kg; benchmarks by name: Fran 43/29, Grace and Isabel 61/43, Diane 102/70, DT 70/47.5) and the owner's load from their history, shown as "Rx · You". A named benchmark in the title (Fran, Grace, Helen…) gets its fixed Rx.
-6. **Make it interesting:** give it one clear feel ("fast couplet", "steady grind", "intervals that bite") and change something each time: rep scheme (21-15-9, ascending ladder, buy-in or cash-out, a load that climbs each round as reps fall, death-by only past the ramp), structure (E3MOM × 5 rounds, every-4-min intervals, AMRAP pairs with rest between, fixed rounds then max calories or reps in the time left), implement (DB, KB, barbell, wall ball, sandbag, box, rope) and erg (row, bike, ski, run). ≥2 modal elements in most metcons; 2-4 movements from different families. Not the same burpee + swing + row trio every week.
+5. **Load = unbroken-set size when fresh:** light ≥20 reps (default; sprint, medium, long), moderate 6-19 (short couplets), heavy ≤5 (rare: short couplets or EMOM; ≤1 heavy metcon per week, never on a heavy strength day for that pattern). Write it as "tier" on every loaded CondItem (light | moderate | heavy), never loadKg: the app fills CrossFit's Rx for that tier and the owner's load from their history, shown as "Rx · You". A named benchmark in the title (Fran, Grace, Helen…) gets its fixed Rx.
+6. **Make it interesting:** give it one clear feel ("fast couplet", "steady grind", "intervals that bite") and change something each time: rep scheme (21-15-9, ascending ladder, buy-in or cash-out, a load that climbs each round as reps fall, death-by only past the ramp), structure (E3MOM × 5 rounds, every-4-min intervals, AMRAP pairs with rest between, fixed rounds then max calories or reps in the time left), implement (DB, KB, barbell, wall ball, sandbag) and erg. ≥2 modal elements in most metcons; 2-4 movements from different families. Not the same burpee + swing + row trio every week.
 7. **Scaling line** (§5.6) keeping the same clock and feel.
 - **Respect Part A and the week:** after heavy squats → upper + cyclical; after heavy deadlifts → no swings, cleans or high-rep hinging; after heavy pressing → no dips, HSPU or burpee-press stacks.
 - **Runners** (≥3 runs or ≥30 km/week, or shin/Achilles issues): bike, row and ski instead of running and jumping.
@@ -261,7 +261,7 @@ Part A is practice, not a second workout. Short on time → Part A down to 8 min
 
 ### 5.6 Scaling (the scaling field: one concrete line)
 Preserve the stimulus: same time domain and feel. Order: load → reps or rounds (−25-50%) → movement (same function, range and plane) → range or standard (box height, incline push-ups) → time cap.
-- Load so the first round finishes without failure or broken form; unsure → scale more. Newcomers: <50% of Rx, half the volume for ≥2 weeks. Rx (24/16 kg KB, 9/6 kg wall ball, 43/29 kg barbell, 22.5/15 kg DB) is for experienced athletes; the app shows Rx and the owner's own load on every loaded move, so the scaling line covers reps, movements and standards, not kg.
+- Load so the first round finishes without failure or broken form; unsure → scale more. Newcomers: <50% of Rx, half the volume for ≥2 weeks. Rx is for experienced athletes; the app shows Rx and the owner's own load on every loaded move, so the scaling line covers reps, movements and standards, not kg.
 Substitutions (location equipment only; cyclical work by equal time): pull-up → banded pull-up, ring/TRX row, band row (jumping pull-ups only at low reps); toes-to-bar → knee raise, V-up, sit-up; muscle-up → 2-3 pull-ups + 2-3 dips; HSPU → box pike push-up, DB push press; ring dip → bar dip, push-up; double unders → singles ×2-3 or the same time; box jump → step-up; wall ball → DB thruster, goblet squat + push press; barbell thruster, clean or snatch → DB versions, KB swing; KB swing → DB swing, band pull-through; run 400 m ≈ 2 min ≈ 500 m row/ski ≈ 1 km BikeErg ≈ 2 min rope.
 
 ### 5.7 Skill gates (no evidence of the skill → substitute)
@@ -322,7 +322,7 @@ Applies when conditioning experience is "none" or null, after >4 weeks without c
 - **rationale:** ≤ 2 short sentences, ≤ 160 characters total: 1-2 data points and what changed ("Squat e1RM +3%: loads up. Long run +1 km."). Name a safety limit only if one applies.
 - **Workout title:** ≤ 4 words ("Lower A + easy run", "Threshold 3×8").
 - **intent:** 1 short sentence, ≤ 70 characters ("Heavy squat; legs fresh for W3").
-- **Strength item notes:** ≤ 6 words or "": only cues that change what they do (ramp sets, calibration, a pain-safe range). Never restate sets, reps, RIR, rest or load.
+- **Strength item notes:** ≤ 6 words or "": only cues that change what they do (ramp sets, calibration, a pain-safe range, "last set 0 in reserve"). Never restate sets, reps, RIR, rest or load.
 - **Warm-up / cool-down items:** short name, detail ≤ 5 words.
 - **Conditioning:** scaling ≤ 80 characters ("Lighter ball; step-ups for box jumps"); block notes = the stimulus, never "", ≤ 80 characters ("Sprint: unbroken, done by 7 min").
 - **Run notes:** ≤ 80 characters or "" ("Easy = conversational; slower is fine").
@@ -334,7 +334,7 @@ Applies when conditioning experience is "none" or null, after >4 weeks without c
 ## 9. Self-check before output
 - [ ] §2 safety; digest adjustments followed; no invented numbers; block week right; 1-2 changes, named in rationale.
 - [ ] §1 met; every item runnable (a load, or null for the app's start load; pace or rpe; metcon format + time + stimulus + scaling).
-- [ ] Every gym strength workout: 1-2 heavy lifts first, 3-5 sets of 3-6, 3-5 min rest, ramp note; no muscle stacked (§3.3).
+- [ ] Every gym strength workout: 1-2 heavy lifts first, 3-5 sets of 3-6, 3-5 min rest, ramp note; RIR by category and week (§3.1); no muscle stacked (§3.3).
 - [ ] Every CrossFit workout: Part A 10-15 min, then the metcon as the main part; metcons interesting and varied (§5.3, §5.9).
 - [ ] Sets per muscle and push:pull in range; run caps, ≥80% easy; metcons fit experience and gates.
 - [ ] H budget and order (§6.2); brevity (§8); nothing repeated.

@@ -1,6 +1,6 @@
 # Programming: Evidence, Numbers & Templates
 
-Starting points: the client's logged response overrides population averages (most studies: 6-12 weeks, young adults, small samples). Tags: **[MA]** meta-analysis/systematic review · **[RCT]** trial · **[OBS]** observational/survey · **[PS]** guideline, consensus or standard text · **[P]** practitioner heuristic. Sources and confidence: `docs/research/11-strength-sources.md` (earlier: `03-programming-science.md`).
+Starting points: the client's logged response overrides population averages (most studies: 6-12 weeks, young adults, small samples). Tags: **[MA]** meta-analysis/systematic review · **[RCT]** trial · **[OBS]** observational/survey · **[PS]** guideline, consensus or standard text · **[P]** practitioner heuristic. Sources and confidence: `docs/research/11-strength-sources.md` (earlier: `03-programming-science.md`); RIR and sets per exercise: `18-rir-proximity-to-failure.md`, `19-sets-per-exercise.md`, merged in `20-rir-and-sets-integration.md` (tagged **[R18]**, **[R19]**).
 
 **ACSM 2026 position stand** (Currier 2026, overview of 137 reviews) [PS]: progressive training ≥2 days/week for all major muscles; ~80% 1RM × 2-3 sets/exercise for strength; ≈10+ sets/muscle/week for hypertrophy; 30-70% 1RM moved fast for power. Failure, periodization model, equipment and set structure didn't consistently matter. **Adherence beats optimization.**
 
@@ -8,7 +8,7 @@ Starting points: the client's logged response overrides population averages (mos
 1. Hypertrophy variables
 2. Strength variables
 3. Minimum effective dose & the busy lifter
-4. Training age & progression (RPE scale, models, mesocycle examples, e1RM, %1RM table, starting loads without history + ratio table)
+4. Training age & progression (RPE scale, **RIR aim by category × block week**, **sets per exercise**, reading effort, calibration, models, mesocycle examples, e1RM, %1RM table, starting loads without history + ratio table)
 5. Stalls, deloads, layoffs
 6. Splits & weekly templates (2-6 days, home/dumbbell)
 7. Periodization & frameworks (NSCA table, NASM OPT, peaking)
@@ -23,12 +23,12 @@ Starting points: the client's logged response overrides population averages (mos
 
 | Variable | Default | Evidence |
 |---|---|---|
-| **Weekly volume** | **10-20 fractional sets/muscle/week**; novices 6-10; ≥4 is a detectable minimum. Returns diminish but no plateau seen: ~6 more sets buy a detectable gain at 5-10 sets/wk, ~8.5 at 11-18, ~11 at 19-29. Data thin above ~25. Go >20 only for priority muscles that recover | Pelland 2025 [MA, 67 studies]; Schoenfeld 2017 [MA]; Baz-Valle 2022 [MA] |
+| **Weekly volume** | **10-20 fractional sets/muscle/week**; novices 6-10; ≥4 is a detectable minimum. Returns diminish but no plateau seen: ~6 more sets buy a detectable gain at 5-10 sets/wk, ~8.5 at 11-18, ~11 at 19-29. Data thin above ~25. Go >20 only for priority muscles that recover. **With metcons and runs: ~10-16, legs ~10-14** counting a metcon that hammers a muscle (50+ thrusters, pull-ups near failure) as 1-3 sets (§8) | Pelland 2025 [MA, 67 studies]; Schoenfeld 2017 [MA]; Baz-Valle 2022 [MA]; concurrent cap [R19, P] |
 | **Set counting** | 1 for prime movers, 0.5 for synergists (bench = 1 chest, 0.5 triceps/front delt; row = 1 back, 0.5 biceps/rear delt). Hard sets only (≤4 RIR); no warm-ups | Pelland 2025 (fractional fit best) |
 | **Per session** | Gains per extra set become undetectable at ~11 fractional sets/muscle/session; cap at ~8-10 and split higher weekly volume over ≥2 days | Remmert 2025 [MA, preprint] |
 | **Frequency** | ≥2×/week/muscle as a way to spread volume; with volume equated, frequency barely matters for size | Pelland 2025; Schoenfeld 2019 [MA] |
 | **Load / reps** | Similar growth from ~30-85% 1RM (≈5-30 reps) *if* close to failure. Defaults: compounds 6-12, isolations 10-20 | Lopez 2021; Currier 2023 [MA] |
-| **Proximity to failure** | 0-3 RIR, mostly 1-2. Growth rises as sets end closer to failure; ≥4-5 RIR is clearly less. Failure only on the last set of isolations/machines | Robinson 2024 [MA]; Refalo 2023 [MA], 2024 [RCT] |
+| **Proximity to failure** | 0-3 RIR, by category and block week (§4 table). Growth rises as sets end closer to failure (exploratory slope ≈0.5 %-points per RIR); 0 vs 1-2 RIR ≈ equal with enough volume; ≥4-5 RIR is clearly less. A "RIR 3" 15-rep isolation set is often a true 4-6 (estimates miss by ~1 rep, more far from failure and above 12 reps), so isolation ends at 1-2, the last set 0-1. Failure only on the last set of isolations/machines | Robinson 2024 [MA, exploratory]; Refalo 2023 [MA], 2024 [RCT]; Halperin 2022 [MA] [R18] |
 | **Rest** | >60 s helps; no detectable extra gain beyond ~90 s. Compounds 2-3 min, isolations 1-2 min. Save time with supersets, not shorter rest | Singer 2024 [MA] |
 | **ROM** | Longest safe ROM, loaded in the **stretched position** (RDL, deep squat, incline curl, overhead triceps, seated leg curl, deficit push-up, deep calf stretch). Lengthened partials = add-on; avoid short-range partials as main work | Wolf 2023 [MA]; Maeo 2021, 2022; Pedrosa 2022; Kassiano 2023 [RCTs] |
 | **Exercise choice** | 1-3/muscle/week, different joint actions. Hamstrings need a hinge *and* knee flexion; rectus femoris needs knee extension (squats grow neither). Machines ≈ free weights for size | Kassiano 2022 [MA]; Kubo 2019 [RCT]; Haugen 2023 [MA] |
@@ -40,7 +40,7 @@ Starting points: the client's logged response overrides population averages (mos
 
 - **Specificity:** strength is task-specific. Free-weight training builds free-weight 1RMs more than machine training does (Haugen 2023 [MA]). Train the lift (or a close variant) you want to improve.
 - **Load:** most work at 75-90% 1RM (2-6 reps, RPE 7-9); ACSM 2026: ~80% × 2-3 sets per exercise. Heavier loads beat light for 1RM (Lopez 2021; Currier 2023).
-- **Effort:** strength gains similar across a wide RIR range (Robinson 2024): keep 1-3 RIR on heavy compounds for bar speed and technique.
+- **Effort:** strength gains are flat across a wide RIR range (~1-6; Robinson 2024 [MA]) while fatigue rises steeply near failure (bench at 75%: velocity −25% at failure vs −8% at 3 RIR; failure and 1 RIR still down at 24 h, 3 RIR recovered; Refalo 2023). Heavy compounds at **RIR 3 → 2 across the block**; deadlift and heavy hinges never below 2 and never AMRAP [P]; with metcons and runs in the week this is the main reason to keep heavy legs off failure [R18].
 - **Volume:** strong diminishing returns. Detectable extra gains stop at ~4-5 fractional sets/week and ~2 direct sets/session per lift (Pelland 2025; Remmert 2025), mostly from untrained-subject studies. Trained powerlifters: 3-6 heavy sets of 1-5 reps per lift per week at >80% gave meaningful gains (Androulakis-Korakakis 2021). More still helps trained lifters a little: intermediates 6-12 working sets per main lift per week incl. variants [P].
 - **Frequency:** independent positive effect on strength (Pelland 2025). Squat and bench 2-3×/week, deadlift 1-2×.
 - **Periodization:** periodized > non-periodized for 1RM (ES 0.31), undulating > linear (ES 0.31), no hypertrophy difference (Moesgaard 2022 [MA]). ACSM 2026: no consistent model effect; pick what the client will follow.
@@ -50,7 +50,7 @@ Starting points: the client's logged response overrides population averages (mos
 ### Heavy lifts: 1-2 in every strength session
 - **Pick** a stable, loadable compound: squat, deadlift or trap-bar, bench or incline press, overhead press, row, weighted pull-up, hip thrust (leg press or hack squat without a barbell). Not isolations, carries, jumps or high-skill lifts.
 - **Two heavy lifts = one lower + one upper.** Never heavy squat and heavy deadlift in the same session.
-- **Dose:** 3-5 working sets of 3-6 reps at ~2 RIR (≈80-88% 1RM). Novice 3×5; late novice 3-4×4-6; intermediate+ 4-5×3-5. Rest 3-5 min; never superset them.
+- **Dose:** 3-5 working sets of 3-6 reps (≈80-88% 1RM) at the week's aim (§4: RIR 3 in Wk 1-2, 2 from Wk 3). Novice 3×5; late novice 3-4×4-6; intermediate+ 4-5×3-5. Deload 2-3 sets; a test week is a top set + 0-2 back-offs. Rest 3-5 min; never superset them.
 - **Build to the working weight:** ramp sets (e.g. bar×8, 50%×5, 70%×3, 85%×1), then straight sets at one load. Ramp sets are warm-ups.
 - **First** in the session (after short jumps or throws, if any). Keep the same heavy lifts for the block; progress linear (novice) or double/RPE.
 - Mark them in plan tables as `Back squat (heavy)`; `plan-volume` checks dose, rest, order and pairing.
@@ -87,22 +87,58 @@ Starting points: the client's logged response overrides population averages (mos
 |---|---|---|---|---|---|---|---|
 | RIR | 0 (max) | maybe 1 / slightly more load | 1 | 1-2 | 2 | 3 | 4+ (fast, warm-up-like) |
 
-Accuracy: people **underpredict reps left by ~1** (0.95; Halperin 2022 [MA]) at any training status; better near failure and in sets <12 reps. Novices: "leave 2 good reps in the tank"; calibrate with an occasional safe AMRAP on a machine/isolation. If predictions miss by >2 reps, prescribe more conservatively.
+Accuracy: people **underpredict reps left by ~1** (0.95; Halperin 2022 [MA]) at any training status; better near failure and in sets <12 reps (predictions at 1-2 RIR are about twice as accurate as at 4-5; Remmert 2023). On heavy 5s the error is under a rep, so RIR 3 on squat or bench is close to a real 3. Novices: "leave 2 good reps in the tank". If predictions miss by >2 reps, prescribe more conservatively.
+
+### RIR aim by exercise category × block week [R18]
+One RIR for every exercise and week is not what the evidence or any major system (RP, Juggernaut, 3DMJ, SBS, 5/3/1) does: they differentiate by exercise and/or let effort rise across the block. The aim is the coach's target, written once per exercise.
+
+| Category (examples) | Wk 1 | Wk 2 | Wk 3-4 | Wk 5-6 | Deload |
+|---|---|---|---|---|---|
+| **Heavy lifts** 3-6 reps (squat, bench, OHP, row, weighted pull-up) | 3 | 3 (2-3) | 2 | 2; last set or a rep test 1 | 4 (4-5) |
+| **Deadlift, heavy hinges** (deadlift, RDL, good morning) | 3 | 3 | 2 | 2, never AMRAP (a top set at 1-2 is fine) | 4 |
+| **Other compounds** 6-12 (DB press, rows, pulldown, chins for volume, leg press) | 3 (2-3) | 2 | 2 (1-2) | 1; machine/cable last set 0-1 | 4 |
+| **Split squats, lunges** | 3 | 2 | 2 | 2 (1-2), never to failure | 4 |
+| **Isolation, machines** 10-20 (laterals, rear delts, curls, triceps, calves, leg curl) | 2 | 2 (1-2) | 1, last set 0 | 1, last set 0 | 3 |
+| **Olympic lifts, jumps, throws, swings on strength days** | 3+, stop at the first slow or ugly rep | same | same | same | same |
+| **Holds, carries, sleds** | by time or distance at ~60-80% of max, ending **3-5 s before form breaks** (no RIR: it is defined for reps) | +5-10 s or load | +5-10 s | same or slightly more | ~half the time |
+
+- **Calibration week** (first plan), a **new exercise** or **after ≥2 weeks off**: RIR 3 (3-4) on everything, then the table.
+- **+1 RIR** on leg lifts within ~24 h before or after a hard metcon or long run; no leg failure in the 48 h before a metcon. **+1-2** for the day on poor sleep, stress, soreness, pain or heavy-feeling warm-ups.
+- **Order in the session:** first and heaviest lifts stay at 2-3; only the last isolation moves go to 0-1.
+- **Bodyweight pulls and dips:** strength sets 2-3, volume sets 1-2; stop at technical failure (kip, partial range).
+- **Novices:** ≥2 on everything (their RIR estimates are the least reliable).
+- 4 build weeks instead of 6: use Wk 1, 2, 3-4 → Wk 3, Wk 5-6 → Wk 4. Optionally +1 set/week on accessories and isolation in Wk 2-4 if recovery is good (RP style; optional, not evidence-required).
+
+### Sets per exercise [R19]
+The unit that matters is **hard sets per muscle per week** (§1), not sets per exercise. In the meta-analyses the clear step is 1 → 2-3 sets per exercise; 4-6 did not reliably beat 2-3 (Krieger 2009, 2010 [MA]). Evidence-based programs mostly use 3 (range 2-5); "every exercise needs 3-4 sets" is a gym convention.
+
+| Category | Build week | Deload | Test week |
+|---|---|---|---|
+| Heavy lift | **3-5** × 3-6 | 2-3, same load or −10% | top set (rep test or heavy single) + 0-2 back-offs |
+| Secondary compound (row, RDL, incline, pull-up, split squat) | **3** (2-4) × 6-12 | 2 | 1-2 easy, or skip |
+| Isolation | **2-3** × 10-20 (3-4 for a priority muscle with little compound work) | 1-2 | 0-1 |
+| Core, carries, balance drills | **2-3** (carries 2-4 × 30-60 s) | 1-2 | 0-1 |
+
+**2 sets is enough** when any of: deload or maintenance week; the muscle already gets ≥4-6 fractional sets elsewhere that week; it is trained 2+×/week; the sets are hard (RIR 0-2); the day already has 2+ exercises for it or a hard metcon or run hits it within 24 h; Wk 1 of a block (start near minimum volume, then add).
+**Use 3-5** when any of: the heavy lift of the day in a build week (strength is practice); the only direct work for a priority muscle that would otherwise sit below ~10 sets/week; the muscle is trained once a week; the sets are deliberately easy (RIR 3+); recovery is good and sets are being added within the block.
+**Per session:** ~2 direct sets per muscle already capture most of the strength effect; beyond ~6-8 hard sets per muscle per session an extra session beats an extra set (Remmert 2025 [MA, preprint; published 2026]).
+A **single-leg RDL 2×3** is a balance drill, not hamstring volume: hinge and knee-flexion volume must come from elsewhere.
 
 ### Progression models
 - **Linear (novice main lifts):** fixed reps, add load every session/week: lower +2.5-5 kg, upper +1-2.5 kg (microplates for OHP and smaller lifters). Two misses at a load → reset ~10% or move the lift to double/weekly progression.
 - **Double progression (default for accessories and most intermediates):** range e.g. 3×8-12 @1-2 RIR; hold load until *all* sets hit the top at target RIR; add the smallest increment (~2-5%) and restart at the bottom. Adding reps is real progress (Plotkin 2022).
-- **Reading effort without a logged RIR:** the RIR is the coach's target; the user logs load × reps and easy / fine / hard. No RIR = done at the target. **Hard** = less in reserve than planned (≈ target − 1, a grind or missed reps): hold the load; hard twice → −5-10 %. **Easy** = more in reserve (≈ target + 2): progress, and add load once every set is within 1 rep of the top. **Fine** or no tag = on target: progress by the rule. An RIR they state (notes: "last set RIR 0") replaces the assumption on those sets.
+- **Reading effort without a logged RIR** [R18]: the RIR is the coach's target; the user logs load × reps and easy / fine / hard (per exercise, judged on the last set). No RIR = done at the target. The tags are bands: **Easy ≈ 4+ RIR** (fast bar; logged as max(aim + 2, 4)): progress, and add load once every set is within 1 rep of the top (lower-body barbell +2.5-5 kg, upper +1-2.5, next DB or +2 reps on isolation). **Fine ≈ the aim (2-3)**: progress by the rule; from Wk 3 a small jump or +1 rep. **Hard ≈ 0-1** (slowed, maybe 1 left; logged as min(aim − 1, 1)): right on target for isolation and late-block last sets; on deadlift, split squats or Wk 1 compounds hold the load; hard twice → −5-10 %. A failed rep or form break → −5-10 % or repeat. An RIR they state (notes: "last set RIR 0") replaces the assumption on those sets.
+- **Calibration** (cheap, keeps the aims honest) [R18, P]: rep out the **last set of isolation moves** (true RIR 0, logged as load × reps); a **main-lift rep test every 3-4 weeks** (squat, bench, press; never deadlift) with safeties or a spotter, stopping at the first rep that slows sharply (≈RIR 0-1); reset loads from its e1RM. The lifter learns their own offset (most underpredict by ~1).
 - **RPE / top-set + back-off (intermediate+):** "1×5 @RPE 8, then 3×5 at −8-10%". RPE under target → +2-4% per RPE point next time; over → hold or reduce. RPE loading ≥ %1RM loading (Helms 2018 [RCT]).
 - **Volume progression (hypertrophy blocks):** start at the low end of the range, add ~1 set/muscle every 1-2 weeks while performance and recovery hold. Add a set if soreness is gone early and reps are up; hold or remove sets if still sore, joints achy or reps down.
 
 ### Mesocycle examples [P] (4-6 week block + deload; adjust to logs)
-| Week | Hypertrophy block (per exercise) | Strength block (main lift) |
+| Week | Hypertrophy block (accessory/isolation, per exercise) | Strength block (main lift) |
 |---|---|---|
-| 1 | 2-3 sets @3 RIR (find loads) | 4×5 @RPE 7 (~75%) |
-| 2 | 3 sets @2 RIR, double progression | 4×4-5 @RPE 7.5 (~78%) |
+| 1 | 2-3 sets @3 RIR, isolation @2 (find loads) | 4×5 @RPE 7 (~75%) |
+| 2 | 3 sets @2 RIR, double progression | 4×4-5 @RPE 7-7.5 (~78%) |
 | 3 | +1 set on priority muscles @1-2 RIR | 4×3-4 @RPE 8 (~82%) |
-| 4 | same sets @1 RIR (last set 0 on isolations) | top single @RPE 8-9 (~88-90%) + 3×3 @82% |
+| 4 | same sets @1 RIR (last set 0 on isolations) | top set @RPE 8-9 (~88-90%) or a rep test (not deadlift) + 2-3×3 @82% |
 | 5 | **Deload** (§5), or continue if still progressing | **Deload**, or test/AMRAP, then restart ~2.5-5% above W1 |
 
 ### e1RM & loads
@@ -155,7 +191,8 @@ Example (male, 70 kg, intermediate, back squat 100×5, press 55×5, no Olympic h
 
 **Deloads.** Definition: a short period of reduced training stress to dissipate fatigue and prepare for the next block (Bell 2023 Delphi [PS]). Athletes deload ~every 5.6 ± 2.3 weeks for ~6-7 days, cutting volume and effort, keeping frequency and exercises (Rogerson 2024 [OBS]). A full week *off* mid-block didn't help growth and slightly hurt lower-body strength (Coleman 2024 [RCT]).
 - **When:** every 4-8 weeks (novices often not for the first 3-6 months), or reactively when ≥2 fatigue signs persist 1-2 weeks.
-- **How:** 5-7 days; sets −30-50% (≈half); load −10-20% *or* same load at 3-4 RIR; same exercises and frequency; no failure sets. A deload can also be "1 top set @RPE 7 per lift + light accessories" for busy weeks.
+- **How:** 5-7 days; sets −30-50% (≈half; 1-2 per exercise is fine); same exercises, frequency and load (or −10%) at **RIR 4** (isolation 3); no failure sets. One such week cannot cost progress: 1 set per exercise at kept load maintains size and strength for months in young adults (Spiering 2021; Bickel 2011 [R19]), and the Delphi coaches agreed sets, reps and proximity to failure are the levers (Bell 2023). A deload can also be "1 top set @RPE 7 per lift + light accessories" for busy weeks.
+- **Volume red flags** (cut sets first, keep load, consider an early deload): reps or loads falling 2 sessions running, joint aches that persist, metcon or run quality collapsing [R19, P].
 - Planned overreaching (1-2 harder weeks then deload) is fine for intermediate/advanced lifters.
 
 **Return after a layoff** (`trainer.py next` applies this) [P, conservative]: strength loss is trivial in the first ~4 weeks off and grows after (Bosquet 2013 [MA]); regained faster than first built.
@@ -217,9 +254,9 @@ Strength-specific goals (barbell 1RM) need heavier loading than most home gyms a
 **NASM OPT** [PS]: deconditioned beginners do 2-6 weeks of controlled-tempo, 12-20-rep work before heavier loading; its short rest periods are a framework, not an optimum.
 
 **Block rhythm** [P] (how weeks connect; the client's logs override it):
-- **Wk 1** base sets, find loads (RIR 3 on new lifts). **Build weeks:** load or reps up by the progression rule; from Wk 3, +1 set on ≤2 priority lifts if recovery holds. **Deload** after ~6 build weeks or on fatigue signs (§5); novices on linear progression with no flags keep going.
+- **Wk 1** base sets, find loads (RIR 3 on heavy and new lifts, 2 on isolation). **Build weeks:** load or reps up by the progression rule and the RIR aim falls by the §4 table (once a load reaches the week's target, the lower aim is the overload); from Wk 3, +1 set on ≤2 priority lifts if recovery holds. **Deload** after ~6 build weeks or on fatigue signs (§5); novices on linear progression with no flags keep going.
 - **New block:** keep main lifts ≥2 blocks (swap only for pain or step 5 of the stall ladder); change 1-2 accessories (new angle or stretched-position pick); restart at base sets.
-- **Tests:** at most one per week, in the last build week or Wk 1-2 of a block, never in a calibration or deload week: a rep test (last set of a main lift to 1 RIR, compare e1RM), a 3K/5K time trial, or a benchmark metcon. No true 1RM tests unless the goal needs one.
+- **Tests:** at most one per week, in the last build week or Wk 1-2 of a block, never in a calibration or deload week: a rep test (last set of squat, bench or press to 1 RIR with safeties, compare e1RM; never deadlift), a 3K/5K time trial, or a benchmark metcon. No true 1RM tests unless the goal needs one.
 - **Novices:** compounds 5-10 reps (never below 5), stable simple variants, the same A/B exercises every week.
 - **Hybrid week with 2 strength sessions:** both full body: one upper-biased (heavy press + pull, ≤3 easy leg sets; a moderate day) and one lower-biased (heavy squat or hinge + one press + one pull; a hard day), so every pattern is trained twice.
 
@@ -240,6 +277,7 @@ Details for running and HIIT: `running.md`, `conditioning.md`. Lifting-relevant 
 - **Zone 2** = easy, conversational: valuable as low-fatigue volume, not magic. **VO2max:** 4 × 4 min at 85-95% HRmax, 3 min easy, 1-2×/week (`conditioning.md` §4).
 - Lifter default: 2-3 × 30-60 min easy + 1 interval session/week. In fat loss, raise steps before adding hard cardio.
 - **Interference:** concurrent training does not meaningfully blunt hypertrophy or max strength; same-session work can blunt explosive power and trained lifters' lower-body strength; cardio mode made no difference (Schumann 2022; Petré 2021 [MA]; details `running.md` §11). Hard cardio and heavy legs 3-6 h or a day apart; lift first when strength is the priority; eat enough. Weekly scheduling: `conditioning.md` §10.
+- **Effort and sets with metcons and runs** [R18, R19; P on moderate evidence]: metcons are near-failure, high-rep volume (thrusters, wall balls, pull-ups): count a metcon that hammers a muscle as 1-3 sets for it, keep lifting at ~10-16 sets per muscle (legs ~10-14 including those), add **+1 RIR on leg lifts within ~24 h** of a hard metcon or long run, and no leg failure in the 48 h before a metcon. This argues for heavy barbell lifts at RIR 2-3, not for easy isolation work: laterals and curls recover fast and barely interact with conditioning. Avoid a hard metcon the day before heavy squats.
 
 ## 9. Session design: order, warm-up, duration, stretching
 
@@ -283,6 +321,7 @@ Rest ~1 min early, 1.5-2 min before the last warm-up. Later exercises for warmed
 - **Spot reduction:** fat loss is systemic.
 - **"Muscle confusion":** random variation hurts overload; planned variation is fine (Kassiano 2022).
 - **Must train to failure / "no pain no gain":** 1-3 RIR works; failure isn't required (ACSM 2026).
+- **"RIR 3 on everything" / "every exercise needs 3-4 sets":** effort depends on the exercise and the week (§4: heavy lifts 3 → 2, isolation 2 → 0-1); sets are counted per muscle per week, and 2-3 per exercise captures most of the gain.
 - **Cycle-phase periodization:** weak evidence; autoregulate on the day.
 - **Lifting stunts kids' growth:** no; supervised youth training is safe.
 - **Squats wreck knees / deadlifts wreck backs:** progressive loading strengthens tissue; dose and technique matter.
