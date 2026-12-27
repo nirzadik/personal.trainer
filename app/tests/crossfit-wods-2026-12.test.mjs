@@ -198,3 +198,12 @@ test("skill reference: the workout list matches the app's library", async () => 
   const { renderReference, REFERENCE_PATH } = await import("../tools/wod-reference.mjs");
   assert.equal(readFileSync(REFERENCE_PATH, "utf8"), renderReference(), "run: node tools/wod-reference.mjs");
 });
+
+test("picker: enough short and enough longer workouts to choose from", () => {
+  for (const seed of ["a", "b", "c", "2027-01-03"]) {
+    const mins = pick({ seed, limit: 8 }).map((c) => c.minutes);
+    assert.equal(mins.length, 8);
+    assert.ok(mins.filter((m) => m <= 10).length >= 3, `${seed}: ${mins}`);
+    assert.ok(mins.filter((m) => m > 10).length >= 3, `${seed}: ${mins}`);
+  }
+});

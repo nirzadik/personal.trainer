@@ -99,6 +99,11 @@ export function pickWods({ profile = null, sessions = [], plans = [], today = ""
   const capOf = (type) => (filter.type ? limit : type === "power" || type === "classic" ? Math.max(2, Math.ceil(limit * 0.38)) : Math.max(1, Math.floor(limit / 4)));
   // two power metcons first (31 % of CrossFit.com's metcons are heavy), then the rest by score
   if (!filter.type) out.push(...scored.filter((c) => c.w.type === "power" && c.score > -50 && c.minutes >= 6).slice(0, limit >= 6 ? 2 : 1));
+  // and a real choice for the short day: at least three of 10 minutes or less (the rules want one ≤ 10 and one 11-20)
+  if (!filter.type && limit >= 6 && !(filter.minMinutes > 0)) for (const c of scored) {
+    if (count((x) => x.minutes <= 10) >= 3) break;
+    if (c.minutes <= 10 && c.score > -50 && !out.includes(c) && count((x) => x.w.type === c.w.type) < 2) out.push(c);
+  }
   for (const strict of [true, false]) {
     for (const c of scored) {
       if (out.length >= limit) break;
