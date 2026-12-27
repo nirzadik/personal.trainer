@@ -70,6 +70,9 @@ const STAGE_COPY = {
   generating: "Writing the plan",
   sampling: "Writing the plan",
   validating: "Checking volume, equipment and run ramp",
+  testing: "A second look: testing the plan",
+  improving: "Improving what the test found",
+  retesting: "Testing the improved plan",
   repair: "Fixing what the checker flagged",
   repairing: "Fixing what the checker flagged",
   saving: "Saving the draft",
@@ -210,8 +213,8 @@ export function mountPlan(el, ctx) {
       ),
       h("div", { class: "gen-bar", "aria-hidden": "true" }, h("span", {})),
       h("p", { class: "gen-note" }, job.tier === "default"
-        ? "Using the faster model. This usually takes under a minute. You can switch tabs while it works."
-        : "This uses the most capable model and can take 1–3 minutes. You can switch tabs while it works."),
+        ? "Using the faster model: it writes the plan, tests it and improves it. You can switch tabs while it works."
+        : "The coach writes the plan, a tester checks it, and it's improved before you see it. This can take several minutes. You can switch tabs while it works."),
       button({ id: "gen-stop", label: "Stop", icon: "stop", kind: "stop", onClick: () => job?.ctl?.abort() }),
     ));
   }
@@ -996,12 +999,45 @@ export function mountPlan(el, ctx) {
   }
 
   // ---- draft ---------------------------------------------------------------------------------
+  /** The tester looked at this app warning and found it fine for this week (Plan.review.accepted). */
+  function acceptedBy(review, warning) {
+    return (review?.accepted || []).find((a) => a.code === warning.code && (!a.workout || !warning.workoutId || a.workout === warning.workoutId)) || null;
+  }
+
+  /** What the tester found and what was improved before the owner saw the draft (CONTRACT-v7, Plan.review). */
+  function reviewCard(plan, v, workoutLabel) {
+    const r = plan.review;
+    if (!r) return null;
+    if (r.status === "skipped") {
+      return h("div", { class: "review-card is-skipped" }, h("p", { class: "review-title" }, icon("alert", { size: 16 }), "Not tested"),
+        h("p", { class: "review-text" }, "The tester couldn't run this time. Read the plan with care, or tap Regenerate."));
+    }
+    const row = (x, mark) => h("li", { class: `review-item is-${mark}` }, icon(mark === "solved" ? "check" : "dot", { size: 14 }),
+      h("span", {}, x.workout ? h("strong", {}, `${workoutLabel(x.workout)}: `) : null, x.problem, x.fix && mark !== "solved" ? ` → ${x.fix}` : null));
+    const found = r.issues || [];
+    const open = r.status === "improved" ? r.left || [] : found;
+    const changes = (r.changes || []).length ? r.changes : r.status === "improved" ? found.filter((x) => x.solved).map((x) => x.fix) : [];
+    const ok = (v.warnings || []).map((w) => ({ w, a: acceptedBy(r, w) })).filter((x) => x.a);
+    const more = (r.status === "improved" ? found.length : 0) + ok.length;
+    const score = r.score != null ? `${r.score}/10${r.scoreBefore != null && r.scoreBefore !== r.score ? `, was ${r.scoreBefore}` : ""}` : null;
+    return h("div", { class: "review-card" },
+      h("p", { class: "review-title" }, icon("check", { size: 16 }), r.status === "improved" ? "Tested and improved before you saw it" : "Tested before you saw it", score ? h("span", { class: "review-score num" }, score) : null),
+      r.good ? h("p", { class: "review-text" }, r.good) : null,
+      changes.length ? h("div", {}, h("p", { class: "review-sub" }, "What changed"), h("ul", { class: "review-list" }, changes.map((c) => h("li", { class: "review-item is-solved" }, icon("check", { size: 14 }), h("span", {}, c))))) : null,
+      open.length ? h("div", {}, h("p", { class: "review-sub" }, "Still open"), h("ul", { class: "review-list" }, open.map((x) => row(x, "open")))) : null,
+      more ? h("details", { class: "review-more", id: `review-${plan.id}` }, h("summary", {}, "What the test found"),
+        h("ul", { class: "review-list" },
+          r.status === "improved" ? found.map((x) => row(x, x.solved ? "solved" : "open")) : null,
+          ok.map(({ w, a }) => h("li", { class: "review-item is-solved" }, icon("check", { size: 14 }), h("span", {}, `${w.message}${a.why ? ` Fine here: ${a.why}` : ""}`))))) : null,
+    );
+  }
+
   function draftSection(plan) {
     const v = plan.validation || safe(() => ctx.core.validatePlan(plan, { profile: ctx.data.profile, sessions: ctx.data.sessions, today: ctx.today(), previousPlan: previousPlanOf(plan) }), null) || { errors: [], warnings: [] };
     // TOO_VERBOSE is a note to the plan writer about text length, not something the owner can act on.
     const issues = [
       ...(v.errors || []).map((i) => ({ ...i, level: "error" })),
-      ...(v.warnings || []).filter((i) => i.code !== "TOO_VERBOSE").map((i) => ({ ...i, level: "warn" })),
+      ...(v.warnings || []).filter((i) => i.code !== "TOO_VERBOSE" && !acceptedBy(plan.review, i)).map((i) => ({ ...i, level: "warn" })),
     ];
     const workoutLabel = (id) => {
       const n = (plan.workouts || []).findIndex((w) => w.id === id);
@@ -1052,6 +1088,7 @@ export function mountPlan(el, ctx) {
         onClick: () => agreedEl.scrollIntoView({ block: "start", behavior: "auto" }),
       }) : null,
       ),
+      reviewCard(plan, v, workoutLabel),
       issues.length ? h("div", { class: "issues" },
         h("ul", { class: "issue-list", "aria-label": "Plan check" }, shown.map((i) => h("li", { class: `issue issue-${i.level}` },
           icon(i.level === "error" ? "alert" : "dot", { size: 16 }),

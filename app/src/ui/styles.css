@@ -1394,6 +1394,21 @@ details > summary::-webkit-details-marker { display: none; }
 .plan-draft .workout-card { background: var(--bg); }
 .eyebrow-draft { color: var(--warn); }
 .draft-rationale { color: var(--ink-2); max-width: 62ch; }
+.review-card { display: grid; gap: 8px; padding: 12px 14px; border-radius: var(--r-md, 12px); background: var(--accent-soft); font-size: var(--fs-sm); line-height: 1.4; max-width: 62ch; }
+.review-card.is-skipped { background: var(--warn-bg); }
+.review-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-weight: 600; }
+.review-title .icon { flex: none; color: var(--ok); }
+.is-skipped .review-title .icon { color: var(--warn); }
+.review-score { margin-left: auto; font-weight: 600; }
+.review-text { color: var(--ink-2); }
+.review-sub { font-weight: 600; margin-bottom: 4px; }
+.review-list { list-style: none; display: grid; gap: 5px; }
+.review-item { display: flex; gap: 6px; align-items: flex-start; min-width: 0; }
+.review-item > span { min-width: 0; overflow-wrap: anywhere; }
+.review-item .icon { flex: none; margin-top: 2px; color: var(--ink-2); }
+.review-item.is-solved .icon { color: var(--ok); }
+.review-item.is-open .icon { color: var(--warn); }
+.review-more summary { cursor: pointer; font-weight: 600; color: var(--accent); padding: 4px 0; min-height: 32px; }
 .issues { display: grid; gap: 6px; justify-items: start; }
 .issue-list { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; }
 .issue {

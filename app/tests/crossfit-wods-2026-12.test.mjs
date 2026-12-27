@@ -1,4 +1,5 @@
 // CrossFit workouts from the library (CONTRACT-v6, docs/research/21): data, picker, plan generation safety net, chat.
+import { TEST_PROMPT_MARKER } from "../src/prompts/plan.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as core from "../src/core.js";
@@ -15,7 +16,7 @@ import { createMockSample } from "../src/sample-mock.js";
 import { AGREED, PROFILE, STATE, TODAY } from "./fixtures/plan-owner-like.mjs";
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
-const HOME = ["barbell", "plates", "squat_rack", "bench", "dumbbells", "kettlebell", "pull_up_bar", "dip_bars", "parallettes", "rower", "bike_erg", "wall_ball", "jump_rope", "outdoor_route"];
+const HOME = ["barbell", "plates", "squat_rack", "bench", "dumbbells", "kettlebell", "pullup_bar", "dip_bars", "parallettes", "rower", "bike", "wall_ball", "jump_rope", "outdoor_route"];
 const OWNER = {
   ...clone(PROFILE), sex: "male", age: 35,
   screening: { outcome: "cleared" },
@@ -155,6 +156,7 @@ test("generatePlan: the prompt lists workouts, and a filler metcon from the mode
   const prompts = [];
   const sample = Object.assign((i, o) => mock(i, o), mock, { json: async (input) => {
     prompts.push(input);
+    if (input.startsWith(TEST_PROMPT_MARKER)) return { score: 9, issues: [], accepted: [], good: "ok" };
     const S = (id, a, b) => ({ title: "Gym", locationId: "home", estMinutes: 45, intent: "i", blocks: [{ kind: "strength", items: [{ exerciseId: a, sets: 3, reps: "5", restSec: 180, heavy: true, alternatives: [b] }] }] });
     const cf = ({ id, ...w }) => w;
     return { focus: "f", rationale: "r", workouts: [S("W1", "back_squat", "front_squat"), { title: "Run", estMinutes: 30, intent: "i", blocks: [{ kind: "run", runType: "easy", totalKm: 3, segments: [{ distanceM: 3000, target: { hrZone: 2 } }] }] }, cf(cfDay("W3", BAD)), S("W4", "bench_press", "dip"), cf(cfDay("W5", BAD, "front_squat"))] };
@@ -167,7 +169,8 @@ test("generatePlan: the prompt lists workouts, and a filler metcon from the mode
   assert.ok(metcons.every((b) => b.wod && getWod(b.wod) && b.targetRpe >= 8 && b.items.some((it) => it.name)));
   assert.notEqual(metcons[0].wod, metcons[1].wod);
   assert.ok(!plan.validation.warnings.some((w) => w.code === "METCON_WEAK"));
-  assert.equal(prompts.length, 1, "no extra model call");
+  assert.equal(prompts.length, 2, "write and test: a plan that passes needs no improve step");
+  assert.equal(plan.review.status, "passed");
 });
 
 test("chat: find_metcons lists options and update_plan_workout {metcon} swaps the whole metcon, undoable", async () => {

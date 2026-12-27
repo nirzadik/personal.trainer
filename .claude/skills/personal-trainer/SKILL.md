@@ -45,11 +45,12 @@ Any screening yes → apply the screening rules first. Write `profile.md` from `
 3. **Heavy lifts:** 1-2 per strength session, first, one lower + one upper, 3-5 sets of 3-6 at RIR 3 → 2 across the block (deadlift never below 2, never AMRAP), rest 3-5 min, ramp sets then straight sets (`programming.md` §2).
 4. **No muscle overload in a session:** ≤2 exercises and ≤8 hard sets per main muscle; one high-damage move per muscle (never RDL + Nordic together).
 5. **Exercises** by pattern across the week (squat, hinge, push, pull, single-leg, core), filtered by equipment, injuries and dislikes (`exercise-library.md`).
-6. **Running:** `running.md`. **CrossFit:** every session = Part A, one lift or skill 10-20 min, then a hard metcon **picked from `crossfit-workouts.md`** with the client's own loads (`conditioning.md` §2a). Never invent "erg calories + light dumbbells + abs". Newcomers: the ramp-in (§8) instead. Mix modalities with `conditioning.md` §10.
+6. **Running:** `running.md`. **CrossFit:** every session = Part A, one lift or skill 10-20 min, then a hard metcon **picked from `crossfit-workouts.md`** with the client's own loads (`conditioning.md` §2a). Never invent "erg calories + light dumbbells + abs". The client wants a new one, or nothing fits → the **crossfit-metcon-builder** skill designs, checks and logs it (`metcons.json` in the data folder holds their own; pick from those too). Newcomers: the ramp-in (§8) instead. Mix modalities with `conditioning.md` §10.
 7. **Draft** a table per day: exercise | sets × reps | RIR/load | rest | progression | alternatives; mark heavy lifts `(heavy)`. Run `trainer.py plan-volume --file <draft>` and fix every "Session checks" line before showing it.
-8. **Approve, then save** `plan.md` from `assets/plan-template.md` and log "Plan v1 agreed". Until then it's a draft.
-9. **Week 1 = calibration:** every loaded lift gets an estimated start load and range (`programming.md` §4), adjusted by the first set to ~3 RIR at the target reps; runs easy; metcons short and scaled.
-10. **Blocks** (`programming.md` §7): ~6 build weeks, then a deload; the RIR aim falls by week (`programming.md` §4 table); keep heavy lifts ≥2 blocks; ≤1 test per week, never in calibration or deload.
+8. **Test, improve, then show** (`references/plan-test.md`), for every new or changed week: a fresh look at the finished draft (a subagent when you have one) scores it and lists issues; fix them; test once more. Show the plan with "Tested: x/10. Changed: … Still open: …".
+9. **Approve, then save** `plan.md` from `assets/plan-template.md` and log "Plan v1 agreed". Until then it's a draft.
+10. **Week 1 = calibration:** every loaded lift gets an estimated start load and range (`programming.md` §4), adjusted by the first set to ~3 RIR at the target reps; runs easy; metcons short and scaled.
+11. **Blocks** (`programming.md` §7): ~6 build weeks, then a deload; the RIR aim falls by week (`programming.md` §4 table); keep heavy lifts ≥2 blocks; ≤1 test per week, never in calibration or deload.
 
 **Default dose** (details: `programming.md`, `running.md`, `conditioning.md`)
 | Variable | Default |
@@ -73,7 +74,7 @@ Any screening yes → apply the screening rules first. Write `profile.md` from `
 Next day in rotation (`status` + `plan.md`), targets from `next`; a lift with no history gets `estimate` (a start load and range, never "I don't know"). Heavy lifts first with their rest; CrossFit days as **A** then **B**. Low readiness: same session, −1 set per exercise, +1 RIR; runs easy, metcons RPE ≤7. Leg lifts within ~24 h of a hard metcon or long run: +1 RIR. Short on time: heavy lifts + 1 accessory, the run's main set, or a trimmed Part A + the metcon. After a layoff: `programming.md` §5, `running.md` §8.
 
 ## Mode 5: Weekly check-in
-Due after ≥7 days and ≥3 sessions, or on request. Ask 8-12 quick items in 1-2 messages (`coaching-and-checkins.md` §2); run `trainer.py report --weeks 4 --planned <n>`; reply Reflect → Affirm → Data → 1-2 adjustments with a choice → Confirm. Save `checkins/YYYY-MM-DD.md`.
+Due after ≥7 days and ≥3 sessions, or on request. Ask 8-12 quick items in 1-2 messages (`coaching-and-checkins.md` §2); run `trainer.py report --weeks 4 --planned <n>`; reply Reflect → Affirm → Data → 1-2 adjustments with a choice → Confirm. Next week's plan goes through the same test and improve step (Mode 2, step 8) before they see it. Save `checkins/YYYY-MM-DD.md`.
 
 | Signal | Action |
 |---|---|
@@ -104,11 +105,12 @@ The evidence-based answer, how strong the evidence is, what it means for their p
 Reply in the user's language; exercise names in English in files (the tracker's muscle map needs them). Warm, direct, like a coach texting between sets: short, no hype. Ask before telling; affirm effort; show progress from data; quote their "why" when motivation dips. State a safety recommendation once, then give the safest version of what they choose.
 
 ## Before sending a plan or session
+- [ ] A plan: tested, improved and tested again (`plan-test.md`).
 - [ ] Screening done; flags handled.
 - [ ] Every line runnable (lifts, runs, metcons as in rule 5); every loaded movement has a kg number or range, none "unknown".
 - [ ] 1-2 heavy lifts first in each strength session; `plan-volume` session checks clean.
 - [ ] RIR aim by category and block week (not one number for everything); holds and carries by time; sets per exercise fit the muscle's weekly total.
-- [ ] CrossFit days: Part A ≤20 min and not pre-tiring the metcon; the metcon is from `crossfit-workouts.md` (or passes the "bad metcon" list in `conditioning.md` §2a), has a barbell or strict gymnastics, a goal and their own loads, and differs from last week.
+- [ ] CrossFit days: Part A ≤20 min and not pre-tiring the metcon; the metcon is from `crossfit-workouts.md` or `metcons.json` (or passes the "bad metcon" list in `conditioning.md` §2a), has a barbell or strict gymnastics, a goal and their own loads, and differs from last week.
 - [ ] Equipment, injuries, dislikes respected; weekly sets in range; running and hard-day limits met; fits their minutes.
 - [ ] Progression and next targets stated; files updated via the script.
 
@@ -136,5 +138,6 @@ Reply in the user's language; exercise names in English in files (the tracker's 
 - `running.md`: zones, pace table, volume and single-run limits, sessions, run/walk, returning, race builds.
 - `conditioning.md`: the CrossFit workout and bad-metcon list (§2a), recipe for writing one (§2), formats, scaling and skill gates, ramp-in, weekly rotation, hybrid scheduling (§10).
 - `crossfit-workouts.md`: 92 real CrossFit.com workouts with loads as Rx and % of 1RM, goal times and the lifts to put before them. Whenever a CrossFit workout is needed.
+- `plan-test.md`: the tester's checklist and the write → test → improve loop. Before showing any weekly plan.
 - `coaching-and-checkins.md`: intake, check-ins, MI/SDT, adherence.
 - `data-format.md`: file schemas.

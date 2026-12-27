@@ -1,6 +1,7 @@
 // Owner: Agent D. Coach tab: chat with streaming, tool activity, action cards, onboarding welcome.
 // Model text is rendered through markdown.js (DOM building only).
 
+import { getWod, setCustomWods } from "../wods.js";
 import {
   h, icon, button, append, replaceChildren, createTicker, fmtElapsed, fmtRelDay, dateOfTs,
   errorText, safe, toUnsub, lsGet, lsSet, isCoarsePointer, toast, reducedMotion, openSheet,
@@ -37,6 +38,7 @@ const TOOL_COPY = {
   add_coach_note: "Saving a note",
   get_exercise_info: "Looking up the exercise",
   find_metcons: "Looking through CrossFit workouts",
+  create_metcon: "Designing a metcon",
   request_plan: "Preparing a plan request",
   update_plan_workout: "Adjusting your plan",
   log_wellness: "Saving your readiness",
@@ -327,6 +329,7 @@ export function mountChat(el, ctx) {
       if (a.type === "logged_session" || a.type === "updated_session") return sessionExists(a.ref) ? "1" : "0";
       if (a.type === "plan_request") return `${Boolean(ctx.data.state?.pendingPlanRequest)}${Boolean(ctx.plan?.isBusy?.())}`;
       if (a.type === "plan_change") return planChangeLive(a.ref) ? "1" : "0";
+      if (a.type === "created_metcon") return getWod(a.ref) ? "1" : "0";
       if (a.type === "review_retry" || a.type === "reviewed_session") return reviewStateSig(a.ref, m);
       return "";
     }).join(",");
@@ -405,6 +408,16 @@ export function mountChat(el, ctx) {
             ? button({ id: `${id}-gen`, label: pending.kind === "revise" ? "Revise plan" : "Generate plan", icon: "bolt", kind: "primary", small: true, onClick: () => ctx.plan?.generate({ kind: pending.kind, instruction: pending.instruction, fromRequest: true }) })
             : button({ id: `${id}-open`, label: busy ? "Generating…" : "Open Plan", kind: "quiet", small: true, onClick: () => ctx.nav("plan") }),
         ),
+      );
+    }
+    if (a.type === "created_metcon") {
+      const live = getWod(a.ref)?.custom === true;
+      return h("div", { class: ["action-card", !live && "is-undone"] },
+        h("span", { class: "action-icon" }, icon(live ? "bolt" : "undo", { size: 18 })),
+        h("span", { class: "action-label" },
+          h("strong", {}, live ? "New metcon in the library" : "Metcon removed"),
+          h("span", { class: "action-sub" }, a.label || "")),
+        live ? h("span", { class: "action-btns" }, button({ id: `${id}-undo`, label: "Undo", kind: "quiet", small: true, onClick: (e) => removeMetcon(a.ref, e.currentTarget) })) : null,
       );
     }
     const ic = a.type === "updated_profile" ? "settings" : a.type === "coach_note" ? "edit" : a.type === "logged_wellness" ? "bolt" : "check";
@@ -848,6 +861,21 @@ export function mountChat(el, ctx) {
     renderStream();
     // the reply is in: follow it unless the owner scrolled up to read while it streamed
     render();
+  }
+
+  /** Undo on a "New metcon" card: take it out of the library (plans already using it keep their copy). */
+  async function removeMetcon(id, btn) {
+    if (!store?.metcons || !id) return;
+    if (btn) btn.disabled = true;
+    const reload = async () => { setCustomWods(await store.metcons.list()); render(); };
+    try {
+      const res = await store.metcons.remove(id);
+      await reload();
+      toast({ text: "Metcon removed", action: { label: "Restore", fn: async () => { await res?.undo?.(); await reload(); } } });
+    } catch (err) {
+      toast({ text: errorText(coach, err), kind: "error" });
+      if (btn) btn.disabled = false;
+    }
   }
 
   async function undoLogged(sessionId, btn) {

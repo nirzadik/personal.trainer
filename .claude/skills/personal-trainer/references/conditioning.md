@@ -30,7 +30,7 @@ Rules for building HIIT/CrossFit-style metcons for a non-competitive hybrid athl
 
 ## 2. Design recipe
 
-**First choice: pick a workout from `crossfit-workouts.md`** and change only the loads. Use this recipe when the client asks for something else, their kit doesn't fit, or they are in the ramp-in.
+**First choice: pick a workout from `crossfit-workouts.md`** (or their own in `metcons.json`) and change only the loads. **A new one:** use the crossfit-metcon-builder skill, which designs, checks and logs it. Use this recipe when the client asks for something else, their kit doesn't fit, or they are in the ramp-in.
 
 **Step 1. Purpose → clock and shape:**
 

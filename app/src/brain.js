@@ -13,11 +13,12 @@ import { buildContextSnapshot, buildReviewSnapshot, formatMemory, formatPlanOver
 import {
   CHAT_BUDGETS, ONBOARDING_START_TURN, REVIEW_START_TURN, buildChatTurns, buildInstructionsTurn, isClearCommand, normalizeTurns,
 } from "./prompts/chat.js";
-import { PLAN_BUDGETS, buildPlanPrompt, buildRepairPrompt, expandPlan, formatPaces, normalizePlanBlock } from "./prompts/plan.js";
+import { PLAN_BUDGETS, buildImprovePrompt, buildPlanPrompt, buildRepairPrompt, buildTestPrompt, compactPlan, expandPlan, formatPaces, mergeImproved, normalizePlanBlock, normalizeReview } from "./prompts/plan.js";
 import { progressionDigest } from "./progress.js";
 import { swapMeasureFields } from "./swap.js";
 import { fillWorkoutCondLoads } from "./metcon.js";
-import { getWod, isRegularCrossfitter, wodBlock, wodGoal } from "./wods.js";
+import { condAmountText, getWod, isRegularCrossfitter, setCustomWods, wodBlock, wodGoal } from "./wods.js";
+import { checkMetcon, designBrief, designToWod } from "./metcon-design.js";
 import { metconTitle, pickWods, strengthenMetcons, wodLine } from "./wod-picker.js";
 import { SUMMARY_STALE_AFTER, buildSummaryPrompt, composeSummary, parseSummary } from "./prompts/summary.js";
 import { buildCommentPrompt, clampWords } from "./prompts/comment.js";
@@ -87,6 +88,9 @@ const PROGRESS_LABELS = Object.freeze({
   preparing: "Gathering your history…",
   generating: "Writing the plan…",
   validating: "Checking equipment, volume and run load…",
+  testing: "A second look: testing the plan…",
+  improving: "Improving what the test found…",
+  retesting: "Testing the improved plan…",
   repairing: "Fixing what the checks found…",
   saving: "Saving the draft…",
   done: "Draft ready",
@@ -412,6 +416,20 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
     const total = recent.filter((s) => s.date >= addDaysISO(t, -27)).reduce((n, s) => n + Number(s.run.distanceKm), 0);
     return { avgWeeklyKm: Math.round((total / 4) * 10) / 10, longestKm, weeks: 4 };
   }
+  /** The coach's own metcons, read from storage into the library (getWod, pickWods) before anything uses it. */
+  async function loadOwnMetcons() {
+    const own = typeof store?.metcons?.list === "function" ? await soft(() => store.metcons.list(), null) : null;
+    if (Array.isArray(own)) setCustomWods(own);
+    return Array.isArray(own) ? own : [];
+  }
+
+  /** "2026-12-24: Diane (deadlift, handstand_push_up)" for the metcons of the last `days` days, newest first. */
+  function recentMetconLines(sessionsAsc, t, days = 28) {
+    const from = addDaysISO(t, -days);
+    return sessionsAsc.filter((s) => s.date >= from && s.date <= t).reverse().flatMap((s) => (s.conditioning ?? []).filter(isPlainObject).map((c) =>
+      `${s.date}: ${clip([c.name, c.format, c.description].filter(Boolean).join(" · ") || "metcon", 110)}${(c.items ?? []).length && !c.description ? ` (${c.items.map((x) => x.exerciseId).join(", ")})` : ""}`)).slice(0, 10);
+  }
+
   async function loadSessionsAsc() {
     return sortSessionsAsc(await soft(() => store.sessions.list({ limit: SESSIONS_FETCH_LIMIT }), []));
   }
@@ -799,6 +817,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
   }
 
   async function changePlanWorkout(input, ctx, signal) {
+    await loadOwnMetcons();
     if (typeof store.plans?.update !== "function") throw new Error("Plan editing isn't available in this app version. Describe the change instead.");
     const t = ctx.today;
     const [plan, state, sessionsDesc, profile] = await Promise.all([
@@ -1064,6 +1083,10 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         result: {
           overview: formatPlanOverview(plan, { done: which === "agreed" ? done : [], label: which === "draft" ? "Draft plan" : "Agreed plan" }),
           rationale: clip(plan.rationale, 500),
+          ...(isPlainObject(plan.review) && plan.review.status !== "skipped" ? { tester: {
+            score: plan.review.score ?? plan.review.scoreBefore, found: (plan.review.issues ?? []).map((x) => `${x.workout ? `${x.workout}: ` : ""}${x.problem}${x.solved ? " (solved)" : ""}`),
+            changes: plan.review.changes ?? [], stillOpen: (plan.review.left ?? []).map((x) => `${x.workout ? `${x.workout}: ` : ""}${x.problem} → ${x.fix}`),
+          } } : {}),
           ...(isPlainObject(v) ? { validation: { ok: v.ok, errors: (v.errors ?? []).slice(0, 6).map((e) => e.message), warnings: (v.warnings ?? []).slice(0, 6).map((e) => e.message) } } : {}),
         },
       };
@@ -1259,13 +1282,54 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       return changePlanWorkout(input, ctx, signal);
     },
 
+    async create_metcon(input, ctx, signal) {
+      if (typeof store.metcons?.add !== "function") throw new Error("Saving metcons isn't available in this app version. Offer one from find_metcons.");
+      const own = await loadOwnMetcons();
+      const drop = String(input.remove ?? "").trim();
+      if (drop) {
+        const w = own.find((x) => x.id === drop);
+        if (!w) return { label: "No such metcon", result: { ok: false, hint: own.length ? `Yours: ${own.map((x) => `${x.id} (${x.name})`).join(", ")}` : "You have not created any yet." } };
+        guard(signal);
+        await store.metcons.remove(drop);
+        await loadOwnMetcons();
+        return { label: `Deleted metcon · ${w.name}`, result: { ok: true, removed: drop } };
+      }
+      const [profile, sessionsAsc] = await Promise.all([soft(() => store.profile.get(), {}), loadSessionsAsc()]);
+      const items = Array.isArray(input.movements) ? input.movements : input.items;
+      if (!Array.isArray(items) || !items.length) {
+        const lifts = ["power_snatch", "power_clean", "clean_and_jerk", "push_press", "overhead_press", "front_squat", "overhead_squat", "back_squat", "thruster", "deadlift", "bench_press"];
+        const loads = lifts.map((id) => { const kg = attempt(() => C.estimateLoad(id, { sessions: sessionsAsc, profile, reps: 1, rir: 0, today: ctx.today })?.loadKg); return kg ? `${id} ${kg} kg` : ""; }).filter(Boolean);
+        return { label: "Design rules ready", result: { ok: true, brief: designBrief({ profile, type: String(input.feel ?? ""), recent: recentMetconLines(sessionsAsc, ctx.today), loads }), next: "Design it, then call create_metcon again with every field." } };
+      }
+      const { entry, problems } = designToWod({ ...input, type: input.feel ?? input.type, format: input.metconFormat ?? input.format, items }, { now: nowIso() });
+      if (!entry) return { label: "Metcon needs work", result: { ok: false, fix: problems } };
+      const check = checkMetcon(entry, { profile, sessions: sessionsAsc, today: ctx.today });
+      const notes = check.issues.filter((x) => x.level === "note").map((x) => x.text);
+      if (!check.ok) {
+        return { label: "Metcon needs work", result: { ok: false, fix: check.issues.filter((x) => x.level === "fix").map((x) => x.text), ...(notes.length ? { notes } : {}), estimateMin: check.minutes, hint: "Not saved. Change the design and call again." } };
+      }
+      guard(signal);
+      const saved = await store.metcons.add(entry);
+      setCustomWods([...own, saved.metcon]);
+      const w = saved.metcon;
+      const block = fillWorkoutCondLoads({ title: "", locationId: null, blocks: [wodBlock(w.id)] }, { profile, sessions: sessionsAsc, today: ctx.today }, { force: true }).blocks[0];
+      ctx.actions.push({ type: "created_metcon", label: clip(`${w.name}: ${block.items.map((it) => `${condAmountText(it)} ${it.name}`).join(", ")}`, 140), ref: w.id });
+      return {
+        label: `New metcon saved · ${w.name}`,
+        result: { ok: true, id: w.id, line: wodLine({ id: w.id, name: w.name, type: w.type, minutes: check.minutes, block, partA: w.a }).slice(2), scaling: block.scaling, ...(notes.length ? { notes } : {}), closest: check.closest,
+          note: "Saved in the library: future plans may use it. Show it in full with the goal, then offer to put it in the plan (update_plan_workout {metcon: id})." },
+      };
+    },
+
     async find_metcons(input) {
+      const own = await loadOwnMetcons();
+      if (input.own === true && !own.length) return { label: "No metcons of our own yet", result: { ok: false, hint: "None created yet: offer create_metcon." } };
       const [profile, plan, sessionsAsc] = await Promise.all([soft(() => store.profile.get(), {}), soft(() => store.plans.getAgreed()), loadSessionsAsc()]);
       const pos = (v) => (numOr(v) > 0 ? numOr(v) : undefined);
       const filter = {
         maxMinutes: pos(input.maxMinutes), minMinutes: pos(input.minMinutes),
         ...(["power", "sprint", "classic", "gym", "intervals", "long"].includes(input.feel) ? { type: input.feel } : {}),
-        ...Object.fromEntries(["erg", "run", "barbell"].filter((k) => typeof input[k] === "boolean").map((k) => [k, input[k]])),
+        ...Object.fromEntries(["erg", "run", "barbell", "own"].filter((k) => typeof input[k] === "boolean").map((k) => [k, input[k]])),
         include: Array.isArray(input.include) ? input.include : [], exclude: Array.isArray(input.exclude) ? input.exclude : [],
       };
       const light = input.easier === true || !isRegularCrossfitter(profile) || ["deload", "return", "taper", "race"].includes(plan?.block?.phase);
@@ -1570,6 +1634,9 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
     // the reply is compact (PLAN_JSON_SPEC: defaults and nulls omitted): restore the CONTRACT §4 shape first;
     // an omitted "block" ("block"?=digest.block) takes the app's count (`block`: the draft's, else the digest's)
     const p = expandPlan(raw, { nameOf: exerciseName, defaultLocationId: defLoc, block });
+    // a disliked exercise isn't offered as a swap either (validatePlan checks the main exercises)
+    const dislikes = (Array.isArray(profile?.preferences?.dislikes) ? profile.preferences.dislikes : []).map((d) => String(d).toLowerCase().trim()).filter(Boolean);
+    const wanted = (altId) => { const ex = attempt(() => cat.getExercise?.(altId)); return !(isPlainObject(ex) && isDisliked(ex, dislikes)); };
     const seen = new Set();
     const fillName = (it) => (isPlainObject(it) ? { ...it, name: it.name || exerciseName(it.exerciseId) || String(it.exerciseId ?? "") } : it);
     const workouts = (Array.isArray(p.workouts) ? p.workouts : []).filter(isPlainObject).map((w, i) => {
@@ -1580,7 +1647,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         if (b.kind === "strength") {
           const label = typeof b.label === "string" ? clip(b.label.trim(), 30) : "";
           return { ...b, label, items: (Array.isArray(b.items) ? b.items : []).map((it) => (isPlainObject(it)
-            ? { ...fillName(it), alternatives: Array.isArray(it.alternatives) ? it.alternatives : [], supersetGroup: it.supersetGroup ?? null,
+            ? { ...fillName(it), alternatives: (Array.isArray(it.alternatives) ? it.alternatives : []).filter(wanted), supersetGroup: it.supersetGroup ?? null,
               heavy: it.heavy === true, everySec: Number(it.everySec) > 0 ? Math.round(Number(it.everySec)) : null }
             : it)) };
         }
@@ -1618,7 +1685,26 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
   }
 
   /**
-   * Generate (or revise) a plan: one sample.json call, at most one repair call, never retried by code.
+   * Plan.review (CONTRACT-v7): what the tester found and what became of it. `second` = the test after the improve step
+   * (null when that call failed: then nothing is claimed as solved, only as changed).
+   */
+  function reviewRecord(first, { at, changed = null, changes = [], second = null, moved = {} }) {
+    const improved = Array.isArray(changed);
+    const last = second ?? first;
+    return {
+      // passed: nothing but polish found · tested: issues found, plan unchanged · improved
+      status: improved ? "improved" : first.issues.some((x) => x.severity !== "low") ? "tested" : "passed", at,
+      score: improved ? second?.score ?? null : first.score, scoreBefore: improved ? first.score : null,
+      issues: first.issues.map((x, i) => ({ ...x, workout: x.workout ? moved[x.workout] ?? x.workout : null, solved: improved ? (second ? second.solved.includes(i + 1) : null) : false })),
+      left: second ? second.issues : [],
+      accepted: last.accepted, good: last.good, changed: changed ?? [], changes,
+    };
+  }
+
+  /**
+   * Generate (or revise) a plan: write → test → improve → test again (CONTRACT-v7), then save the draft with
+   * `plan.review`. The tester is a separate call that didn't see the writer's reasoning; one improve round at most. If
+   * the tester or the improve step fails, the plan goes on as it is, and app errors still get the one repair call.
    * `modelTier` "default" is the owner's "Try with the faster model" after a cut-off; otherwise the complex tier
    * with effort "medium". Every failure except Stop is persisted as state.lastPlanError (cleared on success) and
    * rejects { code, message, text?, detail: PlanError, cutOff }.
@@ -1648,6 +1734,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         soft(() => store.plans.list?.({ limit: 12 }), []),
         soft(() => store.wellness?.list?.({ from: addDaysISO(today(), -27), to: today() }), []),
       ]);
+      await loadOwnMetcons();
       const plansForDigest = [...(Array.isArray(planList) ? planList : []), agreed].filter(isPlainObject);
       const thisWeek = weekStartOf(t);
       const weekStart = base?.weekStart && isIsoDate(base.weekStart) ? base.weekStart
@@ -1681,14 +1768,15 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         filter: { maxMinutes: Math.max(12, minutesPerSession - 25) },
       }), []) : [];
       const strictCrossfit = wantsMetcon && !instruction.trim();
-      const prompt = buildPlanPrompt({
-        ...common, wods,
-        rules: K.PLAN_RULES, today: t, weekStart, profile, memoryText,
-        trainingSummary: attempt(() => C.trainingSummary(sessionsAsc, profile, { weeks: 4, today: t })),
+      const evidence = {
+        ...common, wods, today: t, weekStart, profile, memoryText, instruction, digest, previousPlan: agreed,
         recentSessions: sessionsAsc.filter((s) => s.date >= from14 && s.date <= t),
         targets: targetsFor([...strengthItems(base ?? agreed).values()], sessionsAsc, t, 40),
-        previousPlan: agreed, previousDone, draft: base, instruction, pacesText: pacesFor(profile),
-        digest,
+      };
+      const prompt = buildPlanPrompt({
+        ...evidence, rules: K.PLAN_RULES,
+        trainingSummary: attempt(() => C.trainingSummary(sessionsAsc, profile, { weeks: 4, today: t })),
+        previousDone, draft: base, pacesText: pacesFor(profile),
       });
 
       progress("generating");
@@ -1715,24 +1803,60 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       plan = strengthen(plan);
       let validation = validate(plan);
       const errorCount = (v) => (Array.isArray(v?.errors) ? v.errors.length : 0);
+      const begin = (phase, extra) => { phaseNow = phase; streamedChars = 0; progress(phase, extra); };
+      const rebuild = (rawPlan, block) => strengthen(normalizePlan(rawPlan, { id, weekStart, profile, block, sessions: sessionsAsc, today: t }));
+      const hasWork = (p) => p.workouts.some((w) => Array.isArray(w.blocks) && w.blocks.length);
+      const locationIds = profileLocations(profile).map((l) => l.id);
+      const testRules = String(K.PLAN_TEST_RULES ?? "");
+      const testPlan = async (p, v, previousReview = null) => {
+        const reply = await callJson(buildTestPrompt({ ...evidence, testRules, plan: p, validation: v, previousReview }), jsonOpts);
+        const out = normalizeReview(reply, p);
+        if (!out) throw { code: "invalid_json", message: "not a plan review" };
+        return out;
+      };
+      const unlessStopped = (e) => { if (e?.code === "cancelled") throw e; return null; };
+      const original = plan, originalValidation = validation;
+      let first = null, second = null, note = { changes: [], moved: {} };
+      if (testRules && hasWork(plan)) {
+        begin("testing");
+        first = await testPlan(plan, validation).catch(unlessStopped);
+      }
+      // low = polish: it rides along, but alone it isn't worth another round
+      if (first && (errorCount(validation) > 0 || first.issues.some((x) => x.severity !== "low"))) {
+        begin("improving", { issues: first.issues.length + errorCount(validation) });
+        const reply = await callJson(buildImprovePrompt({ ...evidence, testRules, plan, review: first, validation, locationIds, defaultLocationId }), jsonOpts).catch(unlessStopped);
+        const merged = attempt(() => mergeImproved(plan, reply, { nameOf: exerciseName, defaultLocationId }), null);
+        const better = merged ? rebuild(merged.raw, plan.block ?? defaultBlock) : null;
+        const v2 = better && hasWork(better) ? validate(better) : null;
+        if (v2 && errorCount(v2) <= errorCount(validation)) { plan = better; validation = v2; note = merged; }
+      }
+      // whatever breaks a hard rule by now gets the one repair call; a failed one keeps the plan, with its errors shown
       if (errorCount(validation) > 0) {
-        phaseNow = "repairing";
-        streamedChars = 0;
-        progress("repairing", { issues: errorCount(validation) });
-        try {
-          const raw2 = await callJson(buildRepairPrompt({
-            ...common, wods, plan, errors: validation.errors, locationIds: profileLocations(profile).map((l) => l.id), defaultLocationId,
-          }), jsonOpts);
-          const plan2 = strengthen(normalizePlan(raw2, { id, weekStart, profile, block: plan.block ?? defaultBlock, sessions: sessionsAsc, today: t }));
-          const v2 = validate(plan2);
-          if (plan2.workouts.length && errorCount(v2) <= errorCount(validation)) {
-            plan = plan2;
-            validation = v2;
-          }
-        } catch (e) {
-          if (e?.code === "cancelled") throw e;
-          // Keep the first plan (no retry): its validation errors stay visible on the draft and the owner decides.
+        begin("repairing", { issues: errorCount(validation) });
+        const raw2 = await callJson(buildRepairPrompt({
+          ...common, wods, plan, errors: validation.errors, locationIds, defaultLocationId,
+        }), jsonOpts).catch(unlessStopped);
+        const plan2 = raw2 ? rebuild(raw2, plan.block ?? defaultBlock) : null;
+        const v2 = plan2?.workouts.length ? validate(plan2) : null;
+        if (v2 && errorCount(v2) <= errorCount(validation)) { plan = plan2; validation = v2; }
+      }
+      let review = testRules ? { status: "skipped", at: nowIso() } : null; // not tested: the draft says so
+      if (first && plan !== original) {
+        begin("retesting");
+        second = await testPlan(plan, validation, first).catch(unlessStopped);
+        // the changes made it worse: back to the plan the first test saw
+        if (second?.score != null && first.score != null && second.score < first.score && errorCount(validation) >= errorCount(originalValidation)) {
+          plan = original;
+          validation = originalValidation;
         }
+      }
+      if (first) {
+        // compared in the compact form (no app-filled loads or default names), whatever the key order
+        const sorted = (_k, v) => (isPlainObject(v) ? Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : 1))) : v);
+        const bodies = (p) => (compactPlan(p, { nameOf: exerciseName, defaultLocationId }).workouts ?? []).map(({ id: _id, ...w }) => JSON.stringify(w, sorted));
+        const was = bodies(original);
+        const changed = plan === original ? null : plan.workouts.filter((w, i) => bodies(plan)[i] !== was[i]).map((w) => w.id);
+        review = reviewRecord(first, changed ? { at: nowIso(), changed, changes: note.changes, moved: note.moved, second } : { at: nowIso() });
       }
       if (signal?.aborted) throw { code: "cancelled", message: "Stopped" };
       // A reply that parsed as JSON but holds no workout (wrong shape, or cut to an empty shell) is not a draft.
@@ -1742,6 +1866,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       // CONTRACT-v5: after validation (LOAD_NOT_ALLOWED warns), drop kg on never-loaded moves and implements not allowed
       if (typeof C.applyPlanLoading === "function") plan = attempt(() => C.applyPlanLoading(plan), plan) ?? plan;
       plan.validation = isPlainObject(validation) ? validation : null;
+      if (review) plan.review = review;
       plan.weeklyTargets = weeklyTargetsOf(plan, validation);
 
       progress("saving");

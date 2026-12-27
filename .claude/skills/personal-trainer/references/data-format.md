@@ -17,6 +17,8 @@ All data lives in the data home: `$FITNESS_HOME`, defaulting to `~/fitness-coach
 ├── sessions.csv
 ├── body.csv
 ├── exercises.csv       # optional muscle map additions
+├── metcons.json        # optional: their own metcons, written by the crossfit-metcon-builder skill
+├── metcon-profile.json # optional: kit, dislikes and moves to avoid for that skill's checks
 ├── checkins/2026-11-04.md
 └── archive/plan-v1-2026-09-01.md
 ```

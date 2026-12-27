@@ -1,6 +1,7 @@
 // Owner: Agent D. App shell: header, tab bar, hash routing, problems banner, theme, and the shared
 // data hub (one store subscription per stream, fanned out to the views). See CONTRACT.md §7.
 
+import { setCustomWods } from "../wods.js";
 import { h, icon, replaceChildren, safe, toUnsub, lsGet, lsSet, localISO } from "./components.js";
 import { mountChat } from "./chat.js";
 import { mountHistory } from "./history.js";
@@ -155,6 +156,8 @@ export function mountApp(root, { runtime, store, coach, core, catalog }) {
 
   // ---- data hub: one subscription per stream -------------------------------------------------
   if (store) {
+    // the coach's own metcons join the workout library, so logs and plans keep pointing at them (CONTRACT-v7)
+    Promise.resolve(store.metcons?.list?.()).then((list) => setCustomWods(list ?? [])).catch(() => {});
     hook("profile", () => store.profile.subscribe((p) => setData("profile", p ?? null)), () => store.profile.get());
     hook("state", () => store.state.subscribe((s) => setData("state", withStateDefaults(s))), () => store.state.get(), withStateDefaults);
     hook("plans", () => store.plans.subscribe((list) => setData("plans", asList(list))), () => store.plans.list({ limit: 20 }), asList);

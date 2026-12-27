@@ -154,7 +154,7 @@ test("output size: the mock's 5-workout plan is ≥ 40 % smaller compact than in
   const now = bytes(JSON.stringify(compact));
   assert.ok(now <= old * 0.6, `compact ${now} B vs old ${old} B`);
   assert.ok(now <= bytes(JSON.stringify(full)) * 0.8, "also ≥ 20 % below the full shape on one line");
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 4, "write, test, improve, test again");
 });
 
 // ---------- prompt ----------
@@ -268,17 +268,19 @@ test("complex tier gets effort medium; 'Try with the faster model' uses the defa
   assert.equal(calls[0].opts.modelTier, "complex");
   assert.equal(calls[0].opts.effort, "medium");
   assert.equal(calls[0].opts.cache, false);
+  const first = calls.length;
   await coach.generatePlan({ modelTier: "default" });
-  assert.equal(calls[1].opts.modelTier, "default");
-  assert.equal(calls[1].opts.effort, undefined);
+  assert.ok(calls.slice(first).every((c) => c.opts.modelTier === "default" && c.opts.effort === undefined), "the tester follows the chosen model");
+  const second = calls.length;
   await coach.generatePlan({ modelTier: "quick" }); // not a plan tier: falls back to complex
-  assert.equal(calls[2].opts.modelTier, "complex");
+  assert.equal(calls[second].opts.modelTier, "complex");
 });
 
 test("faster-model failure records tier default; reviseDraft gets the same handling", async () => {
   const sample = createMockSample({ delayMs: 0, chunkMs: 0 });
   const { coach, store, calls } = await ownerLike({ sample });
   await coach.generatePlan(); // a draft to revise
+  const before = calls.length;
   sample.failNext({ code: "upstream_error", verb: "json", partial: 0.3 });
   const err = await coach.reviseDraft("swap bench for rows", { modelTier: "default" }).catch((e) => e);
   assert.equal(err.code, "upstream_error");
@@ -286,11 +288,11 @@ test("faster-model failure records tier default; reviseDraft gets the same handl
   assert.equal(err.detail.kind, "revise");
   assert.equal(err.detail.tier, "default");
   assert.equal((await store.state.get()).lastPlanError.kind, "revise");
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, before + 1, "a failed write is never tested or retried");
   // the draft JSON in the revise prompt is compact too
   const { plan } = await coach.reviseDraft("more rows");
   assert.ok(plan);
-  const draftJson = calls[2].input.split("# Current draft to revise (JSON)\n")[1].split("\n# ")[0];
+  const draftJson = calls[before + 1].input.split("# Current draft to revise (JSON)\n")[1].split("\n# ")[0];
   assert.ok(!draftJson.includes("null") && !draftJson.includes('"validation"'), "compact draft, no app fields");
 });
 
@@ -308,7 +310,7 @@ test("repair call: compact plan-to-fix JSON, compact format, only the corrected 
   });
   let n = 0;
   const coach = createCoach({
-    runtime: { sample: spy, uid: UID }, store, catalog, knowledge, now: () => new Date(`${TODAY}T18:00:00Z`),
+    runtime: { sample: spy, uid: UID }, store, catalog, knowledge: { ...knowledge, PLAN_TEST_RULES: "" }, now: () => new Date(`${TODAY}T18:00:00Z`),
     core: { ...core, todayISO: () => TODAY, validatePlan: (p, o) => {
       const v = core.validatePlan(p, o);
       return n++ === 0 ? { ...v, ok: false, errors: [{ code: "UNKNOWN_EXERCISE", workoutId: "W1", path: "blocks[1].items[0]", message: "Unknown exercise" }] } : v;

@@ -10,6 +10,7 @@
 //   data/users/<uid>/wellness                   { entries: [WellnessEntry] }  (≤ 400, one per date, oldest first)
 //   data/users/<uid>/plans/weeks/<planId>       Plan
 //   data/users/<uid>/log/sessions/<sessionId>   Session
+//   data/users/<uid>/library/metcons/<id>       the coach's own metcons (CONTRACT-v7)
 //   data/users/<uid>/chat/days/<YYYY-MM-DD>     { date, messages }            (≤ 300 per day)
 //
 // Rules this module enforces for its callers:
@@ -26,6 +27,8 @@
 //     store adds `no_user`, `db_unavailable`, `not_found`, `invalid_argument`
 //     (bad input, including path-grammar TypeErrors) and `internal`.
 //   - Getters return plain, mutable deep copies, filled with defaults.
+
+import { metconFromDoc, metconToDoc } from "./metcon-design.js";
 
 const UNSAFE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -376,6 +379,7 @@ function buildStore(db, uid, now) {
     plans: `${base}/plans/weeks`,
     sessions: `${base}/log/sessions`,
     chat: `${base}/chat/days`,
+    metcons: `${base}/library/metcons`,
   };
   const planPath = (id) => `${P.plans}/${checkSegment(id, "plan id")}`;
   const sessionPath = (id) => `${P.sessions}/${checkSegment(id, "session id")}`;
@@ -1007,9 +1011,9 @@ function buildStore(db, uid, now) {
   const byKey = (key) => (a, b) => (a[key] < b[key] ? -1 : a[key] > b[key] ? 1 : 0);
 
   async function exportAll() {
-    const [p, c, s, b, w, planList, sessionList, dayList] = await Promise.all([
+    const [p, c, s, b, w, planList, sessionList, dayList, metconList] = await Promise.all([
       readDoc(P.profile), readDoc(P.coach), readDoc(P.state), readDoc(P.body), readDoc(P.wellness),
-      allDocs(plansColl()), allDocs(sessionsColl()), allDocs(daysColl()),
+      allDocs(plansColl()), allDocs(sessionsColl()), allDocs(daysColl()), allDocs(metconsColl()),
     ]);
     return {
       format: BACKUP_FORMAT,
@@ -1024,6 +1028,7 @@ function buildStore(db, uid, now) {
         plans: planList.sort(byKey("id")),
         sessions: sessionList.sort((x, y) => byKey("date")(x, y) || byKey("id")(x, y)),
         chat: dayList.sort(byKey("date")),
+        metcons: metconList.sort(byKey("id")),
       },
     };
   }
@@ -1067,7 +1072,9 @@ function buildStore(db, uid, now) {
       if (!Array.isArray(x.messages)) throw invalid(`backup data.chat[${i}].messages must be an array`);
       return checkDate(x.date, `backup data.chat[${i}].date`);
     });
-    for (const doc of [out.profile, out.coach, out.state, out.body, out.wellness, ...out.plans, ...out.sessions, ...out.chat]) {
+    // backups from before the coach had its own metcons leave the stored ones alone
+    out.metcons = d.metcons === undefined ? undefined : list("metcons", (x, i) => checkSegment(x.id, `backup data.metcons[${i}].id`));
+    for (const doc of [out.profile, out.coach, out.state, out.body, out.wellness, ...out.plans, ...out.sessions, ...out.chat, ...(out.metcons ?? [])]) {
       if (doc && byteSize(doc) > 256 * 1024) throw invalid("A document in the backup is larger than 256 KiB.");
     }
     return out;
@@ -1075,8 +1082,8 @@ function buildStore(db, uid, now) {
 
   /** Make the stored data exactly `data` (singletons, plans, sessions, chat days). */
   async function replaceAll(data) {
-    const [planIds, sessionIds, dayIds] = await Promise.all(
-      [plansColl(), sessionsColl(), daysColl()].map(async (c) => (await c.get()).docs.map((d) => d.id)),
+    const [planIds, sessionIds, dayIds, metconIds] = await Promise.all(
+      [plansColl(), sessionsColl(), daysColl(), metconsColl()].map(async (c) => (await c.get()).docs.map((d) => d.id)),
     );
     const tasks = [];
     for (const key of ["profile", "coach", "state", "body", "wellness"]) {
@@ -1091,8 +1098,35 @@ function buildStore(db, uid, now) {
     sync(data.plans, planIds, (x) => x.id, planPath);
     sync(data.sessions, sessionIds, (x) => x.id, sessionPath);
     sync(data.chat, dayIds, (x) => x.date, dayPath);
+    if (data.metcons !== undefined) sync(data.metcons, metconIds, (x) => x.id, metconPath);
     await pool(tasks, 4); // a few writes at a time (the db limits concurrent writes)
   }
+
+  // The coach's own metcons (CONTRACT-v7): one document per workout, items as objects (no nested arrays in the db).
+  const metconsColl = () => db.collection(P.metcons);
+  const metconPath = (id) => `${P.metcons}/${checkSegment(id, "metcon id")}`;
+  const metcons = {
+    /** The coach's own metcons, oldest first. @returns {Promise<object[]>} library entries (metcon-design.js) */
+    list: guard(async () => (await metconsColl().get()).docs.map((d) => metconFromDoc(clone(d.data()))).filter(Boolean)
+      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))),
+    /** Save an entry under a free id ("my_name", "my_name_2"…). @returns {Promise<{ metcon: object, undo: Function }>} */
+    add: guard(async (entry) => {
+      if (!isPlainObject(entry) || !/^my_/.test(String(entry.id)) || !Array.isArray(entry.items)) throw invalid("a metcon needs an id and items");
+      return serial(`${P.metcons}#lock`, async () => {
+        const taken = new Set((await metconsColl().get()).docs.map((d) => d.id));
+        let id = entry.id;
+        for (let n = 2; taken.has(id); n++) id = `${entry.id}_${n}`;
+        const metcon = { ...entry, id, custom: true, createdAt: entry.createdAt || nowISO() };
+        await rmw(metconPath(id), () => metconToDoc(metcon));
+        return { metcon, undo: makeUndo(() => rmw(metconPath(id), () => DELETE)) };
+      });
+    }),
+    /** Delete one. @returns {Promise<{ removed: boolean, undo: Function }>} */
+    remove: guard(async (id) => {
+      const { prev, changed } = await rmw(metconPath(id), () => DELETE);
+      return { removed: changed, undo: changed ? makeUndo(() => rmw(metconPath(id), () => prev)) : noUndo };
+    }),
+  };
 
   const IMPORT_LOCK = `${base}#import`;
 
@@ -1105,6 +1139,7 @@ function buildStore(db, uid, now) {
     plans,
     sessions,
     chat,
+    metcons,
     /**
      * Snapshot of everything as a versioned backup object (JSON-serializable):
      * `{ format: "personal-trainer-backup", version: 1, exportedAt, data: { profile, coach, state, body, wellness, plans, sessions, chat } }`.

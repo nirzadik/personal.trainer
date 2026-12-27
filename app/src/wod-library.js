@@ -218,10 +218,21 @@ const freeze = (o) => { if (o && typeof o === "object" && !Object.isFrozen(o)) {
 export const WODS = freeze(ENTRIES);
 const BY_ID = new Map(WODS.map((w) => [w.id, w]));
 
+// The coach's own metcons (metcon-design.js), loaded from storage at start and after each new one. Same entry format,
+// plus `custom: true`, `createdAt` and `why`; ids start with "my_" so they never clash with the list above.
+let customWods = [];
+/** Replace the coach's own metcons known to this page. @param {object[]} entries */
+export function setCustomWods(entries) {
+  customWods = (Array.isArray(entries) ? entries : []).filter((w) => w && /^my_/.test(String(w.id)) && Array.isArray(w.items) && w.items.length).map(freeze);
+}
+/** CrossFit.com workouts plus the coach's own. */
+export const allWods = () => (customWods.length ? [...WODS, ...customWods] : WODS);
+
 /** The library entry for an id (or a name: "Grace", "open 25.1"), or null. */
 export function getWod(idOrName) {
   const k = String(idOrName ?? "").trim();
   if (!k) return null;
   const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "");
-  return BY_ID.get(k) ?? WODS.find((w) => norm(w.id) === norm(k) || norm(w.name) === norm(k)) ?? null;
+  return BY_ID.get(k) ?? customWods.find((w) => w.id === k)
+    ?? allWods().find((w) => norm(w.id) === norm(k) || norm(w.name) === norm(k)) ?? null;
 }

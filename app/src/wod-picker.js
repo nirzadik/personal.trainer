@@ -4,7 +4,7 @@
 
 import { getExercise, equipmentCheck, findExercise } from "./catalog.js";
 import { fillWorkoutCondLoads, kgText, condItemCount } from "./metcon.js";
-import { WODS, wodBlock, getWod, metconMinutes, metconTraits, metconIssues, isLibraryBlock, crossfitPrefs, isRegularCrossfitter, AVOID_MOVES, condAmountText } from "./wods.js";
+import { allWods, wodBlock, getWod, metconMinutes, metconTraits, metconIssues, isLibraryBlock, crossfitPrefs, isRegularCrossfitter, AVOID_MOVES, condAmountText } from "./wods.js";
 
 const DAY = 86400000;
 const daysBetween = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / DAY);
@@ -64,7 +64,7 @@ export function pickWods({ profile = null, sessions = [], plans = [], today = ""
   const recentTypes = hist.slice(0, 8).map((h) => h.type);
   const known = new Set((Array.isArray(sessions) ? sessions : []).flatMap((s) => [...(s?.strength ?? []), ...(s?.conditioning ?? []).flatMap((c) => c?.items ?? [])].map((x) => x?.exerciseId)).filter(Boolean));
   const scored = [];
-  for (const w of WODS) {
+  for (const w of allWods()) {
     const ids = w.items.map((x) => x[0]);
     if (ids.some((id) => banned.has(id) || exc.has(id))) continue;
     if (loc && items.size && ids.some((id) => { const ex = getExercise(id); return !ex || !equipmentCheck(ex, items).ok; })) continue;
@@ -88,6 +88,8 @@ export function pickWods({ profile = null, sessions = [], plans = [], today = ""
     }
     score -= recentTypes.filter((x) => x === w.type).length * 0.4;
     if (known.size) score -= w.items.filter(([id]) => GYM_SKILL.has(id) && !known.has(id)).length * 1.5; // never logged: rarely first
+    if (w.custom && !hist.some((h) => h.wod === w.id)) score += 2; // the coach's own, made for this owner: let it be tried
+    if (filter.own === true && !w.custom) continue;
     if (minutes < 6) score -= 2.2; // very short pieces now and then, not every week
     if (t.erg) score -= 0.6;
     scored.push({ w, block, minutes, t, score });

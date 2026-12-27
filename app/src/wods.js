@@ -4,9 +4,9 @@
 // Evidence: docs/research/21-crossfit-workouts.md (movement speeds §4, "bad workout" tests §5).
 
 import { getExercise } from "./catalog.js";
-import { getWod, WODS } from "./wod-library.js";
+import { getWod, WODS, allWods, setCustomWods } from "./wod-library.js";
 
-export { getWod, WODS };
+export { getWod, WODS, allWods, setCustomWods };
 
 const num = (x) => (x == null || x === "" ? null : Number.isFinite(Number(x)) ? Number(x) : null);
 
@@ -47,7 +47,7 @@ export const AVOID_MOVES = Object.freeze({ kipping: ["kipping_pull_up", "butterf
 
 /** The load recipe of a library item: { rx: men's kg | null, pct, of } or null when it has none. */
 export function wodItemLoad(wodId, exerciseId, index = null) {
-  const w = getWod(wodId);
+  const w = wodId && typeof wodId === "object" ? wodId : getWod(wodId);
   if (!w) return null;
   const at = index != null && w.items[index]?.[0] === exerciseId ? w.items[index] : w.items.find((x) => x[0] === exerciseId);
   if (!at) return null;
@@ -74,18 +74,18 @@ const FORMAT_RPE = { sprint: 9, power: 8, classic: 9, gym: 8, long: 8, intervals
  * @returns {object|null}
  */
 export function wodBlock(idOrName, { light = false, targetRpe = null, scaling = "" } = {}) {
-  const w = getWod(idOrName);
+  const w = idOrName && typeof idOrName === "object" ? idOrName : getWod(idOrName);
   if (!w) return null;
   const items = w.items.map(([exerciseId, amount, o = {}], i) => {
-    const load = wodItemLoad(w.id, exerciseId, i);
+    const load = wodItemLoad(w, exerciseId, i);
     return { exerciseId, name: getExercise(exerciseId)?.name ?? exerciseId, ...amountFields(amount), loadKg: null, notes: o.note ?? "", tier: tierOf(load, exerciseId) };
   });
   const block = {
     kind: "conditioning", wod: w.id, name: w.name, format: w.fmt, minutes: w.min ?? null, rounds: w.rounds ?? null, timeCapMin: null,
     workSec: w.work ?? null, restSec: w.rest ?? null, items, targetRpe: num(targetRpe) ?? (light ? 7 : FORMAT_RPE[w.type] ?? 8),
-    scaling: String(scaling || "") || defaultScaling(w), notes: w.stim, source: w.date ? `CrossFit.com ${w.date}` : "CrossFit benchmark", adapted: w.adapted ?? null,
+    scaling: String(scaling || "") || defaultScaling(w), notes: w.stim, source: w.custom ? `Coach's own${w.createdAt ? `, ${String(w.createdAt).slice(0, 10)}` : ""}` : w.date ? `CrossFit.com ${w.date}` : "CrossFit benchmark", adapted: w.adapted ?? null,
   };
-  const g = wodGoal(block);
+  const g = wodGoal(block, w);
   block.goal = g.goal;
   if (g.capMin) block.timeCapMin = g.capMin;
   return block;
@@ -149,13 +149,14 @@ const heavyFactor = (tier, pct) => (pct >= 0.76 ? 2.2 : pct >= 0.68 ? 1.6 : pct 
  * Estimated work of a metcon: { totalSec, roundSec } in seconds for task formats and per-round formats (null when it
  * can't be read, e.g. only "max" sets).
  */
-export function estimateMetcon(block) {
+export function estimateMetcon(block, entry = null) {
+  const lib = entry ?? block?.wod;
   const items = Array.isArray(block?.items) ? block.items.filter(Boolean) : [];
   if (!items.length) return { totalSec: null, roundSec: null };
   const rounds = num(block.rounds) || 1;
   let total = 0, round = 0, changes = 0;
   items.forEach((it, i) => {
-    const load = block.wod ? wodItemLoad(block.wod, it.exerciseId, i) : null;
+    const load = lib ? wodItemLoad(lib, it.exerciseId, i) : null;
     let per = (SEC[it.exerciseId] ?? 3) * heavyFactor(it.tier, load?.pct ?? 0);
     const t = schemeTotal(it.scheme);
     per *= strictFactor(it.exerciseId, t ?? (num(it.reps) || 0) * rounds);
@@ -175,10 +176,10 @@ export function estimateMetcon(block) {
 }
 
 /** { goal: "8-11 min" | "5-6 rounds" | "", capMin } for a block: the target the athlete can hit or miss. */
-export function wodGoal(block) {
-  const e = estimateMetcon(block);
-  const w = block?.wod ? getWod(block.wod) : null;
-  if (w?.goal && isLibraryBlock(block)) return { goal: w.goal, capMin: null };
+export function wodGoal(block, entry = null) {
+  const w = entry ?? (block?.wod ? getWod(block.wod) : null);
+  const e = estimateMetcon(block, w);
+  if (w?.goal && (entry || isLibraryBlock(block))) return { goal: w.goal, capMin: null };
   const openEnded = (block?.items ?? []).some((it) => it?.scheme && schemeTotal(it.scheme) == null);
   if (["FOR_TIME", "RFT", "CHIPPER"].includes(block?.format)) {
     let sec = e.totalSec;
@@ -207,14 +208,19 @@ export function wodGoal(block) {
 }
 
 /** Whole minutes on the clock of a metcon, estimated for task formats without a cap (the cap is not the plan). */
-export function metconMinutes(block) {
+export function metconMinutes(block, entry = null) {
   if (num(block?.minutes) > 0) return num(block.minutes);
   if (num(block?.workSec) > 0) return ((num(block.rounds) || 1) * (num(block.workSec) + (num(block.restSec) || 0))) / 60;
-  const e = estimateMetcon(block);
+  const e = estimateMetcon(block, entry);
   return e.totalSec ? e.totalSec / 60 : num(block?.timeCapMin) ?? null;
 }
 
 // ---------------------------------------------------------------------------------------------- quality
+/** Barbell movement? */
+export const isBarbellMove = (id) => BARBELL.has(id);
+export const isErg = (id) => ERG.has(id);
+export const secPerRep = (id) => SEC[id] ?? null;
+
 export const metconTraits = (block) => {
   const ids = (block?.items ?? []).map((it) => it?.exerciseId).filter(Boolean);
   const loaded = (block?.items ?? []).filter((it) => it && (BARBELL.has(it.exerciseId) || DUMBBELL.test(it.exerciseId) || ["wall_ball", "kettlebell_swing", "goblet_squat", "american_kettlebell_swing"].includes(it.exerciseId)));
