@@ -11,7 +11,7 @@
 | The same lift does fewer reps late in a workout, big or small muscle | Simão 2012 review (abstract) |
 | Strength grows most in the lifts done early; muscle size doesn't depend on order (11 studies) | Nunes 2021 meta-analysis (abstract) |
 | A 1RM test varies by a median 4.2% from day to day (32 studies) | Grgic 2020 (abstract) |
-| "You will not progress training load every week"; steps shrink over time | Zourdos, Stronger By Science (read) |
+| "…you will not progress training load every week"; steps shrink over time | Zourdos, Stronger By Science (read) |
 
 **No study tests how many exercises may go up per workout.** What the evidence supports: small steps, reps as an equal route, priority lifts first, and that a rise of 2-3% on every lift each week is smaller than normal day-to-day variation, so it can't be read as progress. The number below is a coaching rule.
 

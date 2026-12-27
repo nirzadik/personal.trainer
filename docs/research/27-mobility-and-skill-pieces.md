@@ -3,7 +3,7 @@
 2026-12-27. From search summaries of the papers below (abstracts) and one CrossFit page read in full.
 
 ## Evidence
-- **Full-range lifting improves range of motion about as much as stretching** (ES 0.73 for lifting; difference to stretching 0.08, not significant); bodyweight-only work did not. Alizadeh 2023.
+- **Full-range lifting improves range of motion about as much as stretching** (ES 0.73 for lifting; difference to stretching 0.08, not significant); bodyweight-only work did not (2023 meta-analysis).
 - **Stretching does add range**, most in people who start stiff; static or PNF beats ballistic. Volume, intensity and frequency barely mattered in one meta-analysis (77 studies, 2024).
 - **Delphi consensus, 20 experts, 2025:** stretching is one option for range of motion. Not supported: injury prevention, faster recovery, posture, meaningful muscle growth. Summaries disagree on the dose, so none is quoted here.
 - **Gymnastics skills:** CrossFit's plan toward a first handstand push-up: three short practices a week for three weeks. Coaches describe 10-20 minute slots with one skill repeated for about a month. No trial compares frequencies.

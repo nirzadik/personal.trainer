@@ -6,7 +6,7 @@
 | Finding | Source |
 |---|---|
 | Curl arm +11% vs row arm +5% elbow-flexor size, 8 weeks (10 untrained men) | Mannarino 2021 |
-| Adding single-joint work to a multi-joint program gave trained men no extra arm size | de França 2015 |
+| Adding single-joint work to a multi-joint program gave trained men no extra arm size | 2015 trial, pubmed 26244600 |
 | Single- vs multi-joint limb training: trivial difference overall (7 studies) | meta-analysis 2023 |
 | Overhead vs neutral triceps extension: whole triceps +19.9% vs +13.9%, long head +28.5% vs +19.6%, 12 weeks (21 adults) | Maeo 2022 |
 | Single-joint work first in the session costs strength on the big lifts | Nunes 2021 |
