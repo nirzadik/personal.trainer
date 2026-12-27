@@ -4,11 +4,12 @@
 
 import { getExercise, equipmentCheck, findExercise } from "./catalog.js";
 import { fillWorkoutCondLoads, kgText, condItemCount } from "./metcon.js";
-import { allWods, wodBlock, getWod, metconMinutes, metconTraits, metconIssues, isLibraryBlock, crossfitPrefs, isRegularCrossfitter, AVOID_MOVES, condAmountText } from "./wods.js";
+import { allWods, wodBlock, getWod, schemeTotal, strictBudget, strictMaxes, withStrictMax, metconMinutes, metconTraits, metconIssues, isLibraryBlock, crossfitPrefs, isRegularCrossfitter, AVOID_MOVES, condAmountText } from "./wods.js";
 
 const DAY = 86400000;
 const daysBetween = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / DAY);
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const num = (x) => (x == null || x === "" || !Number.isFinite(Number(x)) ? null : Number(x));
 /** Small stable hash → 0-1, so the short list changes week to week but not between two calls. */
 function rand(seed) {
   let h = 2166136261;
@@ -63,6 +64,8 @@ export function pickWods({ profile = null, sessions = [], plans = [], today = ""
   const hist = historyOf(sessions, plans, today);
   const recentTypes = hist.slice(0, 8).map((h) => h.type);
   const known = new Set((Array.isArray(sessions) ? sessions : []).flatMap((s) => [...(s?.strength ?? []), ...(s?.conditioning ?? []).flatMap((c) => c?.items ?? [])].map((x) => x?.exerciseId)).filter(Boolean));
+  const maxes = strictMaxes(profile, sessions); // strict skills with a known max: sets and time follow it
+  for (const id of Object.keys(maxes)) known.add(id);
   const scored = [];
   for (const w of allWods()) {
     const ids = w.items.map((x) => x[0]);
@@ -70,7 +73,7 @@ export function pickWods({ profile = null, sessions = [], plans = [], today = ""
     if (loc && items.size && ids.some((id) => { const ex = getExercise(id); return !ex || !equipmentCheck(ex, items).ok; })) continue;
     if (inc.length && !inc.every((id) => ids.includes(id))) continue;
     if (filter.type && w.type !== filter.type) continue;
-    const block = wodBlock(w.id, { light });
+    const block = withStrictMax(wodBlock(w.id, { light }), maxes);
     const minutes = Math.round(metconMinutes(block) ?? 12);
     const t = metconTraits(block);
     if (filter.maxMinutes && minutes > filter.maxMinutes) continue;
@@ -79,6 +82,11 @@ export function pickWods({ profile = null, sessions = [], plans = [], today = ""
     if (filter.run === false && ids.includes("run")) continue;
     if (filter.barbell === true && !t.barbell || filter.barbell === false && t.barbell) continue;
     if (light && (w.type === "power" || minutes > 14 || block.items.some((it) => it.tier === "heavy"))) continue;
+    const over = Object.entries(maxes).some(([id, max]) => {
+      const rounds = block.minutes ? 1 : num(block.rounds) || 1;
+      return block.items.some((it) => it.exerciseId === id && (schemeTotal(it.scheme) ?? (num(it.reps) || 0) * rounds) > strictBudget(max));
+    });
+    if (over && !inc.length) continue;
     let score = rand(`${seed}|${w.id}`) * 3;
     for (const h of hist) {
       const ago = today && h.date ? Math.max(0, daysBetween(h.date, today)) : 0;

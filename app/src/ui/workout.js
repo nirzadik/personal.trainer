@@ -14,7 +14,7 @@ import {
 } from "./components.js";
 import { exerciseName, prettifyId } from "./ops.js";
 import { swapOptions, swappableItems, swapMeasureFields } from "../swap.js";
-import { saveLoggedSession, workoutDraft, feedbackControl, actionToast, aimText, feelHint } from "./quicklog.js";
+import { askCoachButton, saveLoggedSession, workoutDraft, feedbackControl, actionToast, aimText, feelHint } from "./quicklog.js";
 import { runPartsEditor, splitRun, garminSection, hrHint } from "./runparts.js";
 import { condLoadParts } from "../metcon.js";
 import { condAmountText } from "../wods.js";
@@ -597,6 +597,8 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
       h("div", { class: "ws-tools" },
         button({ id: `ws-ex-${ei}-addset`, label: "Add set", icon: "plus", kind: "quiet", small: true, onClick: () => addSet(ei) }),
         done === 0 && ex.itemIndex != null ? button({ id: `ws-ex-${ei}-swap`, label: "Swap", kind: "quiet", small: true, ariaLabel: `Swap ${ex.name} for today`, onClick: () => openSwap(ei) }) : null,
+        // the sheet closes first; its draft is kept and "Resume" brings it back
+        askCoachButton(ctx, { id: `ws-ex-${ei}-ask`, name: ex.name, where: `${live.title || "today's workout"}, in progress`, facts: [rxText(ex), done ? `${done} of ${plural(ex.sets.length, "set")} done` : null], before: () => { persist(); sheet.close(); } }),
       ),
       h("div", { class: "ws-fb" },
         h("span", { class: "ws-mini-label", "aria-hidden": "true" }, "How did it feel?"),

@@ -195,6 +195,23 @@ function measuredItem(it) {
   return [out, m === "time" || m === "distance"];
 }
 
+/** Rep ranges for double progression: a fixed "10" would add load after every good session. */
+const REP_RANGES = [[4, 6], [6, 8], [8, 10], [10, 12], [12, 15], [15, 20]];
+/**
+ * 2026-12 (docs/research/26): double progression needs a range to climb. A single number on an accessory becomes the
+ * range that holds it ("10" → "10-12", "13" → "12-15"); heavy lifts, Part A work and other models keep theirs.
+ * `lastReps` (the fewest reps per set last time) pulls the range down to where they are: "10" after sets of 9 is
+ * "8-10", or the app would read those 9s as a miss and cut the load.
+ */
+export function withRepRange(it, label = "", lastReps = null) {
+  if (!isPlainObject(it) || label || it.heavy === true || (it.progression ?? "double") !== "double") return it;
+  const m = /^\s*(\d+)\s*$/.exec(String(it.reps ?? ""));
+  if (!m || Number(m[1]) < 4 || Number(m[1]) > 20 || itemMeasure(it) !== "reps" || loadingOf(it.exerciseId || it.name).load === "none") return it;
+  const n = Math.max(REP_RANGES[0][0], Math.min(Number(m[1]), Number(lastReps) > 0 ? Number(lastReps) : Infinity));
+  const r = REP_RANGES.filter(([lo]) => lo <= n).pop();
+  return { ...it, reps: `${r[0]}-${r[1]}` };
+}
+
 /**
  * CONTRACT-v5: an item's `implement` checked against the exercise's implements (catalog.loadingOf): an allowed one
  * is kept (loose words like "2 DBs" become the id), anything else becomes null (= the exercise's default). Items
@@ -657,7 +674,7 @@ export function profileForPlan(profile, digest) {
   if (!exp) return profile;
   const keep = new Set((digest.baselines?.lifts ?? []).map((l) => l?.id));
   if (Array.isArray(exp.knownLifts)) {
-    const kept = exp.knownLifts.filter((l) => keep.has(l?.exerciseId));
+    const kept = exp.knownLifts.filter((l) => keep.has(l?.exerciseId) || (Number(l?.reps) > 0 && !(Number(l?.loadKg) > 0))) /* a strict max stays */;
     if (kept.length !== exp.knownLifts.length) exp.knownLiftsNote = "baselines for lifts with logged history removed: use the digest";
     exp.knownLifts = kept;
   }
@@ -787,10 +804,19 @@ export function buildTestPrompt(d) {
     { title: RUN_CAPS_HEADING, body: runCaps(d.runLoad).text },
     { title: "Previous plan", body: isPlainObject(d.previousPlan) ? (d.previousPlan.workouts ?? []).map((w) => formatWorkout(slimWorkout(w))).join("\n\n") : "", maxBytes: B.previousPlan },
     { title: WODS_HEADING, body: formatWods(d.wods), maxBytes: 5000 },
+    { title: "Load and reps per workout: last time → this plan (computed by the app)", body: progressionText(d.progression), maxBytes: 7000 },
     { title: "Earlier issues", body: before.map((x, i) => `${i + 1}. [${x.severity}]${x.workout ? ` ${x.workout}` : ""}: ${x.problem} → ${x.fix}`).join("\n") },
     { title: "App findings on this version", body: findingsText(d.validation) || "None." },
     { title: "The plan to test", body: planAsText(d.plan), maxBytes: 40000 },
   ], B.total, "# ")}`;
+}
+
+/** core.progressionReport as text: what goes up in each workout, against the last logged time. */
+export function progressionText(report) {
+  return (Array.isArray(report) ? report : []).map((w) => [
+    `${w.workoutId} ${w.title}: ${w.loadUps} loads up, ${w.ups} of ${w.known} known exercises up`,
+    ...w.rows.map((r) => `- ${r.id}: ${r.last ? `${r.last}${r.feedback ? ` ${r.feedback}` : ""} (${r.date})` : "never logged"} → ${r.next}: ${r.change}`),
+  ].join("\n")).join("\n");
 }
 
 /** The tester's reply → { score, issues, accepted, good, solved }, or null when it isn't a review. */

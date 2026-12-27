@@ -26,7 +26,7 @@ Roughly most to least loadable. Mark options in the profile **YES**, **SUB** (su
 | **Vertical pull** | pull-up/chin-up, lat pulldown, assisted pull-up | DB pullover (partial sub only) | doorway-bar pull-up, negatives, band-assisted, band pulldown |
 | **Knee flexion** | seated/lying leg curl | DB leg curl (bench), slider curl | Nordic curl, slider/towel curl, band curl |
 | **Carry / core** | farmer's/trap-bar carry, cable crunch, hanging leg raise, ab wheel, Pallof | suitcase/front-rack carry, plate-loaded plank / side plank, weighted sit-up | plank, side plank, dead bug, hollow, bird dog, band Pallof |
-| **Isolation** | leg extension, cable fly, cable lateral raise, pushdown, calf machines | DB lateral raise, fly, curls, overhead extension, single-leg calf | band lateral raise/curl/pushdown, calf raise off a step |
+| **Isolation** | leg extension, cable fly, cable lateral raise, pushdown, calf machines | DB lateral raise, fly, curls (incline, hammer, Zottman, concentration, spider), overhead extension, skull crusher, Tate press, single-leg calf | band lateral raise/curl/pushdown, calf raise off a step |
 
 **How each exercise is counted** (prescribe, log and progress in this unit, never as reps):
 - **Time (seconds per set):** carries (farmer's, suitcase, front-rack, overhead, sandbag, med-ball), planks and side planks, hollow / superman / L-sit / wall-sit / handstand holds, dead hangs, hill sprints. Prescribe "3 × 40 s @ 24 kg"; log `24x40s`.

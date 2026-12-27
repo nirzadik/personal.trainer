@@ -37,7 +37,7 @@ The knowledge comes from ACSM, NSCA, NASM and ACE frameworks and from 2017-2025 
 ├── scripts/trainer.py    # logging + calculations (Python 3, stdlib only)
 └── assets/               # templates: profile, plan, check-in, decisions
 .claude/skills/crossfit-metcon-builder/   # design, check and log new metcons (Node 18+)
-docs/research/            # background research reports (01-25)
+docs/research/            # background research reports (01-28)
 docs/qa/                  # skill QA passes
 app/                      # the Artifact app (src, tests, tools, docs)
 ```

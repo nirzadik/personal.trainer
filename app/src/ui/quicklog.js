@@ -3,7 +3,7 @@
 // the session log and the rotation consistent, and every write comes with an Undo that reverts both.
 // v2: the Easy / Fine / Hard feedback control, and the post-workout review the save tap starts (coach.reviewWorkout).
 
-import { h, safe, toast, plural, errorText, button, createTicker, fmtElapsed, replaceChildren, placeToastHost } from "./components.js";
+import { h, icon, safe, toast, plural, errorText, button, createTicker, fmtElapsed, replaceChildren, placeToastHost } from "./components.js";
 
 /** Exercise feedback values and labels (Session.strength[].feedback, CONTRACT-v2). */
 export const FEEDBACK_OPTIONS = [
@@ -141,6 +141,7 @@ export function workoutDraft(ctx, plan, workout) {
     today: ctx.today(),
     planId: plan?.id ?? null,
     profile: ctx.data.profile,
+    phase: plan?.block?.phase ?? null,
   });
 }
 
@@ -441,4 +442,25 @@ function renderReviewStrip() {
     h("span", { class: "rv-time num", "aria-label": "elapsed" }, elapsed),
     button({ id: "review-stop", label: "Stop", icon: "stop", kind: "stop", small: true, onClick: () => job.ctl.abort() }),
   ));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ask the coach about one exercise (2026-12)
+
+/** "About Back Squat (Full body A, 4 × 5 · aim RIR 2, target 102.5 kg × 5): " — the owner finishes the sentence. */
+export function askCoachText({ name, where = "", facts = [] }) {
+  const inside = [where, ...facts].map((x) => String(x ?? "").replace(/\s+/g, " ").trim()).filter(Boolean).join(", ");
+  return `About ${String(name || "this exercise").trim()}${inside ? ` (${inside})` : ""}: `;
+}
+
+/**
+ * The small "Ask" button of an exercise row. `before` runs first (close a sheet that covers the Coach tab).
+ * @returns {HTMLButtonElement|null} null when the coach isn't there
+ */
+export function askCoachButton(ctx, { name, where = "", facts = [], id = undefined, before = null }) {
+  if (!name) return null;
+  return h("button", {
+    type: "button", class: "btn btn-secondary btn-sm ask-btn", id, "aria-label": `Ask the coach about ${name}`,
+    onClick: () => { before?.(); ctx.chat?.prefill(askCoachText({ name, where, facts })); },
+  }, icon("coach", { size: 18 }), h("span", {}, "Ask"));
 }

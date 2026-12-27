@@ -100,6 +100,7 @@ Mark 1-2 main compounds per strength workout "heavy": true. They build strength;
 ### 3.5 Exercise selection
 - **Cover across the week:** squat, hinge, horizontal and vertical push and pull, single-leg, core. Push:pull ~1:1 (or pull-biased); squat:hinge balanced. Hamstrings need a hinge plus knee flexion (on different days, §3.3); quads need a squat or press plus knee extension if available. 1-3 exercises per muscle per week, different angles.
 - **Order:** jumps or throws (if any) → heavy lifts → other compounds → isolation → core.
+- **Arms, direct work every week** (checked: ARMS_LOW): 4-6 sets each for biceps and triceps, as a curl + triceps superset on two strength days (2-3 × 8-15, 60-75 s, last, ~6 min). Change the pair each block: incline, barbell, spider, hammer, Zottman or concentration curl; overhead extension first choice (long head on stretch), else skull crusher, close-grip bench, dips, Tate press. No time: drop another small isolation. Not the day before heavy pulls or strict gymnastics.
 - **Loadability:** the most loadable option the location allows (barbell > dumbbells/machines > unilateral > bands/bodyweight). With a low load ceiling, raise reps (10-20) or use a 3 s eccentric or pauses. Bodyweight pulls and dips: progress reps to 10-12, then add load; below 5 reps use a band or the eccentric.
 - **No machines:** knee flexion = Nordic or slider curl; quads = heels-elevated or split squat.
 - **Runners** (≥2 runs/week): weekly calf raises (straight and bent knee) and a single-leg or hip-abduction move.
@@ -107,6 +108,9 @@ Mark 1-2 main compounds per strength workout "heavy": true. They build strength;
 
 ### 3.6 Loads and progression
 - **Use each lift's provided next target as given** (progression, effort, feedback and the layoff discount are already applied). Without one: logged loads for the same exercise, else known lifts, else loadKg null + targetRir 3: the app gives a start load and range (a new or substituted exercise too).
+- **Not everything goes up at once** (the targets already apply it): per workout at most 2 loads rise (novices 3) and a third of the known exercises repeats; the turn rotates. "Waits its turn" = same load and reps. Steps +2-5%, never over ~10%; if the next dumbbell is a bigger jump, first two reps above the range. Deload, taper: nothing rises.
+- **"double" needs a rep range** ("8-10", "12-15"), the same all block: a fixed "10" adds load after every good day.
+- **Strict skill with a known max** (knownLifts with reps, no load): 4-6 sets of 40-60% of it (max 5 → 2-3), +1-2 total reps a week, retest every 4-6 weeks; same set size in metcons.
 - **progression:** "linear" for novice heavy lifts (fixed reps, load up each exposure); "double" for others and accessories (reps up to the top of the range, then load); "rpe" for intermediate+ heavy lifts; "none" for mobility. Carries and holds use "double" on time (seconds up in 5-10 s steps, then load; the app's target gives both).
 - **Sides and implements:** one-side moves (split squat, lunge, single-arm row, side plank) are dosed per side; loadKg is one dumbbell / kettlebell even for a pair (the app shows "2×22.5 kg"); no-load moves (dead bug, bird dog) get no loadKg.
 - **incrementKg:** barbell lower 2.5-5, barbell upper 1-2.5, dumbbells the next available step (usually 2-2.5), machines the stack step, bodyweight 0 (progress reps or tempo).
@@ -302,6 +306,13 @@ Applies when conditioning experience is "none" or null, after >4 weeks without c
 - **Cool-down block (optional):** 3-5 min easy + 2-4 × 30 s stretches if flexibility is a goal.
 - 2-4 items per block, details like "5 min easy row", "10/side".
 
+### 7.1 Something different (checked: NO_CHANGE_UP)
+Most weeks ONE 8-12 min change of pace; rotate it, never the same two weeks running, never instead of main work:
+- **Mobility block** ("kind": "mobility"), after an easy run or upper-body day: 4-5 items on tight spots or next week's lifts (couch stretch, 90/90 switches, deep squat hold, pancake, lat stretch, light Jefferson curl); holds 2-3 × 30-60 s, mild discomfort; no long holds right before heavy or fast work.
+- **Gymnastics skill** (strength block, label "Skill"), fresh after the warm-up: 4-6 short quality sets; one line for 3-4 weeks: strict HSPU · freestanding handstand · L-sit or support hold · tuck front lever · skin the cat · pistol or cossack squat.
+- **Or a playful finisher:** carry medley, get-ups, tempo sets.
+Full-range lifting already builds mobility; don't promise recovery or injury protection from stretching.
+
 ## 8. Writing it (brevity limits, checked in code: TOO_VERBOSE)
 - **focus:** ≤ 50 characters, the week's aim and phase ("Wk 3 build: squat volume, first threshold run").
 - **rationale:** ≤ 2 short sentences, ≤ 160 characters total: 1-2 data points and what changed ("Squat e1RM +3%: loads up. Long run +1 km."). Name a safety limit only if one applies.
@@ -321,6 +332,7 @@ Applies when conditioning experience is "none" or null, after >4 weeks without c
 - [ ] §1 met; every item runnable (a load, or null for the app's start load; pace or rpe; metcon wod id, or format + time + stimulus + scaling).
 - [ ] Every gym strength workout: 1-2 heavy lifts first, 3-5 sets of 3-6, 3-5 min rest, ramp note; RIR by category and week (§3.1); no muscle stacked (§3.3).
 - [ ] Every CrossFit workout: Part A 10-20 min, then a hard metcon from the list that Part A doesn't pre-tire; metcons differ (§5.3, §5.8).
+- [ ] Direct biceps and triceps work on two days; one mobility or skill piece; at most 2 loads up per workout.
 - [ ] Sets per muscle and push:pull in range; run caps, ≥80% easy; metcons fit experience and gates.
 - [ ] H budget and order (§6.2); brevity (§8); nothing repeated.
 `;

@@ -6,9 +6,10 @@
 // Decision rules and sources: docs/research/08-adaptive-planning.md.
 
 import {
-  adherence, daysBetween, exerciseStats, exposures, formatPace, nextTarget, paceSecPerKm, rirAims, runningLoad, todayISO, weekStartOf,
+  adherence, daysBetween, exerciseStats, exposures, formatPace, nextTarget, planTargets, paceSecPerKm, rirAims, runningLoad, todayISO, weekStartOf,
 } from "./core.js";
 import { normalizePlanBlock } from "./prompts/plan.js";
+import { strictSetSize } from "./wods.js";
 
 /** Byte budget of the digest JSON. */
 export const DIGEST_MAX_BYTES = 6000;
@@ -252,13 +253,15 @@ function strengthSection({ sessionsAsc, plan, profile, today, weeks, weekCtx }) 
   const ids = [...new Set([...items.keys(), ...recentIds])].slice(0, 12);
   const known = new Map((profile?.experience?.knownLifts ?? []).filter((l) => isObj(l) && l.exerciseId).map((l) => [l.exerciseId, l]));
   const rows = [];
+  // the per-workout limits of last plan's workouts: a lift that waits its turn is a hold here too
+  const capped = plan ? safe(() => planTargets(sessionsAsc, { ...plan, block: null }, { today, profile })) : null;
   for (const id of ids) {
     const planned = items.get(id) ?? null;
     const ex = safe(() => exposures(sessionsAsc, id), []);
     const st = ex.length ? safe(() => exerciseStats(sessionsAsc, id)) : null;
     const lastReps = ex.length ? ex[ex.length - 1].sets.map((s) => n(s.reps)).filter((x) => x != null) : [];
     const item = planned ?? { exerciseId: id, reps: lastReps.length ? String(Math.max(...lastReps)) : "8-12", targetRir: 2, progression: "double", incrementKg: 2.5 };
-    const tgt = safe(() => nextTarget(sessionsAsc, item, { today, profile }));
+    const tgt = capped?.get(id) ?? safe(() => nextTarget(sessionsAsc, item, { today, profile }));
     const fb = feedbackOf(sessionsAsc, id);
     const row = {
       id, n: ex.length,
@@ -288,6 +291,7 @@ function strengthDecision({ row, tgt, fb, planned, trainedLastWeek, known, weekC
     const range = tgt?.lo != null && tgt?.hi != null && tgt.lo < tgt.hi ? `, range ${tgt.lo}-${tgt.hi}` : "";
     if (known && n(known.loadKg)) return { act: "calibrate", kg, why: `no logs yet: profile baseline ${known.loadKg}×${known.reps ?? "?"}${known.rir != null ? `@${known.rir}` : ""}${kg != null ? `; start ${kg} kg${range}` : " as a start"}, adjust by the first set` };
     if (kg != null) return { act: "calibrate", kg, why: `no logs yet: start ${kg} kg${range} (est. from related lifts), adjust by the first set` };
+    if (known && n(known.reps)) return { act: "calibrate", kg: null, why: `no logs yet; max ${known.reps} strict in one set: sets of ${strictSetSize(n(known.reps)).text}` };
     return { act: "calibrate", kg: null, why: "no logs yet: bodyweight, ~3 RIR" };
   }
   if (last?.fb === "hard" && last.pain >= R.painSignal) return { act: "swap", kg: null, why: `felt hard with pain ${last.pain}/10: pain-free variant or range` };
@@ -306,6 +310,7 @@ function strengthDecision({ row, tgt, fb, planned, trainedLastWeek, known, weekC
       : { act: "hold", kg, why: "stall: +1-2 sets if fresh, or change rep scheme" };
   }
   if (planned && !trainedLastWeek && weekCtx.planned && !weekCtx.inProgress) return { act: "repeat", kg, why: "not trained last week: repeat its target" };
+  if (reason === "turn_hold") return { act: "hold", kg, why: tgt.ready != null ? `waits its turn (ready for ${tgt.ready} kg): max 2 loads up per workout` : "waits its turn: other lifts go up in that workout" };
   if (reason === "effort_hold" || flags.includes("effort_overshoot")) return { act: "hold", kg, why: "effort overshot target RIR: consolidate" };
   if (["add_load", "add_reps", "rpe_increase", "add_time", "add_distance"].includes(reason)) return { act: "progress", kg, why: reason === "add_reps" ? "add reps at this load" : reason === "add_time" ? "add seconds at this load" : reason === "add_distance" ? "add metres at this load" : "targets hit: add load" };
   if (reason === "repeat" || reason === "rpe_hold") {
