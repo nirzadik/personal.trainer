@@ -14,6 +14,7 @@
 
 import { getExercise, findExercise, usesExternalLoad, loadingOf, implementCount, parseImplement } from "./catalog.js";
 import { estimateLoad } from "./core.js";
+import { wodItemLoad } from "./wods.js";
 
 /** Stimulus tiers, by CrossFit's unbroken-set definitions: light ≥ 20 reps fresh, moderate 6-19, heavy ≤ 5. */
 export const METCON_TIERS = Object.freeze(["light", "moderate", "heavy"]);
@@ -444,15 +445,37 @@ export function condItemLoads(item, { workout = null, block = null, profile = nu
     return { tier: null, rxKg: null, advKg: null, loadKg: keepLoad ? num(item?.loadKg) : null, rxNote: note, count: 1, basis: null, from: "" };
   }
   const tier = inferTier({ ...item, exerciseId: id });
-  const rxKg = rxLoad(id, { sex, tier, benchmark, equipment: eq });
+  // CONTRACT-v6: a library workout (block.wod) brings CrossFit's own load and, for a barbell, a share of the owner's 1RM
+  const recipe = block?.wod ? wodItemLoad(block.wod, id, Array.isArray(block.items) ? block.items.indexOf(item) : null) : null;
+  const rxKg = recipe ? wodRx(recipe.rx, sex) : rxLoad(id, { sex, tier, benchmark, equipment: eq });
+  if (recipe?.pct && recipe.of) {
+    const own1rm = num(estimateLoad(recipe.of, { sessions, profile, reps: 1, rir: 0, today: today || undefined, locationId: workout?.locationId ?? undefined })?.loadKg);
+    if (own1rm > 0) {
+      const kg = roundToImplement(Math.min(own1rm * recipe.pct, rxKg ?? Infinity), { implement: "barbell", location, sex });
+      const own = keepLoad ? num(item?.loadKg) : null;
+      return { tier, rxKg, advKg: kg, loadKg: own > 0 ? own : kg, rxNote: note, count: 1, basis: "share_of_1rm", from: `${Math.round(recipe.pct * 100)}% of ${recipe.of} ~${own1rm} kg` };
+    }
+  }
   const reps = num(item?.reps) ?? num(/^\s*(\d+)/.exec(String(item?.reps ?? ""))?.[1]);
   const adv = advLoad(id, { tier, reps, sessions, profile, locationId: workout?.locationId ?? null, rxKg, today, equipment: eq });
+  // a library workout uses ONE set of dumbbells: the lightest of the loads its same-weight movements allow
+  if (recipe && adv) {
+    for (const other of block.items) {
+      const r = other !== item && other?.exerciseId ? wodItemLoad(block.wod, other.exerciseId) : null;
+      if (!r || r.pct || r.rx !== recipe.rx || metconMove(other.exerciseId, eq)?.implement !== metconMove(id, eq)?.implement) continue;
+      const o = advLoad(other.exerciseId, { tier: inferTier(other), reps: num(other.reps), sessions, profile, locationId: workout?.locationId ?? null, rxKg, today, equipment: eq });
+      if (num(o?.loadKg) > 0 && o.loadKg < adv.loadKg) adv.loadKg = o.loadKg;
+    }
+  }
   const own = keepLoad ? num(item?.loadKg) : null;
   return {
     tier, rxKg, advKg: adv?.loadKg ?? null, loadKg: own > 0 ? own : adv?.loadKg ?? rxKg, rxNote: note,
     count: condItemCount({ ...item, exerciseId: id }, eq), basis: adv?.basis ?? null, from: adv?.from ?? "",
   };
 }
+
+/** CrossFit's men's load for the owner's sex (women's bars run at about 2/3 of the men's). */
+const wodRx = (rx, sex) => (num(rx) == null ? null : sexIdx(sex) ? Math.round(num(rx) * 0.68) : num(rx));
 
 function resolveId(item) {
   const id = item?.exerciseId;

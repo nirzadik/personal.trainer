@@ -7,6 +7,7 @@ import {
 } from "./util.js";
 import { itemAmount, loadingOf, exerciseLoadText, sidesLabel } from "../catalog.js";
 import { condLoadPromptText } from "../metcon.js";
+import { condAmountText } from "../wods.js";
 
 /** Byte budgets of the snapshot sections (the total is capped separately). */
 export const CONTEXT_BUDGETS = Object.freeze({
@@ -85,14 +86,15 @@ export function formatBlock(block) {
     ].filter(Boolean).join(" ");
     const items = (Array.isArray(b.items) ? b.items : []).map((it) => {
       if (!isPlainObject(it)) return "";
-      const amount = it.reps ? `${it.reps} ` : it.calories ? `${it.calories} cal ` : it.distanceM ? `${it.distanceM} m ` : it.durationSec ? `${it.durationSec}s ` : "";
+      const amt = condAmountText(it);
+      const amount = amt ? `${amt} ` : "";
       // CONTRACT-v4: "3 hang_power_clean [heavy] Rx 84 / you 55 kg" when the item carries Rx / personal loads
       const loads = it.rxKg !== undefined || it.advKg !== undefined ? condLoadPromptText(it) : "";
       return `${amount}${it.exerciseId ?? clip(it.name, 30)}${loads ? ` ${loads}` : it.loadKg ? ` @${fmtNum(it.loadKg)} kg` : ""}`;
     }).filter(Boolean).join(", ");
-    const tail = [b.targetRpe ? `target RPE ${b.targetRpe}` : null, b.scaling ? `scaling: ${clip(b.scaling, 100)}` : null]
+    const tail = [b.goal ? `goal ${b.goal}` : null, b.targetRpe ? `target RPE ${b.targetRpe}` : null, b.scaling ? `scaling: ${clip(b.scaling, 100)}` : null]
       .filter(Boolean).join("; ");
-    return `- conditioning ${shape}: ${items}${tail ? ` (${tail})` : ""}`;
+    return `- conditioning ${b.name ? `"${clip(b.name, 40)}"${b.wod ? ` (wod ${b.wod})` : ""} ` : ""}${shape}: ${items}${tail ? ` (${tail})` : ""}`;
   }
   if (b.kind === "run") {
     const segs = (Array.isArray(b.segments) ? b.segments : []).map((s) => {

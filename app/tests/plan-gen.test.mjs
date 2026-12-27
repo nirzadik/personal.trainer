@@ -47,6 +47,7 @@ const STRENGTH_KEYS = ["exerciseId", "name", "sets", "reps", "durationSec", "dis
 const COND_ITEM_KEYS = ["exerciseId", "name", "reps", "calories", "distanceM", "durationSec", "loadKg", "notes", "tier"];
 const COND_APP_KEYS = ["rxKg", "advKg", "rxNote"]; // CONTRACT-v4: filled by the app (src/metcon.js) on generated plans
 const COND_KEYS = ["kind", "format", "minutes", "rounds", "timeCapMin", "workSec", "restSec", "items", "targetRpe", "scaling", "notes"];
+const COND_LIB_KEYS = ["wod", "name", "goal", "source", "adapted"];
 const RUN_KEYS = ["kind", "runType", "warmupMin", "cooldownMin", "totalKm", "segments", "notes"];
 const SEGMENT_KEYS = ["reps", "distanceM", "durationSec", "target", "recoverySec", "recoveryType"];
 
@@ -57,8 +58,9 @@ function assertFullShape(plan) {
     for (const b of w.blocks) {
       if (b.kind === "strength") for (const it of b.items) assert.deepEqual(Object.keys(it), STRENGTH_KEYS);
       if (b.kind === "conditioning") {
-        assert.deepEqual(Object.keys(b), COND_KEYS);
-        for (const it of b.items) assert.deepEqual(Object.keys(it).filter((k) => !COND_APP_KEYS.includes(k)), COND_ITEM_KEYS);
+        // CONTRACT-v6: a library workout (wod) carries its name, goal and source, and items may have a scheme
+        assert.deepEqual(Object.keys(b).filter((k) => !b.wod || !COND_LIB_KEYS.includes(k)), COND_KEYS);
+        for (const it of b.items) assert.deepEqual(Object.keys(it).filter((k) => !COND_APP_KEYS.includes(k) && !(b.wod && k === "scheme")).sort(), [...COND_ITEM_KEYS].sort());
       }
       if (b.kind === "run") {
         assert.deepEqual(Object.keys(b), RUN_KEYS);
@@ -78,7 +80,7 @@ test("compact output is normalized back to the full CONTRACT shape and validates
   const compact = JSON.parse(PLAN_EXAMPLE);
   assert.ok(!PLAN_EXAMPLE.includes("null") && !PLAN_EXAMPLE.includes("[]") && !PLAN_EXAMPLE.includes('""'), "the example omits nulls and empties");
   assert.ok(!PLAN_EXAMPLE.includes("\n"), "one line");
-  const names = { back_squat: "Back Squat", romanian_deadlift: "Romanian Deadlift", farmer_carry: "Farmer's Carry", power_clean: "Power Clean", row_cal: "Row (calories)", toes_to_bar: "Toes-to-Bar", dumbbell_box_step_over: "Dumbbell Box Step-Over" };
+  const names = { back_squat: "Back Squat", romanian_deadlift: "Romanian Deadlift", farmer_carry: "Farmer's Carry", overhead_press: "Overhead Press", deadlift: nameOf("deadlift"), hang_power_clean: nameOf("hang_power_clean"), push_jerk: nameOf("push_jerk") };
   const full = expandPlan(compact, { nameOf: (id) => names[id], defaultLocationId: "gym" });
   assert.deepEqual(full, clone(PLAN_EXAMPLE_FULL));
   assertFullShape(full);
@@ -152,7 +154,7 @@ test("output size: the mock's 5-workout plan is ≥ 40 % smaller compact than in
   const now = bytes(JSON.stringify(compact));
   assert.ok(now <= old * 0.6, `compact ${now} B vs old ${old} B`);
   assert.ok(now <= bytes(JSON.stringify(full)) * 0.8, "also ≥ 20 % below the full shape on one line");
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 4, "write, test, improve, test again");
 });
 
 // ---------- prompt ----------
@@ -168,7 +170,7 @@ test("plan prompt on the owner-like fixture stays ≤ 60 KB and asks for compact
   assert.ok(prompt.includes(PLAN_EXAMPLE));
   // rules kept: every section heading that applies is still there
   for (const h of ["## 0. Inputs", "## 1. Hard constraints", "## 2. Safety gating", "### 3.2 Heavy lifts", "### 3.3 Don't overload one muscle", "### 3.6 Loads and progression", "### 4.4 Long run", "### 4.6 Beginners",
-    "### 5.1 Every conditioning workout = Part A + Part B", "### 5.8 Newcomer ramp-in", "### 6.4 Template rotations", "## 8. Writing it", "## 9. Self-check"]) assert.ok(prompt.includes(h), h);
+    "### 5.1 A CrossFit workout = Part A + Part B", "### 5.7 Newcomer ramp-in", "### 6.4 Template rotations", "## 8. Writing it", "## 9. Self-check"]) assert.ok(prompt.includes(h), h);
   assert.match(prompt, /- \*\*5 days:\*\*/);
   assert.doesNotMatch(prompt, /- \*\*4 days:\*\*/, "other day counts' templates are not sent");
   assert.doesNotMatch(prompt, /### 4\.8 Race builds/, "no event: no race-build section");
@@ -266,17 +268,19 @@ test("complex tier gets effort medium; 'Try with the faster model' uses the defa
   assert.equal(calls[0].opts.modelTier, "complex");
   assert.equal(calls[0].opts.effort, "medium");
   assert.equal(calls[0].opts.cache, false);
+  const first = calls.length;
   await coach.generatePlan({ modelTier: "default" });
-  assert.equal(calls[1].opts.modelTier, "default");
-  assert.equal(calls[1].opts.effort, undefined);
+  assert.ok(calls.slice(first).every((c) => c.opts.modelTier === "default" && c.opts.effort === undefined), "the tester follows the chosen model");
+  const second = calls.length;
   await coach.generatePlan({ modelTier: "quick" }); // not a plan tier: falls back to complex
-  assert.equal(calls[2].opts.modelTier, "complex");
+  assert.equal(calls[second].opts.modelTier, "complex");
 });
 
 test("faster-model failure records tier default; reviseDraft gets the same handling", async () => {
   const sample = createMockSample({ delayMs: 0, chunkMs: 0 });
   const { coach, store, calls } = await ownerLike({ sample });
   await coach.generatePlan(); // a draft to revise
+  const before = calls.length;
   sample.failNext({ code: "upstream_error", verb: "json", partial: 0.3 });
   const err = await coach.reviseDraft("swap bench for rows", { modelTier: "default" }).catch((e) => e);
   assert.equal(err.code, "upstream_error");
@@ -284,11 +288,11 @@ test("faster-model failure records tier default; reviseDraft gets the same handl
   assert.equal(err.detail.kind, "revise");
   assert.equal(err.detail.tier, "default");
   assert.equal((await store.state.get()).lastPlanError.kind, "revise");
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, before + 1, "a failed write is never tested or retried");
   // the draft JSON in the revise prompt is compact too
   const { plan } = await coach.reviseDraft("more rows");
   assert.ok(plan);
-  const draftJson = calls[2].input.split("# Current draft to revise (JSON)\n")[1].split("\n# ")[0];
+  const draftJson = calls[before + 1].input.split("# Current draft to revise (JSON)\n")[1].split("\n# ")[0];
   assert.ok(!draftJson.includes("null") && !draftJson.includes('"validation"'), "compact draft, no app fields");
 });
 
@@ -306,7 +310,7 @@ test("repair call: compact plan-to-fix JSON, compact format, only the corrected 
   });
   let n = 0;
   const coach = createCoach({
-    runtime: { sample: spy, uid: UID }, store, catalog, knowledge, now: () => new Date(`${TODAY}T18:00:00Z`),
+    runtime: { sample: spy, uid: UID }, store, catalog, knowledge: { ...knowledge, PLAN_TEST_RULES: "" }, now: () => new Date(`${TODAY}T18:00:00Z`),
     core: { ...core, todayISO: () => TODAY, validatePlan: (p, o) => {
       const v = core.validatePlan(p, o);
       return n++ === 0 ? { ...v, ok: false, errors: [{ code: "UNKNOWN_EXERCISE", workoutId: "W1", path: "blocks[1].items[0]", message: "Unknown exercise" }] } : v;

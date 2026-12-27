@@ -1,6 +1,8 @@
 // Plan generation prompts: Plan JSON spec, compact example, allowed-exercise list, repair prompt (owner: Agent B).
 
 import { formatPlanOverview, formatWorkout } from "./context.js";
+import { wodBlock, isLibraryBlock } from "../wods.js";
+import { wodLine } from "../wod-picker.js";
 import { itemMeasure, parseAmount, loadingOf, resolveImplement, exerciseLoadText, withSides } from "../catalog.js";
 import {
   clip, compactJson, compactValue, fmtDuration as fmtDurationLocal, fmtNum, fmtPace as fmtPaceLocal, formatSessionCompact,
@@ -32,6 +34,9 @@ export const ADAPT_INSTRUCTION = [
   "In the rationale (≤ 2 short sentences) say what changed vs last week and why, citing the digest.",
 ].join("\n");
 
+/** Heading of the CrossFit workouts the plan may use (CONTRACT-v6, src/wod-picker.js). */
+export const WODS_HEADING = "CrossFit workouts to choose from";
+
 /** Byte budgets of the plan prompt sections. */
 export const PLAN_BUDGETS = Object.freeze({
   digest: 7000,
@@ -61,12 +66,13 @@ Plan = {"focus": ≤ 50 chars, "rationale": ≤ 2 short sentences ≤ 160 chars 
 Workout = {"id"?="W1","W2"… by position, "title", "type"?="strength"|"run"|"conditioning" by its one main block kind, "hybrid" with 2+ kinds, else "mobility", "locationId"?=the default location, "estMinutes", "intent": 1 sentence ≤ 70 chars, "blocks": [Block]}
 Block is one of:
  {"kind": "warmup"|"cooldown"|"mobility", "minutes", "items": [{"name", "detail"?: ≤ 5 words}]}
- {"kind": "strength", "label"?: "Power"|"Skill"|"Gymnastics" (Part A of a conditioning workout only), "items": [StrengthItem]}
- {"kind": "conditioning", "format": "AMRAP"|"EMOM"|"FOR_TIME"|"RFT"|"INTERVALS"|"TABATA"|"CHIPPER", "minutes"?, "rounds"?, "timeCapMin"?, "workSec"?, "restSec"?, "items": [CondItem], "targetRpe"?, "scaling": one line, keeps the stimulus, ≤ 80 chars, "notes": the stimulus, ≤ 80 chars}
+ {"kind": "strength", "label"?: "Strength"|"Power"|"Skill"|"Gymnastics" (Part A of a conditioning workout only), "items": [StrengthItem]}
+ {"kind": "conditioning", "wod": id from the CrossFit workout list} = that workout; the app fills in everything else. Only without a list, or when the owner asks for their own metcon, write it out:
+ {"kind": "conditioning", "name"?, "format": "AMRAP"|"EMOM"|"FOR_TIME"|"RFT"|"INTERVALS"|"TABATA"|"CHIPPER", "minutes"?, "rounds"?, "timeCapMin"?, "workSec"?, "restSec"?, "items": [CondItem], "targetRpe"?, "scaling": one line, keeps the stimulus, ≤ 80 chars, "notes": the stimulus, ≤ 80 chars}
  {"kind": "run", "runType": "easy"|"long"|"tempo"|"threshold"|"intervals"|"hills"|"fartlek"|"recovery"|"strides"|"race", "warmupMin"?=0, "cooldownMin"?=0, "totalKm" (whole run), "segments": [Segment], "notes"?: ≤ 80 chars}
 Segment = {"reps"?=1, "distanceM" or "durationSec", "target": {"paceSecPerKm"?: [lo, hi], "hrZone": 1-5 or "R" (strides; the app shows bpm), "rpe"?}, "recoverySec"?, "recoveryType"?: "jog"|"walk"|"stand"}
 StrengthItem = {"exerciseId", "name"?=catalog name (omit), "sets", "reps": string "8-12"|"5"|"AMRAP" (rep exercises only), "durationSec" instead of reps for timed exercises (carries, planks, holds, hangs: seconds per set), "distanceM" instead of reps for sleds, crawls, handstand walks (metres per set), "targetRir"?, "loadKg"?, "restSec", "everySec"? (EMOM: start a set every N s; then omit restSec), "heavy"?: true (1-2 main compounds per gym strength workout), "progression"?="double" (|"linear"|"rpe"|"none"), "incrementKg"?, "tempo"?, "notes"?: ≤ 6 words, "alternatives": [1-2 ids], "supersetGroup"?: "A"|"B", "implement"?: only to change the default ("dumbbell_single"|"dumbbell_pair"|"barbell"…)}
-CondItem = {"exerciseId", "name"?=catalog name (omit), "reps"?, "calories"?, "distanceM"?, "durationSec"?, "tier": "light"|"moderate"|"heavy" on every loaded move (the intended stimulus; omit for bodyweight and ergs), "implement"?, "notes"?: ≤ 8 words}. NO loadKg on CondItems: the app writes the CrossFit Rx load for the tier and the owner's load from history.
+CondItem = {"exerciseId", "name"?=catalog name (omit), "reps"? or "scheme"?: "21-15-9", "calories"?, "distanceM"?, "durationSec"?, "tier": "light"|"moderate"|"heavy" on every loaded move (the intended stimulus; omit for bodyweight and ergs), "implement"?, "notes"?: ≤ 8 words}. NO loadKg on CondItems: the app writes the CrossFit Rx load for the tier and the owner's load from history.
 - Every exerciseId and alternatives entry MUST come from the provided exercise list for that workout's locationId. Never invent ids.
 - loadKg (StrengthItems): copy the app-computed target when one is listed (first-time lifts included), else omit it: the app shows a start load and range for any loaded lift. loadKg = ONE implement (2×22.5 kg → 22.5), never on a no-load move (dead bug). One-side moves: reps / seconds per side. paceSecPerKm: from the app-computed paces (s/km). Never estimate or convert.
 - Be brief (the app flags TOO_VERBOSE): never restate numbers the fields hold (sets, reps, RIR, rest, load, pace) in notes; each cue once per plan.`;
@@ -97,24 +103,20 @@ export const PLAN_EXAMPLE_FULL = Object.freeze({
       ],
     },
     {
-      id: "W3", title: "CrossFit: clean + AMRAP", type: "conditioning", locationId: "gym", estMinutes: 42, intent: "Crisp power cleans, then a hard steady AMRAP",
+      id: "W3", title: "CrossFit: press + DT", type: "conditioning", locationId: "gym", estMinutes: 45, intent: "Heavy press fresh, then DT hard",
       blocks: [
-        { kind: "warmup", minutes: 8, items: [{ name: "Row", detail: "3 min easy" }, { name: "Empty-bar clean drills", detail: "2 rounds" }] },
-        { kind: "strength", label: "Power", items: [
-          { exerciseId: "power_clean", name: "Power Clean", sets: 8, reps: "2", durationSec: null, distanceM: null, targetRir: 3, loadKg: null, restSec: null, everySec: 90, heavy: false, progression: "double", incrementKg: 2.5, tempo: null, notes: "build to a crisp double", alternatives: ["dumbbell_hang_clean"], supersetGroup: null },
+        { kind: "warmup", minutes: 8, items: [{ name: "Jog and shoulder circles", detail: "3 min" }, { name: "Empty-bar clean drills", detail: "2 rounds" }] },
+        { kind: "strength", label: "Strength", items: [
+          { exerciseId: "overhead_press", name: "Overhead Press", sets: 5, reps: "3", durationSec: null, distanceM: null, targetRir: 2, loadKg: null, restSec: 150, everySec: null, heavy: false, progression: "double", incrementKg: 2.5, tempo: null, notes: "", alternatives: ["push_press"], supersetGroup: null },
         ] },
-        { kind: "conditioning", format: "AMRAP", minutes: 16, rounds: null, timeCapMin: null, workSec: null, restSec: null, items: [
-          { exerciseId: "row_cal", name: "Row (calories)", reps: null, calories: 12, distanceM: null, durationSec: null, loadKg: null, notes: "", tier: null },
-          { exerciseId: "toes_to_bar", name: "Toes-to-Bar", reps: 10, calories: null, distanceM: null, durationSec: null, loadKg: null, notes: "", tier: null },
-          { exerciseId: "dumbbell_box_step_over", name: "Dumbbell Box Step-Over", reps: 12, calories: null, distanceM: null, durationSec: null, loadKg: null, notes: "", tier: "moderate" },
-        ], targetRpe: 8, scaling: "Knee raises for T2B; lighter DBs", notes: "Steady: same pace every round" },
+        wodBlock("dt"),
       ],
     },
   ],
   notes: ["Swap W1 and W2 if legs are sore"],
 });
 
-const PLAN_KEYS = Object.freeze(["id", "status", "weekStart", "createdAt", "approvedAt", "weeklyTargets", "validation"]);
+const PLAN_KEYS = Object.freeze(["id", "status", "weekStart", "createdAt", "approvedAt", "weeklyTargets", "validation", "review"]);
 const T_PLAN = [["focus", ""], ["rationale", ""], ["block", null], ["workouts", []], ["notes", []]];
 
 /** Plan.block.phase values (PLAN_JSON_SPEC). "test" is a build week that holds a test; the others are reduced or special weeks. */
@@ -227,6 +229,7 @@ export function expandPlan(raw, { nameOf, defaultLocationId, block: defaultBlock
   if (isPlainObject(p?.plan) && Array.isArray(p.plan.workouts)) p = p.plan;
   if (!isPlainObject(p)) p = {};
   const named = (it) => (typeof it.name === "string" && it.name.trim() ? it.name : (typeof nameOf === "function" && it.exerciseId ? nameOf(String(it.exerciseId)) || String(it.exerciseId) : String(it.exerciseId ?? "")));
+  const light = ["deload", "return", "taper", "race"].includes(normalizePlanBlock(p.block, defaultBlock)?.phase);
   const block = (b) => {
     const t = BLOCK_TEMPLATES[b.kind];
     if (!t) return b;
@@ -238,7 +241,13 @@ export function expandPlan(raw, { nameOf, defaultLocationId, block: defaultBlock
         });
       }) });
     }
-    if (b.kind === "conditioning") return fill(b, t, { items: (v) => list(v, (it) => fill({ ...withImplement(it), name: named(it) }, T_COND_ITEM)) });
+    if (b.kind === "conditioning") {
+      // CONTRACT-v6: {"wod": "<id>"} = a library workout; its movements, amounts, clock and notes come from the library
+      const lib = b.wod ? wodBlock(b.wod, { light, targetRpe: light ? Math.min(Number(b.targetRpe) || 7, 7) : Number(b.targetRpe) >= 8 ? b.targetRpe : null, scaling: b.scaling }) : null;
+      if (lib) return fill(lib, t, { items: (v) => list(v, (it) => fill({ ...it, name: named(it) }, T_COND_ITEM)) });
+      const { wod, ...own } = b; // an unknown id: the block stands on its own fields
+      return fill(own, t, { items: (v) => list(v, (it) => fill({ ...withImplement(it), name: named(it) }, T_COND_ITEM)) });
+    }
     if (b.kind === "run") {
       return fill(b, t, { segments: (v) => list(v, (sg) => fill(sg, T_SEGMENT, { target: (tg) => fill(tg, T_TARGET) })) });
     }
@@ -296,7 +305,8 @@ export function compactPlan(plan, { nameOf, defaultLocationId } = {}) {
     const t = BLOCK_TEMPLATES[b.kind];
     if (!t) return b;
     if (b.kind === "strength") return strip(b, t, { items: (v) => list(v, (it) => strip(it, T_STRENGTH_ITEM, nameMap)) });
-    if (b.kind === "conditioning") return strip(b, t, { items: (v) => list(v, (it) => strip(it, T_COND_ITEM, { ...nameMap, ...APP_COND_LOADS })) });
+    if (b.kind === "conditioning" && isLibraryBlock(b)) return { kind: b.kind, wod: b.wod, ...(b.targetRpe ? { targetRpe: b.targetRpe } : {}) };
+    if (b.kind === "conditioning") return strip((({ wod, goal, source, adapted, ...x }) => x)(b), t, { items: (v) => list(v, (it) => strip(it, T_COND_ITEM, { ...nameMap, ...APP_COND_LOADS })) });
     if (b.kind === "run") {
       return strip(b, t, { segments: (v) => list(v, (sg) => strip(sg, T_SEGMENT, {
         target: (tg) => { const c = isPlainObject(tg) ? strip(tg, T_TARGET) : undefined; return c && Object.keys(c).length ? c : undefined; },
@@ -580,10 +590,20 @@ export function buildPlanPrompt(d) {
     { title: "Owner's instruction", body: clip(d.instruction ?? "", 1500) || (revise ? "(none: fix anything that looks off)" : "(none)"), maxBytes: B.instruction },
     { title: runLogged ? "Running paces from the onboarding profile (fallback only: the digest's logged paces win)" : "Running paces (computed by the app)", body: d.pacesText ?? "", maxBytes: 2000 },
     { title: `${ALLOWED_HEADING}: the provided exercise list (the only exerciseIds you may use, by location and movement pattern)`, body: formatAllowedExercises(d.allowedLocations) },
+    { title: WODS_HEADING, body: formatWods(d.wods), maxBytes: 5000 },
     { title: "Plan JSON spec (output format)", body: `${PLAN_JSON_SPEC}\n\nExample of the compact shape (not the content):\n${PLAN_EXAMPLE}` },
   ];
   const room = B.total - utf8Bytes(header) - 4;
   return `${header}\n\n${joinSections(sections, room, "# ")}`;
+}
+
+/**
+ * The CrossFit workout list as prompt text (wod-picker.pickWods), "" without one.
+ * @param {object[]} wods
+ */
+export function formatWods(wods) {
+  if (!Array.isArray(wods) || !wods.length) return "";
+  return "Real CrossFit.com workouts, picked by the app for this kit and history (loads are the owner's). Each CrossFit day's metcon = one of these ids as \"wod\", all different; A = lifts for Part A that don't pre-tire it.\n" + wods.map(wodLine).join("\n");
 }
 
 /**
@@ -682,6 +702,7 @@ export function buildRepairPrompt(d) {
       "- exerciseIds and alternatives only from the allowed list for that workout's location; to fix an id, swap in an allowed exercise of the same pattern",
     ].filter(Boolean).join("\n") },
     { title: `${ALLOWED_HEADING}: the provided exercise list (by location and movement pattern)`, body: formatAllowedExercises(d.allowedLocations) },
+    { title: WODS_HEADING, body: formatWods(d.wods), maxBytes: 5000 },
     { title: "Plan JSON spec (output format)", body: PLAN_JSON_SPEC },
     { title: "Plan to fix (compact JSON)", body: planJsonForPrompt(d.plan, 60000, { nameOf: d.nameOf, defaultLocationId: d.defaultLocationId }) },
   ];
@@ -724,4 +745,138 @@ function annotatePaces(value, fp) {
     return v;
   };
   return truncateBytes(JSON.stringify(compactValue(walk(value, null)) ?? {}), 1500);
+}
+
+// ---------- plan tester + improve phase (CONTRACT-v7) ----------
+
+export const TEST_PROMPT_MARKER = "[Personal Trainer · plan test]";
+export const IMPROVE_PROMPT_MARKER = "[Personal Trainer · plan improve]";
+const SEVERITIES = ["high", "medium", "low"];
+
+/** App findings as prompt lines: errors first, then warnings. */
+function findingsText(validation) {
+  const line = (kind) => (e) => `- ${kind} [${e.code}]${e.workoutId ? ` ${e.workoutId}` : ""}: ${clip(e.message ?? "", 200)}`;
+  const of = (k) => (Array.isArray(validation?.[k]) ? validation[k] : []).filter(isPlainObject);
+  return [...of("errors").slice(0, 20).map(line("ERROR")), ...of("warnings").filter((w) => w.code !== "TOO_VERBOSE").slice(0, 20).map(line("warning"))].join("\n");
+}
+const profileSection = (d) => "```json\n" + JSON.stringify(compactValue(profileForPrompt(profileForPlan(d.profile, d.digest))) ?? {}) + "\n```";
+const planAsText = (plan) => `${formatPlanOverview(plan, { label: "Plan" })}\n${(plan.workouts ?? []).map((w) => formatWorkout(w)).join("\n\n")}`;
+
+/**
+ * The tester's prompt: the finished plan as the owner will read it, with the evidence to judge it on.
+ * @param {object} d buildPlanPrompt's fields plus { testRules, plan, validation, previousReview? }
+ */
+export function buildTestPrompt(d) {
+  const B = PLAN_BUDGETS;
+  const before = Array.isArray(d.previousReview?.issues) ? d.previousReview.issues : [];
+  const header = [
+    TEST_PROMPT_MARKER,
+    "You are the tester of a training plan another coach just wrote. The owner has not seen it yet.",
+    `Today: ${d.today} (${weekdayName(d.today)}). Plan week starts: ${d.weekStart}. Asked for: ${d.workoutCount} workouts${d.minutesPerSession ? ` of ~${d.minutesPerSession} min` : ""}.`,
+    ...(before.length ? ["You tested an earlier version; it was then improved. Check whether each earlier issue is really solved, and whether the changes broke anything. Don't add polish you skipped the first time."] : []),
+    `Reply with ONLY one compact JSON object: {"score": 0-10 (one decimal), "issues": [{"workout": "W2" or null for the whole week, "severity": "high"|"medium"|"low", "problem": ≤ 30 words with the evidence, "fix": ≤ 35 words, concrete}], "accepted": [{"code": app finding code, "workout"?: "W2", "why": ≤ 15 words}], "good": ≤ 20 words on what the plan gets right${before.length ? ', "solved": [numbers of the earlier issues that are solved]' : ""}}. Plain words: the owner reads problem, fix and good.`,
+  ].join("\n");
+  const recent = Array.isArray(d.recentSessions) ? d.recentSessions : [];
+  return `${header}\n\n${joinSections([
+    { title: "What to check", body: String(d.testRules ?? "") },
+    { title: "Owner's instruction for this plan", body: clip(d.instruction ?? "", 1500) || "(none)" },
+    { title: PROFILE_HEADING, body: profileSection(d), maxBytes: B.profile },
+    { title: "Coach memory", body: d.memoryText ?? "", maxBytes: B.memory },
+    { title: DIGEST_HEADING, body: isPlainObject(d.digest) ? formatDigest(d.digest) : "", maxBytes: B.digest },
+    { title: "Sessions, last 14 days (oldest first)", body: recent.map((s) => formatSessionCompact(s, { notesChars: 160, withId: false })).join("\n") || "None logged.", maxBytes: B.sessions },
+    { title: RUN_CAPS_HEADING, body: runCaps(d.runLoad).text },
+    { title: "Previous plan", body: isPlainObject(d.previousPlan) ? (d.previousPlan.workouts ?? []).map((w) => formatWorkout(slimWorkout(w))).join("\n\n") : "", maxBytes: B.previousPlan },
+    { title: WODS_HEADING, body: formatWods(d.wods), maxBytes: 5000 },
+    { title: "Earlier issues", body: before.map((x, i) => `${i + 1}. [${x.severity}]${x.workout ? ` ${x.workout}` : ""}: ${x.problem} → ${x.fix}`).join("\n") },
+    { title: "App findings on this version", body: findingsText(d.validation) || "None." },
+    { title: "The plan to test", body: planAsText(d.plan), maxBytes: 40000 },
+  ], B.total, "# ")}`;
+}
+
+/** The tester's reply → { score, issues, accepted, good, solved }, or null when it isn't a review. */
+export function normalizeReview(raw, plan) {
+  if (!isPlainObject(raw) || !Array.isArray(raw.issues)) return null;
+  const ids = new Set((plan?.workouts ?? []).map((w) => w.id));
+  const wid = (v) => (ids.has(String(v ?? "").trim().toUpperCase()) ? String(v).trim().toUpperCase() : null);
+  const issues = raw.issues.filter(isPlainObject).map((x) => ({
+    workout: wid(x.workout), severity: SEVERITIES.includes(x.severity) ? x.severity : "medium",
+    problem: clip(String(x.problem ?? "").trim(), 260), fix: clip(String(x.fix ?? "").trim(), 300),
+  })).filter((x) => x.problem).sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity)).slice(0, 8);
+  const score = Number(raw.score);
+  return {
+    score: raw.score != null && Number.isFinite(score) ? Math.round(Math.min(10, Math.max(0, score)) * 10) / 10 : null, issues,
+    accepted: (Array.isArray(raw.accepted) ? raw.accepted : []).filter((x) => isPlainObject(x) && x.code)
+      .map((x) => ({ code: clip(String(x.code), 40), workout: wid(x.workout), why: clip(String(x.why ?? ""), 140) })).slice(0, 20),
+    good: clip(String(raw.good ?? "").trim(), 200),
+    solved: (Array.isArray(raw.solved) ? raw.solved : []).map(Number).filter((n) => Number.isInteger(n) && n >= 1),
+  };
+}
+
+/**
+ * The improve prompt: fix the tester's issues and the app's errors, touching nothing else.
+ * @param {object} d buildPlanPrompt's fields plus { plan, review, validation, testRules, defaultLocationId, locationIds }
+ */
+export function buildImprovePrompt(d) {
+  const minutes = Number(d.minutesPerSession) || null;
+  const errors = (Array.isArray(d.validation?.errors) ? d.validation.errors : []).filter(isPlainObject);
+  const header = [
+    IMPROVE_PROMPT_MARKER,
+    "You are the owner's coach. A tester checked your training plan before the owner sees it. Improve the plan: solve every issue below" + (errors.length ? ", and every app error." : "."),
+    "Change only what the issues need; everything else stays exactly as it is. If a tester's fix would break a constraint or make the week worse, solve the problem another way.",
+    `Reply with ONLY one compact JSON object: {"workouts": [each changed Workout, COMPLETE and with its "id", in the format of the spec], "order"?: [all current workout ids in their new order, only to reorder the week], "focus"?, "rationale"?, "notes"? (only when they must change), "changes": [≤ 6 strings, ≤ 15 words, plain words: what you changed and why]}.`,
+  ].join("\n");
+  return `${header}\n\n${joinSections([
+    { title: "Tester's issues", body: (d.review?.issues ?? []).map((x, i) => `${i + 1}. [${x.severity}]${x.workout ? ` ${x.workout}` : ""}: ${x.problem} → ${x.fix}`).join("\n") || "- (none)" },
+    { title: "App errors (must be gone)", body: errors.slice(0, 30).map((e) => `- [${e.code}]${e.workoutId ? ` ${e.workoutId}` : ""}${e.path ? ` ${e.path}` : ""}: ${clip(e.message, 200)}`).join("\n") },
+    { title: "Constraints", body: [
+      `- the week keeps exactly ${d.workoutCount} workouts${minutes ? `; each estMinutes ≤ ${minutes + 15} (aim for ≤ ${minutes})` : ""}`,
+      Array.isArray(d.locationIds) && d.locationIds.length ? `- locationId one of: ${d.locationIds.join(", ")}` : "",
+      `- running: ${runCaps(d.runLoad).text}`,
+      "- exerciseIds and alternatives only from the allowed list for that workout's location",
+      "- metcons: ids already in the plan stay valid. A \"wod\" block can't be edited from outside: to change its movements pick another id from the list; its fixed movements and loads come from the app",
+      "- ids in \"workouts\" and \"order\" are the current ones; the app renumbers by position afterwards, so texts name workouts by title, not by id",
+      "- the tester checks again with the list under \"What the tester checks\"",
+    ].filter(Boolean).join("\n") },
+    { title: "Owner's instruction for this plan", body: clip(d.instruction ?? "", 1500) || "(none)" },
+    { title: PROFILE_HEADING, body: profileSection(d), maxBytes: PLAN_BUDGETS.profile },
+    { title: DIGEST_HEADING, body: isPlainObject(d.digest) ? formatDigest(d.digest) : "", maxBytes: PLAN_BUDGETS.digest },
+    { title: "App-computed next targets (copy into loadKg)", body: formatTargets(d.targets), maxBytes: PLAN_BUDGETS.targets },
+    { title: "What the tester checks", body: String(d.testRules ?? "") },
+    { title: `${ALLOWED_HEADING}: the provided exercise list (by location and movement pattern)`, body: formatAllowedExercises(d.allowedLocations) },
+    { title: WODS_HEADING, body: formatWods(d.wods), maxBytes: 5000 },
+    { title: "Plan JSON spec (format of a Workout)", body: PLAN_JSON_SPEC },
+    { title: "Current plan (compact JSON; ids are W1, W2… by position)", body: planJsonForPrompt(d.plan, 60000, { nameOf: d.nameOf, defaultLocationId: d.defaultLocationId }) },
+  ], PLAN_BUDGETS.total, "# ")}`;
+}
+
+/**
+ * Put an improve reply into the plan: changed workouts replace theirs by id, then the new order; ids are renumbered.
+ * @returns {{ raw: object, moved: Record<string, string>, changes: string[] } | null} raw = compact plan for normalizePlan; null = nothing usable
+ */
+export function mergeImproved(plan, reply, { nameOf, defaultLocationId } = {}) {
+  if (!isPlainObject(reply)) return null;
+  const base = compactPlan(plan, { nameOf, defaultLocationId });
+  const ids = plan.workouts.map((w) => w.id);
+  const list = (Array.isArray(reply.workouts) ? reply.workouts : []).filter((w) => isPlainObject(w) && Array.isArray(w.blocks) && w.blocks.length);
+  const whole = list.length === ids.length;
+  const next = new Map(ids.map((id, i) => [id, base.workouts[i]]));
+  const touched = new Set();
+  list.forEach((w, i) => {
+    const id = ids.includes(w.id) ? w.id : whole && w.id == null ? ids[i] : null;
+    if (!id || touched.has(id)) return;
+    next.set(id, w);
+    touched.add(id);
+  });
+  const order = Array.isArray(reply.order) && reply.order.length === ids.length && new Set(reply.order).size === ids.length && reply.order.every((x) => ids.includes(x)) ? reply.order : ids;
+  const moved = order.some((x, i) => x !== ids[i]);
+  const text = {};
+  for (const k of ["focus", "rationale"]) if (typeof reply[k] === "string" && reply[k].trim()) text[k] = reply[k];
+  if (Array.isArray(reply.notes)) text.notes = reply.notes;
+  if (!touched.size && !moved && !Object.keys(text).length) return null;
+  const workouts = order.map((id, i) => ({ ...next.get(id), id: `W${i + 1}` }));
+  return {
+    raw: { ...base, ...text, workouts },
+    moved: Object.fromEntries(order.map((id, i) => [id, `W${i + 1}`])),
+    changes: (Array.isArray(reply.changes) ? reply.changes : []).map((x) => clip(String(x ?? "").trim(), 160)).filter(Boolean).slice(0, 6),
+  };
 }

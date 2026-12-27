@@ -23,7 +23,7 @@ test("the prompt's example plan passes the new checks", () => {
   assert.deepEqual(v.errors, []);
   assert.ok(!v.warnings.some((w) => NEW_CODES.test(w.code)), JSON.stringify(v.warnings));
   assert.ok(example.workouts[0].blocks[1].items[0].heavy === true, "example shows a heavy lift");
-  assert.equal(example.workouts[2].blocks[1].label, "Power", "example shows a CrossFit Part A");
+  assert.equal(example.workouts[2].blocks[1].label, "Strength", "example shows a CrossFit Part A");
 });
 
 test("gym: missing heavy lift, RDL + Nordic, and three quad exercises are flagged", () => {
@@ -91,7 +91,7 @@ test("time estimate uses rest per set, EMOM intervals and ramp sets for heavy li
 test("knowledge texts carry the new rules and stay within the prompt budget", () => {
   assert.match(PLAN_RULES, /### 3\.2 Heavy lifts/);
   assert.match(PLAN_RULES, /### 3\.3 Don't overload one muscle/);
-  assert.match(PLAN_RULES, /### 5\.1 Every conditioning workout = Part A \+ Part B/);
+  assert.match(PLAN_RULES, /### 5\.1 A CrossFit workout = Part A \+ Part B/);
   assert.match(CHAT_RULES, /≤80 words/);
   assert.ok(new TextEncoder().encode(PLAN_RULES).length < 48 * 1024);
 });

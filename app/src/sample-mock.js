@@ -14,7 +14,7 @@
 
 import { EVENT_PREFIX, INSTRUCTIONS_END, MODE_LINE, UNANSWERED_NOTE } from "./prompts/chat.js";
 import { checkToolSpec } from "./prompts/tools.js";
-import { ALLOWED_HEADING, PLAN_PROMPT_MARKER, PROFILE_HEADING, REPAIR_PROMPT_MARKER, RUN_CAPS_HEADING, compactPlan } from "./prompts/plan.js";
+import { ALLOWED_HEADING, IMPROVE_PROMPT_MARKER, PLAN_PROMPT_MARKER, TEST_PROMPT_MARKER, PROFILE_HEADING, REPAIR_PROMPT_MARKER, RUN_CAPS_HEADING, compactPlan } from "./prompts/plan.js";
 import { SUMMARY_PROMPT_MARKER } from "./prompts/summary.js";
 import { COMMENT_PROMPT_MARKER } from "./prompts/comment.js";
 import { measureOf } from "./catalog.js";
@@ -744,6 +744,13 @@ export function createMockSample({ delayMs = 400, chunkMs = 25, catalog = null }
 
   async function jsonAnswer(parts, o) {
     const text = parts.whole;
+    // the plan tester: one finding on the first look, solved after the improve step (which only rewrites the focus)
+    if (text.startsWith(TEST_PROMPT_MARKER)) {
+      return text.includes("# Earlier issues")
+        ? { score: 9, issues: [], accepted: [], solved: [1], good: "Clear order and enough easy running." }
+        : { score: 7, issues: [{ workout: null, severity: "medium", problem: "The focus line doesn't say what the week builds.", fix: "Name the main lift and the run goal in the focus." }], accepted: [], good: "Clear order and enough easy running." };
+    }
+    if (text.startsWith(IMPROVE_PROMPT_MARKER)) return { workouts: [], focus: "Mock week: squat strength + easy running", changes: ["Focus now names the main lift and the run goal"] };
     if (text.includes(PLAN_PROMPT_MARKER) || text.includes(REPAIR_PROMPT_MARKER)) {
       let profile = parseProfileFromPrompt(text);
       if (!profile && text.includes(REPAIR_PROMPT_MARKER)) profile = null;

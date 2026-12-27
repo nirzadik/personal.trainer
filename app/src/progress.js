@@ -430,14 +430,14 @@ function conditioningSection({ sessionsAsc, plan, profile, weekCtx }) {
 }
 function conditioningDecision(cond, weekAct) {
   if (!cond) return null;
-  if (!cond.logged) return { act: "calibrate", why: cond.experience === "regular" ? "no logs: moderate metcon, RPE ≤7" : "no logs: newcomer ramp (short, RPE ≤6-7)" };
+  if (!cond.logged) return { act: "calibrate", why: cond.experience === "regular" ? "no logs: full CrossFit workouts, first one RPE 8" : "no logs: newcomer ramp (short, RPE ≤6-7)" };
   if (weekAct === "deload") return { act: "deload", why: "deload week: half the volume, RPE ≤7" };
   const over = cond.recent.filter((r) => r.incomplete || (r.rpe != null && (r.targetRpe != null ? r.rpe >= r.targetRpe + 2 : r.rpe >= 9.5)));
   if (over.length) return { act: "hold", why: "a metcon was unfinished or far above target RPE: same dose" };
   if (cond.planned && cond.done < cond.planned && !cond.inProgress) return { act: "repeat", why: `${cond.done} of ${cond.planned} done: repeat, no increase` };
   if (["hold", "repeat", "reduce_volume", "return"].includes(weekAct)) return { act: "hold", why: "recovery or completion signals: same dose" };
-  if (cond.recent.some((r) => r.scaled)) return { act: "progress", why: "done at target effort but scaled: reduce scaling one step" };
-  return { act: "progress", why: "done at target effort: +1 round or +2-3 min (≤+20% time domain)" };
+  if (cond.recent.some((r) => r.scaled)) return { act: "progress", why: "done at target effort but scaled: less scaling" };
+  return { act: "progress", why: "done at target effort: new workouts, same hard effort (RPE 8-9); progress = heavier bar or a faster repeat" };
 }
 
 // ---------------------------------------------------------------- main

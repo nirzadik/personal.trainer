@@ -6,9 +6,10 @@ export { CHAT_RULES, REVIEW_RULES } from "./chat.js";
 export { ONBOARDING_RULES } from "./onboarding.js";
 export { PLAN_RULES } from "./plan.js";
 export { COMMENT_RULES } from "./comment.js";
+export { PLAN_TEST_RULES } from "./plan-test.js";
 
 /**
  * Version stamp of the knowledge strings (ISO date of the last substantive edit).
  * @type {string}
  */
-export const KNOWLEDGE_VERSION = "2026-12-15";
+export const KNOWLEDGE_VERSION = "2026-12-27";
