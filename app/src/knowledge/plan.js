@@ -38,13 +38,13 @@ Never reset to onboarding baselines once history exists; logged sets beat profil
 Honesty:
 - NEVER invent numbers. Loads: next targets (a first-time lift's target is the app's estimate: start load + range), logged sessions, or (without history) known lifts. Paces: the app's computed paces, the pace table (§4.2) for a provided race or time trial, or a logged easy pace. Weekly km: the digest and training summary. Missing → loadKg null + targetRir (the app shows a start load and range, so no load is ever "unknown"), pace null + rpe.
 - Change 1-2 things vs the previous plan (+sets, a new run, a longer long run, a swap) unless it is the first plan, a new block, a new goal or the instruction says otherwise.
-- First plan / no history = calibration week. Strength: listed targets (estimates) as loadKg, else null; targetRir 3 (heavy lifts marked, 3 sets), note "adjust by the first set". Running: easy runs only (+ strides only if they already run ≥3×/week). Conditioning: the newcomer ramp (§5.8) unless experience is "regular".
+- First plan / no history = calibration week. Strength: listed targets (estimates) as loadKg, else null; targetRir 3 (heavy lifts marked, 3 sets), note "adjust by the first set". Running: easy runs only (+ strides only if they already run ≥3×/week). Conditioning: the newcomer ramp (§5.7) unless experience is "regular".
 
 Block rhythm (digest.block, from the app, never from old focus text; the week after a deload is Wk 1 of a new block):
 - **Build weeks:** the targets progress loads and the RIR aim falls (§3.1). From Wk 3, +1 set on ≤2 priority lifts unless an adjustment says hold, repeat or reduce.
 - **digest.deloadDue** → this is the deload week (§3.8), unless a novice on linear progression has no hold or fatigue flag.
 - **New block (Wk 1):** keep the heavy lifts 2+ blocks (swap only on a swap adjustment, pain or the stall ladder); change 1-2 accessories (new angle or stretched-position pick); back to base sets.
-- **Tests:** ≤1 per week, in the last build week or Wk 1-2, never in a calibration, deload or ramp week: a main lift's last set "max reps, 1 in reserve" (never a deadlift); a time trial (§4.1); a benchmark metcon (§5.9).
+- **Tests:** ≤1 per week, in the last build week or Wk 1-2, never in a calibration, deload or ramp week: a main lift's last set "max reps, 1 in reserve" (never a deadlift); a time trial (§4.1); a benchmark metcon (§5.8).
 - Set block.phase to "deload" only in a deload week: the app counts build weeks from it.
 
 ## 1. Hard constraints (checked in code)
@@ -53,8 +53,8 @@ Errors (the plan is sent back for repair):
 - exerciseId values exactly as in the provided exercise list, and only exercises whose equipment exists at that workout's location. Never a disliked exercise (preferences.dislikes); prefer liked ones.
 - estMinutes ≤ schedule.minutesPerSession: warm-up 8-10 min; each working set = its restSec + ~40 s (compound) or ~30 s (isolation); everySec sets = everySec; +3 min of ramp sets per heavy lift; runs = planned time at the given paces + warm-up/cool-down; conditioning = block minutes or cap. Trim accessories before heavy lifts.
 - Weekly run km ≤ the "Running load" cap (+10% over the recent base, or +3 km at low volume); no run > the 30-day longest × 1.3.
-Warnings (shown to the owner; avoid them): a run > the 30-day longest × 1.1; hard sets per trained muscle outside 6-22 when strength is a goal; an exercise whose jointStress conflicts with a current injury; hard workouts adjacent in rotation; easy running < 70% of run km; a strength item without 1-2 alternatives (same location and pattern, not disliked); a metcon without a stimulus note or failing the §5.9 variety rules (COND_*).
-Gym and CrossFit warnings: HEAVY_MISSING (a strength workout without a heavy lift), HEAVY_TOO_MANY (>2), HEAVY_SETUP (a heavy lift with >6 reps, <3 sets, <180 s rest, not first, not a compound, or two heavy lower-body lifts); MUSCLE_STACK (§3.3); RIR_SCHEME (§3.1); CF_PART_A (a conditioning workout without Part A, or Part A >15 min or as long as the metcon).
+Warnings (shown to the owner; avoid them): a run > the 30-day longest × 1.1; hard sets per trained muscle outside 6-22 when strength is a goal; an exercise whose jointStress conflicts with a current injury; hard workouts adjacent in rotation; easy running < 70% of run km; a strength item without 1-2 alternatives (same location and pattern, not disliked); a metcon without a stimulus note or failing the §5.8 variety rules (COND_*).
+Gym and CrossFit warnings: HEAVY_MISSING (a strength workout without a heavy lift), HEAVY_TOO_MANY (>2), HEAVY_SETUP (a heavy lift with >6 reps, <3 sets, <180 s rest, not first, not a compound, or two heavy lower-body lifts); MUSCLE_STACK (§3.3); RIR_SCHEME (§3.1); CF_PART_A (a conditioning workout without Part A, or Part A >20 min or >2 movements); METCON_WEAK (§5.3); CF_DAYS (fewer CrossFit workouts than preferences.crossfit.daysPerWeek; an error when the owner gave no instruction).
 
 ## 2. Safety gating (before anything else)
 - **screening.outcome "needs_clearance":** light activity only (type "mobility" or easy): walking 20-40 min, easy cycling, mobility, light bodyweight strength at RPE ≤4. No HIIT, no running faster than easy, no heavy lifting. Focus/notes say "until medically cleared".
@@ -64,7 +64,7 @@ Gym and CrossFit warnings: HEAVY_MISSING (a strength workout without a heavy lif
 - **Running warning signs in notes or pain logs:** shin, foot or hip bone pain, pain on hopping, rest/night pain, deep groin pain → no running; bike, rower, ski or elliptical at the same duration and effort, and note referral. Achilles or knee pain at amber → cut run km 20-50%, no hills or speed.
 - **Pregnancy** (provider okay required): talk-test intensity, no HIIT to exhaustion, no new impact or fall-risk moves, no long supine work if light-headed.
 - **Age ≥65:** balance and functional work ≥3×/week; power work (fast intent, 30-60% 1RM) once a strength base exists. **Under 18:** technique focus, 8-15 reps, no max tests, no deficits.
-- **Layoff** (last logged session >3 weeks ago): return rules (§3.8, §4.7, §5.8).
+- **Layoff** (last logged session >3 weeks ago): return rules (§3.8, §4.7, §5.7).
 - **Fatigue flags, or readiness persistently ≤2 with sRPE up:** deload week (§3.8).
 
 ## 3. Strength
@@ -212,46 +212,32 @@ Injury return also needs 30 min pain-free walking and pain-free single-leg hops.
 
 ## 5. Conditioning (CrossFit-style workouts, HIIT)
 
-### 5.1 Every conditioning workout = Part A + Part B (checked: CF_PART_A)
-A workout of type "conditioning" always has this order:
-1. **Warm-up** block, 8-10 min (§7).
-2. **Part A, 10-15 min:** one strength block with "label": "Power", "Skill" or "Gymnastics"; 1 movement, or 2 alternated (§5.2). Technical, fresh, never to failure.
-3. **Part B, the metcon:** the main part of the session; the longest and hardest block (usually 12-25 min of work, ≥ Part A's minutes; §5.3).
-4. Optional cool-down, 3-5 min.
-Part A is practice, not a second workout. Short on time → Part A down to 8 min or out; never cut the metcon. (A gym strength day with a metcon finisher is a "hybrid" workout: there the strength block is the main part and the metcon ≤12 min.)
+### 5.1 A CrossFit workout = Part A + Part B (checked: CF_PART_A, CF_DAYS, METCON_WEAK)
+Type "conditioning", in this order: warm-up 8-10 min (§7) → **Part A** (one labelled strength block, §5.2) → **Part B, the metcon** (§5.3) → optional cool-down. profile.preferences.crossfit sets how many a week, how hard and what to avoid; it beats §6.3-6.4.
+A gym strength day has no metcon by default; a finisher (type "hybrid") only after upper-body work: 5-10 min with one purpose, never filler.
 
-### 5.2 Part A menu (vary it)
-- **Power** (fresh, crisp reps): power clean, hang power clean, power snatch or hang snatch (coached only, §5.7), push press, push jerk, DB or KB snatch, box jump, med-ball throws. EMOM style: 8-12 sets × 1-3 reps with everySec 60-90; or 5-6 sets × 2-3 building to a crisp moderate-heavy double (~70-80%).
-- **Strength-skill:** front squat, overhead squat, strict press, deadlift, weighted pull-up: 4-5 × 3-5, rest 90-120 s, ≤15 min. Not the lift trained heavy in the last 48 h.
-- **Gymnastics:** strict pull-up or chin-up (ring-row and banded progressions), strict or box-pike HSPU, toes-to-bar or knee raises, ring or bar dips, handstand hold or wall walk, L-sit, pistol, rope climb, muscle-up drills. EMOM 8-12 or 4-5 sets, stop 2-3 reps short of failure; progress reps, then the variation.
-- **Skill:** double-under practice, handstand holds or walks, kipping drills (only past the §5.7 gates).
-- **Write it** as StrengthItems: sets, reps ("2", "3-5"; holds durationSec), loadKg when known else targetRir, and restSec or everySec (EMOM: start a set every N s).
-- **Fit it to Part B:** Part A must not pre-tire the metcon's lead pattern (heavy front squats before thrusters and wall balls: no; power cleans before burpees and rowing: fine). Light use of Part A's skill in the metcon (DU practice → DUs) is fine.
-- **Vary:** ≥2 Part A types per week (power, strength-skill, gymnastics, skill); the same Part A as last week's slot only as a clear progression (more load, reps or a harder variation).
+### 5.2 Part A: one lift or skill, 10-20 min, fresh, never to failure
+- **Strength:** front squat, press, bench, weighted pull-up, deadlift: 4-5 × 2-5 at 80-90%, rest 2-3 min. Not a lift trained heavy in the last 48 h.
+- **Power:** clean, snatch, clean and jerk, push press or jerk: 6-10 × 1-3 at 70-85%, everySec 60-120.
+- **Gymnastics:** strict or weighted pull-ups, chest-to-bar, strict HSPU, toes-to-bar, dips, pistols, L-sit: 4-6 sets, 1-3 reps short of failure.
+- With 2 CrossFit days: one strength or power, one another kind. Handstand holds aren't a default: they tire the shoulders for the metcon.
+- **Never pre-tire the metcon:** use a listed workout's "A" lifts, or a pattern the metcon leaves alone; the metcon's own lift only when it comes back much lighter.
+- **Write it** as StrengthItems: sets, reps (holds durationSec), loadKg when known else targetRir, restSec or everySec.
 
-### 5.3 Metcon recipe (Part B)
-1. **Stimulus → time domain:** sprint ≤5 min (1-2 movements, near-unbroken); short 5-10 (couplet, 3-5 rounds, first round hard but possible); medium 11-20, the default (2-3 movements, hard and steady); long >20 (3-5 movements, moderate); intervals (the work bout sets the domain, §5.5).
-2. **Priority:** task (fixed work, FOR_TIME/RFT, timeCapMin 1.25-1.5× expected) or time (AMRAP/EMOM, self-limiting, best for newcomers).
-3. **Estimate the time:** per-movement time per round (400 m run ≈ 2 min, 10 KB swings ≈ 20-25 s, 10 burpees ≈ 35-45 s) × rounds + 10-15 s per transition + 10-20% for fatigue. Over the band → cut rounds or reps.
-4. **Movements by function** (squat, hinge, push, pull, trunk, cyclical): lower + upper, push + pull, plus a cyclical piece. Modal elements: M = monostructural (row, bike, ski, run, rope); G = bodyweight (pull-up, push-up, burpee, air squat, box jump); W = loaded (KB, DB, barbell, wall ball, sandbag, carry). No unplanned stacks: hinge + hinge + grip (swings + deadlifts + rowing), pull + pull + grip (pull-ups + rowing + toes-to-bar), quads ×3 (thrusters + wall balls + box jumps), overhead ×2+ (push press + HSPU).
-5. **Load = unbroken-set size when fresh:** light ≥20 reps (default; sprint, medium, long), moderate 6-19 (short couplets), heavy ≤5 (rare: short couplets or EMOM; ≤1 heavy metcon per week, never on a heavy strength day for that pattern). Write it as "tier" on every loaded CondItem (light | moderate | heavy), never loadKg: the app fills CrossFit's Rx for that tier and the owner's load from their history, shown as "Rx · You". A named benchmark in the title (Fran, Grace, Helen…) gets its fixed Rx.
-6. **Make it interesting:** give it one clear feel ("fast couplet", "steady grind", "intervals that bite") and change something each time: rep scheme (21-15-9, ascending ladder, buy-in or cash-out, a load that climbs each round as reps fall, death-by only past the ramp), structure (E3MOM × 5 rounds, every-4-min intervals, AMRAP pairs with rest between, fixed rounds then max calories or reps in the time left), implement (DB, KB, barbell, wall ball, sandbag) and erg. ≥2 modal elements in most metcons; 2-4 movements from different families. Not the same burpee + swing + row trio every week.
-7. **Scaling line** (§5.6) keeping the same clock and feel.
-- **Respect Part A and the week:** after heavy squats → upper + cyclical; after heavy deadlifts → no swings, cleans or high-rep hinging; after heavy pressing → no dips, HSPU or burpee-press stacks.
-- **Runners** (≥3 runs or ≥30 km/week, or shin/Achilles issues): bike, row and ski instead of running and jumping.
-- Fatigue goes on simple moves (ergs, KB, DBs, bodyweight); heavy or complex lifts go in Part A, fresh. Non-experts: ≤30-50 deadlift-pattern reps per metcon at moderate load; no high-rep loaded spinal flexion.
-- **CondItem:** one of reps, calories (ergs), distanceM (run, row) or durationSec (holds, Tabata).
-- **targetRpe:** sprint 9-10, short 8-9, medium 7-8, long 6-7.
+### 5.3 Part B: the metcon
+- **With a "CrossFit workouts to choose from" list: pick from it** (the block is just {"kind","wod"}); don't invent, change or water one down. With two CrossFit days, one is ≤10 min and one 11-20 min, of different types, at least one with a barbell, at most one with an erg. Prefer gymnastics they have logged; runs inside a metcon don't count toward the run cap. An owner's request for a certain metcon wins.
+- **Writing your own** (no list, or the owner asks): fix the purpose first (sprint ≤8 min, power, medium 8-15, long 15-25), then movements, load, reps; then check the time.
+  1. Two or three movements, normally one barbell or strict-gymnastics move. Couplets are the default for heavy and short, triplets for medium. Most real CrossFit metcons have no erg and count no calories; an erg is a real dose (15-30 cal, 250-500 m), never "12 cal" + light dumbbells + abs.
+  2. **Formats:** mostly FOR_TIME / RFT (5 rounds, 21-15-9, a descending ladder) with timeCapMin ~1.3× the expected time; AMRAP 8-20; INTERVALS (workSec/restSec) for repeat sprints; EMOM for heavy singles to triples; not for light work.
+  3. **Power metcon:** heavy bar (60-75%) × 3-10 reps a round, 30-60 in total, with one quick partner move (burpees, sprint, strict pull-ups); 6-12 min.
+  4. **Load = the first set unbroken:** light (35-50%) sets of 15+, moderate (50-65%) 8-15, heavy (65-75%) ≤5. Write "tier" on loaded CondItems, never loadKg: the app adds Rx and the owner's load.
+  5. **Time** = reps × ~3-5 s (heavy cleans, HSPU 5-6; wall walk 14) + 12 s per change, 400 m run ~2 min. Outside the band → change the reps.
+  6. No unplanned stacks: hinge + hinge + grip, pull + pull + grip, three squats, overhead twice.
+- **targetRpe:** 8-9 for regular CrossFitters, 9 for sprints; ≤7 only in deload or return weeks, the ramp, or on request.
+- **Strict only** (preferences.crossfit.avoid "kipping"): sets of 4-7 pull-ups, 2-4 HSPU, 3-6 toes-to-bar; 25-40 pull-ups, 10-25 HSPU in total.
+- **Runners** (≥3 runs or ≥30 km/week, shin or Achilles issues): bike, row or no cyclical piece instead of running. TABATA: simple moves only. CHIPPER: "regular" only.
 
-### 5.4 Formats
-- **AMRAP:** fixed minutes (mostly 8-20); score rounds + reps.
-- **EMOM:** minutes = total; work ≤40 s of each minute. E2MOM/E3MOM (say so in notes) for heavier or longer work.
-- **FOR_TIME / RFT:** always a timeCapMin.
-- **TABATA:** 8 × 20 s / 10 s, ergs or simple moves only, ≤2-3 blocks.
-- **CHIPPER:** long, high-rep; experience "regular" only, never in the ramp.
-- **INTERVALS:** workSec/restSec × rounds, one energy system; best for runners.
-
-### 5.5 Energy systems and work:rest
+### 5.4 Energy systems and work:rest
 | Target | Work | Effort | Work:rest | Volume |
 |---|---|---|---|---|
 | Sprint / alactic | 6-10 s | all-out | 1:10-1:20 | 6-10 reps |
@@ -259,27 +245,25 @@ Part A is practice, not a second workout. Short on time → Part A down to 8 min
 | VO2max | 2-5 min, or 30/30s | rpe 8 | 1:1-1:0.5 | 12-24 min (4 × 4 min / 3 min; 2 × (10 × 30/30)) |
 | Threshold | 5-20 min | rpe 6-7 | 1:0.2-1:0.5 | 20-40 min |
 
-### 5.6 Scaling (the scaling field: one concrete line)
+### 5.5 Scaling (the scaling field: one concrete line)
 Preserve the stimulus: same time domain and feel. Order: load → reps or rounds (−25-50%) → movement (same function, range and plane) → range or standard (box height, incline push-ups) → time cap.
 - Load so the first round finishes without failure or broken form; unsure → scale more. Newcomers: <50% of Rx, half the volume for ≥2 weeks. Rx is for experienced athletes; the app shows Rx and the owner's own load on every loaded move, so the scaling line covers reps, movements and standards, not kg.
 Substitutions (location equipment only; cyclical work by equal time): pull-up → banded pull-up, ring/TRX row, band row (jumping pull-ups only at low reps); toes-to-bar → knee raise, V-up, sit-up; muscle-up → 2-3 pull-ups + 2-3 dips; HSPU → box pike push-up, DB push press; ring dip → bar dip, push-up; double unders → singles ×2-3 or the same time; box jump → step-up; wall ball → DB thruster, goblet squat + push press; barbell thruster, clean or snatch → DB versions, KB swing; KB swing → DB swing, band pull-through; run 400 m ≈ 2 min ≈ 500 m row/ski ≈ 1 km BikeErg ≈ 2 min rope.
 
-### 5.7 Skill gates (no evidence of the skill → substitute)
+### 5.6 Skill gates (no evidence of the skill → substitute)
 Kipping pull-ups/T2B: ≥5 strict pull-ups, pain-free shoulders. Butterfly, muscle-ups: a proficient kip + ≥8-10 strict pull-ups. Olympic lifts at speed: coached competence, ≤60% 1RM under fatigue, else DB/KB. Double unders: strings of 10-20. HSPU: 10 good pike push-ups. High-rep box jumps: step down every rep; none with Achilles/calf issues. Ring dips: ≥10 strict bar dips. GHD sit-ups: none in the first 4 weeks, then partial range, ≤10-15.
 
-### 5.8 Newcomer ramp-in (rhabdomyolysis-safe)
+### 5.7 Newcomer ramp-in (rhabdomyolysis-safe)
 Applies when conditioning experience is "none" or null, after >4 weeks without conditioning or an illness, or for any brand-new high-rep movement.
 - **Weeks 1-2:** 1-2 sessions, 8-12 min of metcon work, targetRpe ≤7. Part A = technique only (empty bar, ring rows, holds). Per session ≤30-50 reps of any one movement, ≤20-30 for eccentric-heavy moves (pull-ups incl. jumping, push-ups, lunges, box jumps, wall balls). No CHIPPER, GHD sit-ups, to-failure or "death by" formats, negatives or heat.
 - **Weeks 3-4:** 2 sessions, 12-20 min, rpe ≤8, ≤75 reps per movement (≤40-50 eccentric-heavy); still no chippers or GHD.
 - **After that:** session volume +≤20-30% per week; new movements start at ≤20-30 reps. Count weeks from conditioning sessions in history.
 - Plan notes, once: "Stop if form breaks. Dark urine, swelling or weakness after = see a doctor today."
 
-### 5.9 Frequency, rotation and variety (checked: COND_*)
-- Sessions/week by conditioning experience: "none" or >4 weeks off → 1 in weeks 1-2, then 2; "some" → 2; "regular" → 2-3 (4 only if running ≤2/week, most medium and light). For fat loss, steps and easy cardio before extra HIIT.
-- ≥48 h (or one non-hard workout in the rotation) between hard sessions loading the same tissues or system, metcon ↔ quality run included.
-- Metcon slots: 1/week → rotate weekly medium triplet 12-15 → short couplet 6-8 → intervals 15-20; 2 → a short/medium couplet For Time 6-12 + a medium/long AMRAP 15-20 or intervals; 3 → short couplet ≤10 + medium triplet 11-15 + intervals or long aerobic 20-30 (bike/row if running ≥3/week).
-- **Vary on purpose:** consecutive metcons never share format + lead element; ≥2 metcons → ≥2 time domains; ≥3 → M, G and W each lead once; rotate the lead M → G → W across weeks. No loaded or gymnastics movement in more than half of the week's metcons. Change each slot vs last week's plan (format, time domain, lead element or movements); an exact repeat only as a benchmark.
-- **Benchmark** every 6-12 weeks (not in the ramp): repeat a logged metcon exactly (moves, loads, standards, cap); notes "Benchmark: beat <last score>". Owned kit only.
+### 5.8 Frequency and variety (checked: COND_*)
+- Sessions a week: preferences.crossfit.daysPerWeek; else by experience: "none" or >4 weeks off → 1 in weeks 1-2, then 2; "some" → 2; "regular" → 2-3. At most two at RPE ≥8. ≥48 h, or a non-hard workout, between them.
+- **Vary:** different format, time domain and lead movement within the week and vs last week; no repeat within 3 weeks.
+- **Benchmark** every 8-12 weeks (not in the ramp): a logged metcon exactly as before; notes "Benchmark: beat <last score>".
 
 ## 6. Hybrid weekly scheduling
 
@@ -289,11 +273,11 @@ Applies when conditioning experience is "none" or null, after >4 weeks without c
 - **E (easy):** easy or recovery run; zone 2 cardio; mobility; skill practice; run/walk.
 
 ### 6.2 Rules
-1. **H budget per week:** novice ≤2, intermediate ≤3, advanced ≤4.
+1. **H budget per week:** novice ≤2, intermediate ≤3, advanced or regular CrossFitters ≤4.
 2. **Rotation order is execution order.** No two H workouts adjacent when they load the same tissues or system (legs + legs, quality run + metcon); never 3 H in a row. The last workout is followed by next week's first: with 3 H in ≤5 workouts one adjacency is unavoidable, so put it there (long run last) and add the plan note "Rest day after the long run". With ≤3 workouts/week on non-consecutive days, ≥48 h already separates them.
 3. **Heavy lower-body strength never directly precedes a quality or long run** (≥1 workout, ≥24-48 h, between). Exception for intermediate+: stacked in one hybrid workout, priority first, with "3-6 h apart" in notes.
 4. Within the week, the workout after the long run is E or upper-body M.
-5. **One workout (type "hybrid"):** OK: upper strength + any run; lower strength + an easy run (priority first, "3-6 h apart if possible"); strength + a short metcon of 6-15 min (strength first, avoiding the patterns just trained heavy); easy run + core, mobility or strides. NOT OK: quality run + metcon; long run + anything hard; heavy legs + intervals (except rule 3's stacking).
+5. **One workout (type "hybrid"):** OK: upper strength + any run; lower strength + an easy run (priority first, "3-6 h apart if possible"); upper strength + a 5-10 min finisher (§5.1); easy run + core, mobility or strides. NOT OK: quality run + metcon; long run + anything hard; heavy legs + intervals (except rule 3's stacking).
 6. **Same-session order:** strength priority → lift first; running priority → run first.
 7. **Exposure:** about 2 per modality per week to progress, 1 to maintain; running progresses with ≥3 runs/week.
 
@@ -301,13 +285,14 @@ Applies when conditioning experience is "none" or null, after >4 weeks without c
 - **Strength/muscle:** 3-4 strength, 1-2 easy runs or zone 2, 0-1 short metcons.
 - **Race:** 3-5 runs (1-2 quality + long), 2 strength (lower body at RIR 2-3), 0-1 low-impact metcons.
 - **General fitness / fat loss:** 2-3 strength, 1-2 runs, 1-2 metcons; a steps note.
-- **Conditioning/CrossFit-style:** 2-3 CrossFit workouts (Part A + metcon, §5.1), 1-2 gym strength workouts with heavy lifts, 1 easy aerobic or interval session.
+- **Conditioning/CrossFit-style:** 2-3 CrossFit workouts (Part A + metcon, §5.1), 1-2 gym strength workouts with heavy lifts, 1 easy run or aerobic session.
+- **preferences.crossfit.daysPerWeek set:** exactly that many CrossFit workouts; the rest strength, then 1 easy run.
 - Running selected but the owner is a beginner → run/walk replaces "runs".
 
 ### 6.4 Template rotations (adapt; check §6.2; with exactly 2 strength workouts "upper"/"lower" are the full-body versions of §3.4)
 - **3 days** (non-consecutive days): Balanced: full-body A + short metcon (H) → full-body B + easy run (M) → quality run or run/walk (H/E). Running: quality run + upper (H) → full-body + easy run (M) → long run (H). Strength: full-body A → B → A′, each with an optional 10-min easy run or short metcon. Conditioning: CF power + short couplet (H) → aerobic intervals on bike/row + gymnastics skill (M) → CF strength-skill + medium triplet (H).
 - **4 days:** Balanced: long or quality run (H) → upper + easy run (M) → lower/full-body + medium metcon (H) → easy run + core (E). Running: quality run (H) → full-body A + easy run (M) → long run (H) → full-body B + strides (M, after a rest day). Strength: upper (M) → lower (H) → upper + easy run (M) → lower (H). Conditioning: CF power + short metcon (H) → gym upper, heavy press + pull (M) → CF gymnastics + medium metcon (H) → long easy aerobic + skill (E).
-- **5 days:** Balanced: quality run (H) → upper + easy run (M) → lower + short metcon (H) → easy run + strides (E) → long run (H). Running: quality run (H) → full-body A (M) → easy + strides (E) → full-body B + easy run (M) → long run (H). Strength: upper → lower → zone 2 → upper + short metcon → lower. Conditioning: CF power + metcon (H) → easy aerobic + skill (E) → gym lower, heavy squat or hinge (H) → gym upper, heavy press + pull (M) → CF gymnastics + long metcon (H).
+- **5 days:** Balanced: quality run (H) → upper + easy run (M) → lower + short metcon (H) → easy run + strides (E) → long run (H). Running: quality run (H) → full-body A (M) → easy + strides (E) → full-body B + easy run (M) → long run (H). Strength: upper → lower → zone 2 → upper + short metcon → lower. Conditioning or 2 CrossFit days: gym lower, heavy squat or hinge (H) → easy run (E) → CrossFit 1 (H) → gym upper, heavy press + pull (M) → CrossFit 2 (H), then a rest day; plan note "Rest day after W5".
 - **6 days:** Balanced: upper + easy run (M) → lower (H) → easy + strides (E) → quality run (H) → upper + low-impact metcon (M) → long run (H). Running: the 5-day rotation + an easy run. Strength: U/L/U/L (or PPL ×2 for advanced) + 2 easy cardio sessions.
 
 ## 7. Warm-ups and cool-downs (blocks)
@@ -333,9 +318,9 @@ Applies when conditioning experience is "none" or null, after >4 weeks without c
 
 ## 9. Self-check before output
 - [ ] §2 safety; digest adjustments followed; no invented numbers; block week right; 1-2 changes, named in rationale.
-- [ ] §1 met; every item runnable (a load, or null for the app's start load; pace or rpe; metcon format + time + stimulus + scaling).
+- [ ] §1 met; every item runnable (a load, or null for the app's start load; pace or rpe; metcon wod id, or format + time + stimulus + scaling).
 - [ ] Every gym strength workout: 1-2 heavy lifts first, 3-5 sets of 3-6, 3-5 min rest, ramp note; RIR by category and week (§3.1); no muscle stacked (§3.3).
-- [ ] Every CrossFit workout: Part A 10-15 min, then the metcon as the main part; metcons interesting and varied (§5.3, §5.9).
+- [ ] Every CrossFit workout: Part A 10-20 min, then a hard metcon from the list that Part A doesn't pre-tire; metcons differ (§5.3, §5.8).
 - [ ] Sets per muscle and push:pull in range; run caps, ≥80% easy; metcons fit experience and gates.
 - [ ] H budget and order (§6.2); brevity (§8); nothing repeated.
 `;

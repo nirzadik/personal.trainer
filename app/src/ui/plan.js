@@ -16,6 +16,7 @@ import { MISSED_REASONS, findLoggedSession, logAsPlanned, missingForDirectSave, 
 import { LIVE_EVENT, liveDraftFor, liveElapsedText, discardLiveDraft } from "./workout.js";
 import { garminSection, hrHint } from "./runparts.js";
 import { fillCondItem, condLoadParts, condItemCount } from "../metcon.js";
+import { condAmountText } from "../wods.js";
 
 let runSeq = 0; // unique ids for the per-run "Add to Garmin" sections (v3)
 const garminOpen = new Set(); // workouts whose "Add to Garmin" section is open (kept across re-renders)
@@ -527,6 +528,7 @@ export function mountPlan(el, ctx) {
   function prescription(it, kind) {
     // CONTRACT-v5: "3 × 9 each leg · 2×22.5 kg", "3 × 10 each side" (dead bug: never a load)
     if (kind === "strength") return [safe(() => ctx.catalog.strengthItemText(it), null) ?? `${it.sets} × ${safe(() => ctx.catalog.itemAmount(it).text, null) ?? it.reps}`, it.targetRir != null ? `· aim RIR ${it.targetRir}` : null].filter(Boolean).join(" ");
+    if (it.scheme) return condAmountText(it);
     return [it.reps ? `${it.reps} reps` : null, it.calories ? `${it.calories} cal` : null, it.distanceM ? `${it.distanceM} m` : null, it.durationSec ? `${it.durationSec} s` : null].filter(Boolean).join(" · ");
   }
 
@@ -971,14 +973,10 @@ export function mountPlan(el, ctx) {
     if (b.timeCapMin) shape.push(`cap ${b.timeCapMin} min`);
     if (b.targetRpe) shape.push(`RPE ${b.targetRpe}`);
     return h("section", { class: "block block-cond" },
-      h("h4", { class: "block-title" }, fmt, shape.length ? h("span", { class: "block-sub num" }, shape.join(" · ")) : null),
+      h("h4", { class: "block-title" }, b.name || fmt, shape.length || b.name ? h("span", { class: "block-sub num" }, [b.name ? fmt : null, ...shape].filter(Boolean).join(" · ")) : null),
+      b.goal ? h("p", { class: "block-note wod-goal" }, h("strong", {}, "Goal "), b.goal) : null,
       h("ul", { class: "plain-list movements" }, (b.items || []).map((it) => {
-        const amount = [
-          it.reps ? `${it.reps}` : null,
-          it.calories ? `${it.calories} cal` : null,
-          it.distanceM ? `${it.distanceM} m` : null,
-          it.durationSec ? `${it.durationSec} s` : null,
-        ].filter(Boolean).join(" ");
+        const amount = condAmountText(it);
         const swapBtn = swapControl(sw, it);
         const text = [
           amount ? h("span", { class: "mv-amt num" }, amount) : null,
@@ -993,6 +991,7 @@ export function mountPlan(el, ctx) {
       })),
       b.scaling ? lineClamp(b.scaling, "block-note", h("strong", {}, "Scaling ")) : null,
       b.notes ? lineClamp(b.notes, "block-note") : null,
+      b.source ? h("p", { class: "block-note wod-source" }, [b.source, b.adapted ? `adapted: ${b.adapted}` : null].filter(Boolean).join(" · ")) : null,
     );
   }
 

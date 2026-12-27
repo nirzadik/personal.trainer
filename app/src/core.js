@@ -3,6 +3,7 @@
 // .claude/skills/personal-trainer/scripts/trainer.py (proved by tests/core.test.mjs).
 import { EXERCISES, EQUIPMENT, getExercise, findExercise, expandEquipment, equipmentCheck, measureOf, itemMeasure, usesExternalLoad, loadingOf, implementCount, resolveImplement, parseImplement, needsKg } from "./catalog.js";
 import { condItemLoads, kgText } from "./metcon.js";
+import { condAmountText, metconIssues, metconMinutes, getWod, crossfitPrefs, isRegularCrossfitter } from "./wods.js";
 import {
   ANCHORS as LOAD_ANCHORS, ANCHOR_CROSS as LOAD_ANCHOR_CROSS, STANDARDS, LEVELS as LOAD_LEVELS, DEFAULT_BODYWEIGHT, RATIOS as LOAD_RATIOS,
   WORKING as LOAD_WORKING, SINGLE_IMPLEMENT, FIXED_IMPLEMENTS, KETTLEBELL_SIZES, IMPLEMENTS as LOAD_IMPLEMENTS_STEP, PER_HAND_OF_BARBELL as LOAD_PER_HAND,
@@ -1458,6 +1459,7 @@ function condItemSec(it) {
   return (num(it?.durationSec) || 0) + (num(it?.reps) || 0) * 3 + (num(it?.calories) || 0) * 4 + (dist / 1000) * 300;
 }
 function condBlockMinutes(b) {
+  if (b.wod && !(num(b.minutes) > 0)) return metconMinutes(b) ?? 15; // CONTRACT-v6: a library workout's own estimate, not its cap
   if (num(b.minutes) > 0) return num(b.minutes);
   if (num(b.timeCapMin) > 0) return num(b.timeCapMin);
   const rounds = num(b.rounds) || (b.format === "TABATA" ? 8 : 1);
@@ -1554,7 +1556,8 @@ function metconSig(b) {
  */
 function condTimeDomain(b) {
   let min = null;
-  if (b.format === "TABATA") min = 4;
+  if (b.wod && ["FOR_TIME", "RFT", "CHIPPER"].includes(b.format)) min = metconMinutes(b);
+  else if (b.format === "TABATA") min = 4;
   else if (b.format === "INTERVALS") min = num(b.workSec) > 0 ? num(b.workSec) / 60 : num(b.minutes);
   else if (["FOR_TIME", "RFT", "CHIPPER"].includes(b.format)) min = num(b.timeCapMin) ?? num(b.minutes);
   else min = num(b.minutes);
@@ -1707,8 +1710,8 @@ export const STRESS_TAGS = Object.freeze({
 });
 /** Per workout, per main target muscle (its first primary muscle). */
 export const MUSCLE_SESSION_MAX = Object.freeze({ exercises: 2, sets: 8 });
-/** Part A of a CrossFit workout: 10-15 min (one minute of rounding slack). */
-const PART_A_MAX_MIN = 16;
+/** Part A of a CrossFit workout: 10-20 min, so one heavy lift with full rest fits (one minute of rounding slack). */
+const PART_A_MAX_MIN = 21;
 const muscleLabel = (m) => String(m).replace(/_/g, " ");
 
 /**
@@ -1768,7 +1771,7 @@ function checkRirScheme(plan, items, warn) {
  *   minutesByWorkout: Record<string, number>, runKm: number, longestRunKm: number, conditioningCount: number } }}
  *   Issue = { code, workoutId, path, message }
  */
-export function validatePlan(plan, { profile = null, sessions = [], today, previousPlan = null } = {}) {
+export function validatePlan(plan, { profile = null, sessions = [], today, previousPlan = null, strictCrossfit = false } = {}) {
   const errors = [], warnings = [];
   const err = (code, workoutId, path, message) => errors.push({ code, workoutId: workoutId ?? null, path, message });
   const warn = (code, workoutId, path, message) => warnings.push({ code, workoutId: workoutId ?? null, path, message });
@@ -1798,6 +1801,7 @@ export function validatePlan(plan, { profile = null, sessions = [], today, previ
   const rirItems = []; // every strength item, for the RIR_SCHEME checks
   const phase = String(plan.block?.phase ?? "").toLowerCase();
   const lightWeek = ["deload", "return"].includes(phase);
+  const crossfit = crossfitPrefs(profile), cfRegular = isRegularCrossfitter(profile), cfLight = lightWeek || ["taper", "race"].includes(phase);
   const age = num(profile?.age);
   const noHeavy = profile?.screening?.outcome === "needs_clearance" || profile?.screening?.pregnant === true || age != null && age < 18;
   const strengthGoal = profile?.goals?.modalities?.strength !== false;
@@ -1847,17 +1851,15 @@ export function validatePlan(plan, { profile = null, sessions = [], today, previ
   const checkPartA = (w, wp, condIdx) => {
     const partA = w.blocks.map((b, bi) => ({ b, bi })).filter((x) => x.bi < condIdx && x.b?.kind === "strength" && Array.isArray(x.b.items) && x.b.items.length);
     if (!partA.length) {
-      warn("CF_PART_A", w.id, wp, `${w.title || w.id}: start with 10-15 min of power, skill or gymnastics (a labelled strength block) before the metcon.`);
+      warn("CF_PART_A", w.id, wp, `${w.title || w.id}: start with 10-20 min of strength, power or gymnastics (a labelled strength block) before the metcon.`);
       return;
     }
     const aMin = estimateWorkoutMinutes({ blocks: partA.map((x) => x.b) });
-    const condMin = Math.round(w.blocks.filter((b) => b?.kind === "conditioning").reduce((a, b) => a + condBlockMinutes(b), 0));
     const moves = partA.reduce((a, x) => a + x.b.items.length, 0);
     const issues = [];
-    if (aMin > PART_A_MAX_MIN) issues.push(`~${aMin} min (10-15)`);
-    if (condMin && aMin >= condMin) issues.push(`as long as the ${condMin}-min metcon`);
+    if (aMin > PART_A_MAX_MIN) issues.push(`~${aMin} min (10-20)`);
     if (moves > 2) issues.push(`${moves} movements (1-2)`);
-    if (issues.length) warn("CF_PART_A", w.id, `${wp}.blocks[${partA[0].bi}]`, `Part A: ${issues.join(", ")}. The metcon is the main part.`);
+    if (issues.length) warn("CF_PART_A", w.id, `${wp}.blocks[${partA[0].bi}]`, `Part A: ${issues.join(", ")}. One lift or skill, then the metcon.`);
   };
 
   const checkExercise = (w, path, id, name, eq, kind) => {
@@ -1935,6 +1937,11 @@ export function validatePlan(plan, { profile = null, sessions = [], today, previ
           checkExercise(w, `${ip}.exerciseId`, it.exerciseId, it.name, eq, "conditioning");
         });
         if (!textOf(b.notes)) warn("COND_NO_STIMULUS", w.id, `${bp}.notes`, "Conditioning block has no stimulus note (the intended feel or pace, e.g. \"fast, unbroken: sub-8 min\").");
+        // CONTRACT-v6: a metcon worth doing for a regular CrossFitter (docs/research/21), not in a light week
+        if (cfRegular) {
+          const why = metconIssues(b, { light: cfLight, main: w.type === "conditioning", avoid: crossfit.avoid });
+          if (why.length) warn("METCON_WEAK", w.id, bp, `${b.name || "Metcon"}: ${why.slice(0, 2).join("; ")}.`);
+        }
         metcons.push({ id: w.id, path: bp, format: b.format, element: dominantElement(b), domain: condTimeDomain(b), benchmark: /benchmark/i.test(textOf(b.notes)), moves: metconMoves(b), sig: metconSig(b) });
       } else if (b.kind === "run") {
         if (!RUN_TYPES.includes(b.runType)) err("SCHEMA", w.id, `${bp}.runType`, `Invalid runType "${b.runType}".`);
@@ -1974,6 +1981,12 @@ export function validatePlan(plan, { profile = null, sessions = [], today, previ
     if (cap && minutes > cap + 15) err("TOO_LONG", w.id, wp, `Estimated ${minutes} min exceeds the ${cap} min session (+15 allowed).`);
     hardness.push(h);
   });
+
+  // CONTRACT-v6: the owner's CrossFit days (an error, so the repair call fixes it, only when nothing else was asked for)
+  const cfDays = workouts.filter((w) => w?.type === "conditioning" && (w.blocks || []).some((b) => b?.kind === "conditioning")).length;
+  if (num(crossfit.daysPerWeek) > 0 && !cfLight && cfDays < Math.min(num(crossfit.daysPerWeek), workouts.length)) {
+    (strictCrossfit ? err : warn)("CF_DAYS", null, "workouts", `${cfDays} CrossFit workout${cfDays === 1 ? "" : "s"} (type "conditioning": Part A + a metcon), but the owner wants ${num(crossfit.daysPerWeek)} a week.`);
+  }
 
   const perWeek = num(profile?.schedule?.daysPerWeek);
   if (perWeek && workouts.length !== perWeek) err("WORKOUT_COUNT", null, "workouts", `Plan has ${workouts.length} workouts but the owner trains ${perWeek} days/week.`);
@@ -2020,7 +2033,9 @@ export function validatePlan(plan, { profile = null, sessions = [], today, previ
   // The rotation wraps into next week. 3-day rotations run on non-consecutive days; a long run last is the
   // templates' accepted boundary (a rest day follows it).
   const lastH = hardness[hardness.length - 1];
-  if (hardness.length >= 4 && !lastH?.longRun && hardPair(lastH, hardness[0])) {
+  // a CrossFit owner's week (two hard metcons + two strength days) can't avoid it: the rest day goes there
+  const restAfterLast = num(crossfit.daysPerWeek) >= 2 && hardness.length <= 5;
+  if (hardness.length >= 4 && !restAfterLast && !lastH?.longRun && hardPair(lastH, hardness[0])) {
     warn("HARD_DAYS_ADJACENT", workouts[0]?.id, "workouts[0]",
       `${workouts[workouts.length - 1]?.id} and ${workouts[0]?.id} are back-to-back hard sessions when the rotation starts again.`);
   }
@@ -2238,6 +2253,7 @@ export function normalizeSession(input, { today, now } = {}) {
       scaled: Boolean(c.scaled), rpe: clamp(num(c.rpe), 1, 10), notes: String(c.notes || ""),
       feedback: normalizeFeedback(c.feedback),
       items: normalizeCondItems(c.items), // CONTRACT-v4: per-movement loads actually used
+      ...(getWod(c.wod) ? { wod: getWod(c.wod).id } : {}), // CONTRACT-v6: which library workout it was (no repeats, benchmarks)
     };
   });
   let run = null;
@@ -2322,6 +2338,7 @@ export function normalizeCondItems(list) {
       name: String(it.name || ex?.name || it.exerciseId || ""),
       reps: num(it.reps), calories: num(it.calories), distanceM: num(it.distanceM), durationSec: normDurationSec(it.durationSec),
       loadKg: num(it.loadKg ?? it.kg), notes: String(it.notes || ""),
+      ...(it.scheme ? { scheme: String(it.scheme).slice(0, 40) } : {}),
     };
   }).filter((it) => it.exerciseId || it.name);
 }
@@ -2411,6 +2428,7 @@ export function mergeSessionPatch(existing, patch) {
       const newFmt = rest.format !== undefined ? fmtOf(rest.format) : oldFmt;
       if (rest.format !== undefined) {
         entry.format = newFmt;
+        if (newFmt !== oldFmt) delete entry.wod; // it was another workout than the planned library one
         if (newFmt && !setFormat) setFormat = newFmt;
       }
       const reshaped = (rest.format !== undefined && newFmt !== oldFmt) || num(minutes) != null || num(timeCapMin) != null;
@@ -2486,12 +2504,12 @@ function condDescription(b, loads = null) {
   const items = (b.items || []).map((it, i) => {
     if (!it) return "";
     const name = it.name || getExercise(it.exerciseId)?.name || it.exerciseId || "";
-    const amt = [num(it.reps) ? String(num(it.reps)) : null, num(it.calories) ? `${num(it.calories)} cal` : null,
-      num(it.distanceM) ? `${num(it.distanceM)} m` : null, num(it.durationSec) ? `${num(it.durationSec)} s` : null].filter(Boolean).join(" ");
+    const amt = condAmountText(it);
     const kg = num(it.loadKg) ? `@ ${kgText(num(it.loadKg), loads?.[i]?.count ?? 1, true)}` : null;
     return [amt, name, kg].filter(Boolean).join(" ");
   }).filter(Boolean);
-  return items.length ? `${shape}: ${items.join(", ")}` : shape;
+  const head = b.name ? `${b.name}, ${shape}` : shape;
+  return items.length ? `${head}: ${items.join(", ")}` : head;
 }
 
 /**
@@ -2585,6 +2603,7 @@ export function sessionFromWorkout(workout, { sessions = [], today, planId = nul
     const loads = its.map((it) => condItemLoads(it, { workout: w, block: b, profile, sessions, today: day }));
     return {
       format: COND_FORMATS.includes(b.format) ? b.format : null,
+      ...(b.wod ? { wod: b.wod } : {}),
       description: condDescription({ ...b, items: its }, loads),
       result: { rounds: null, reps: null, timeSec: null, calories: null, completed: true },
       scaled: false,
@@ -2596,14 +2615,14 @@ export function sessionFromWorkout(workout, { sessions = [], today, planId = nul
         return {
           exerciseId: ex?.id ?? it.exerciseId ?? null, name: String(it.name || ex?.name || it.exerciseId || ""),
           reps: num(it.reps), calories: num(it.calories), distanceM: num(it.distanceM), durationSec: num(it.durationSec),
-          loadKg: l.loadKg ?? null, notes: "",
+          loadKg: l.loadKg ?? null, notes: "", ...(it.scheme ? { scheme: String(it.scheme) } : {}),
           target: {
             rxKg: it.rxKg !== undefined ? num(it.rxKg) : l.rxKg, advKg: it.advKg !== undefined ? num(it.advKg) : l.advKg,
             count: l.count, rxNote: it.rxNote || l.rxNote || null, tier: it.tier || l.tier || null,
           },
         };
       }),
-      target: { minutes: num(b.minutes), rounds: num(b.rounds), timeCapMin: num(b.timeCapMin), targetRpe: num(b.targetRpe), scaling: textOf(b.scaling) },
+      target: { minutes: num(b.minutes), rounds: num(b.rounds), timeCapMin: num(b.timeCapMin), targetRpe: num(b.targetRpe), scaling: textOf(b.scaling), ...(b.goal ? { goal: String(b.goal) } : {}) },
     };
   });
 
@@ -2768,6 +2787,7 @@ export function liveSessionInput(live, { now } = {}) {
     notes: String(c.notes || ""),
     feedback: normalizeFeedback(c.feedback),
     items: normalizeCondItems(c.items), // CONTRACT-v4: the loads used, from the sheet's per-movement steppers
+    ...(c.wod ? { wod: c.wod } : {}),
   }));
   return {
     date: l.date,

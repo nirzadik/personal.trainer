@@ -1,6 +1,8 @@
 // Plan generation prompts: Plan JSON spec, compact example, allowed-exercise list, repair prompt (owner: Agent B).
 
 import { formatPlanOverview, formatWorkout } from "./context.js";
+import { wodBlock, isLibraryBlock } from "../wods.js";
+import { wodLine } from "../wod-picker.js";
 import { itemMeasure, parseAmount, loadingOf, resolveImplement, exerciseLoadText, withSides } from "../catalog.js";
 import {
   clip, compactJson, compactValue, fmtDuration as fmtDurationLocal, fmtNum, fmtPace as fmtPaceLocal, formatSessionCompact,
@@ -32,6 +34,9 @@ export const ADAPT_INSTRUCTION = [
   "In the rationale (≤ 2 short sentences) say what changed vs last week and why, citing the digest.",
 ].join("\n");
 
+/** Heading of the CrossFit workouts the plan may use (CONTRACT-v6, src/wod-picker.js). */
+export const WODS_HEADING = "CrossFit workouts to choose from";
+
 /** Byte budgets of the plan prompt sections. */
 export const PLAN_BUDGETS = Object.freeze({
   digest: 7000,
@@ -61,12 +66,13 @@ Plan = {"focus": ≤ 50 chars, "rationale": ≤ 2 short sentences ≤ 160 chars 
 Workout = {"id"?="W1","W2"… by position, "title", "type"?="strength"|"run"|"conditioning" by its one main block kind, "hybrid" with 2+ kinds, else "mobility", "locationId"?=the default location, "estMinutes", "intent": 1 sentence ≤ 70 chars, "blocks": [Block]}
 Block is one of:
  {"kind": "warmup"|"cooldown"|"mobility", "minutes", "items": [{"name", "detail"?: ≤ 5 words}]}
- {"kind": "strength", "label"?: "Power"|"Skill"|"Gymnastics" (Part A of a conditioning workout only), "items": [StrengthItem]}
- {"kind": "conditioning", "format": "AMRAP"|"EMOM"|"FOR_TIME"|"RFT"|"INTERVALS"|"TABATA"|"CHIPPER", "minutes"?, "rounds"?, "timeCapMin"?, "workSec"?, "restSec"?, "items": [CondItem], "targetRpe"?, "scaling": one line, keeps the stimulus, ≤ 80 chars, "notes": the stimulus, ≤ 80 chars}
+ {"kind": "strength", "label"?: "Strength"|"Power"|"Skill"|"Gymnastics" (Part A of a conditioning workout only), "items": [StrengthItem]}
+ {"kind": "conditioning", "wod": id from the CrossFit workout list} = that workout; the app fills in everything else. Only without a list, or when the owner asks for their own metcon, write it out:
+ {"kind": "conditioning", "name"?, "format": "AMRAP"|"EMOM"|"FOR_TIME"|"RFT"|"INTERVALS"|"TABATA"|"CHIPPER", "minutes"?, "rounds"?, "timeCapMin"?, "workSec"?, "restSec"?, "items": [CondItem], "targetRpe"?, "scaling": one line, keeps the stimulus, ≤ 80 chars, "notes": the stimulus, ≤ 80 chars}
  {"kind": "run", "runType": "easy"|"long"|"tempo"|"threshold"|"intervals"|"hills"|"fartlek"|"recovery"|"strides"|"race", "warmupMin"?=0, "cooldownMin"?=0, "totalKm" (whole run), "segments": [Segment], "notes"?: ≤ 80 chars}
 Segment = {"reps"?=1, "distanceM" or "durationSec", "target": {"paceSecPerKm"?: [lo, hi], "hrZone": 1-5 or "R" (strides; the app shows bpm), "rpe"?}, "recoverySec"?, "recoveryType"?: "jog"|"walk"|"stand"}
 StrengthItem = {"exerciseId", "name"?=catalog name (omit), "sets", "reps": string "8-12"|"5"|"AMRAP" (rep exercises only), "durationSec" instead of reps for timed exercises (carries, planks, holds, hangs: seconds per set), "distanceM" instead of reps for sleds, crawls, handstand walks (metres per set), "targetRir"?, "loadKg"?, "restSec", "everySec"? (EMOM: start a set every N s; then omit restSec), "heavy"?: true (1-2 main compounds per gym strength workout), "progression"?="double" (|"linear"|"rpe"|"none"), "incrementKg"?, "tempo"?, "notes"?: ≤ 6 words, "alternatives": [1-2 ids], "supersetGroup"?: "A"|"B", "implement"?: only to change the default ("dumbbell_single"|"dumbbell_pair"|"barbell"…)}
-CondItem = {"exerciseId", "name"?=catalog name (omit), "reps"?, "calories"?, "distanceM"?, "durationSec"?, "tier": "light"|"moderate"|"heavy" on every loaded move (the intended stimulus; omit for bodyweight and ergs), "implement"?, "notes"?: ≤ 8 words}. NO loadKg on CondItems: the app writes the CrossFit Rx load for the tier and the owner's load from history.
+CondItem = {"exerciseId", "name"?=catalog name (omit), "reps"? or "scheme"?: "21-15-9", "calories"?, "distanceM"?, "durationSec"?, "tier": "light"|"moderate"|"heavy" on every loaded move (the intended stimulus; omit for bodyweight and ergs), "implement"?, "notes"?: ≤ 8 words}. NO loadKg on CondItems: the app writes the CrossFit Rx load for the tier and the owner's load from history.
 - Every exerciseId and alternatives entry MUST come from the provided exercise list for that workout's locationId. Never invent ids.
 - loadKg (StrengthItems): copy the app-computed target when one is listed (first-time lifts included), else omit it: the app shows a start load and range for any loaded lift. loadKg = ONE implement (2×22.5 kg → 22.5), never on a no-load move (dead bug). One-side moves: reps / seconds per side. paceSecPerKm: from the app-computed paces (s/km). Never estimate or convert.
 - Be brief (the app flags TOO_VERBOSE): never restate numbers the fields hold (sets, reps, RIR, rest, load, pace) in notes; each cue once per plan.`;
@@ -97,17 +103,13 @@ export const PLAN_EXAMPLE_FULL = Object.freeze({
       ],
     },
     {
-      id: "W3", title: "CrossFit: clean + AMRAP", type: "conditioning", locationId: "gym", estMinutes: 42, intent: "Crisp power cleans, then a hard steady AMRAP",
+      id: "W3", title: "CrossFit: press + DT", type: "conditioning", locationId: "gym", estMinutes: 45, intent: "Heavy press fresh, then DT hard",
       blocks: [
-        { kind: "warmup", minutes: 8, items: [{ name: "Row", detail: "3 min easy" }, { name: "Empty-bar clean drills", detail: "2 rounds" }] },
-        { kind: "strength", label: "Power", items: [
-          { exerciseId: "power_clean", name: "Power Clean", sets: 8, reps: "2", durationSec: null, distanceM: null, targetRir: 3, loadKg: null, restSec: null, everySec: 90, heavy: false, progression: "double", incrementKg: 2.5, tempo: null, notes: "build to a crisp double", alternatives: ["dumbbell_hang_clean"], supersetGroup: null },
+        { kind: "warmup", minutes: 8, items: [{ name: "Jog and shoulder circles", detail: "3 min" }, { name: "Empty-bar clean drills", detail: "2 rounds" }] },
+        { kind: "strength", label: "Strength", items: [
+          { exerciseId: "overhead_press", name: "Overhead Press", sets: 5, reps: "3", durationSec: null, distanceM: null, targetRir: 2, loadKg: null, restSec: 150, everySec: null, heavy: false, progression: "double", incrementKg: 2.5, tempo: null, notes: "", alternatives: ["push_press"], supersetGroup: null },
         ] },
-        { kind: "conditioning", format: "AMRAP", minutes: 16, rounds: null, timeCapMin: null, workSec: null, restSec: null, items: [
-          { exerciseId: "row_cal", name: "Row (calories)", reps: null, calories: 12, distanceM: null, durationSec: null, loadKg: null, notes: "", tier: null },
-          { exerciseId: "toes_to_bar", name: "Toes-to-Bar", reps: 10, calories: null, distanceM: null, durationSec: null, loadKg: null, notes: "", tier: null },
-          { exerciseId: "dumbbell_box_step_over", name: "Dumbbell Box Step-Over", reps: 12, calories: null, distanceM: null, durationSec: null, loadKg: null, notes: "", tier: "moderate" },
-        ], targetRpe: 8, scaling: "Knee raises for T2B; lighter DBs", notes: "Steady: same pace every round" },
+        wodBlock("dt"),
       ],
     },
   ],
@@ -227,6 +229,7 @@ export function expandPlan(raw, { nameOf, defaultLocationId, block: defaultBlock
   if (isPlainObject(p?.plan) && Array.isArray(p.plan.workouts)) p = p.plan;
   if (!isPlainObject(p)) p = {};
   const named = (it) => (typeof it.name === "string" && it.name.trim() ? it.name : (typeof nameOf === "function" && it.exerciseId ? nameOf(String(it.exerciseId)) || String(it.exerciseId) : String(it.exerciseId ?? "")));
+  const light = ["deload", "return", "taper", "race"].includes(normalizePlanBlock(p.block, defaultBlock)?.phase);
   const block = (b) => {
     const t = BLOCK_TEMPLATES[b.kind];
     if (!t) return b;
@@ -238,7 +241,13 @@ export function expandPlan(raw, { nameOf, defaultLocationId, block: defaultBlock
         });
       }) });
     }
-    if (b.kind === "conditioning") return fill(b, t, { items: (v) => list(v, (it) => fill({ ...withImplement(it), name: named(it) }, T_COND_ITEM)) });
+    if (b.kind === "conditioning") {
+      // CONTRACT-v6: {"wod": "<id>"} = a library workout; its movements, amounts, clock and notes come from the library
+      const lib = b.wod ? wodBlock(b.wod, { light, targetRpe: light ? Math.min(Number(b.targetRpe) || 7, 7) : Number(b.targetRpe) >= 8 ? b.targetRpe : null, scaling: b.scaling }) : null;
+      if (lib) return fill(lib, t, { items: (v) => list(v, (it) => fill({ ...it, name: named(it) }, T_COND_ITEM)) });
+      const { wod, ...own } = b; // an unknown id: the block stands on its own fields
+      return fill(own, t, { items: (v) => list(v, (it) => fill({ ...withImplement(it), name: named(it) }, T_COND_ITEM)) });
+    }
     if (b.kind === "run") {
       return fill(b, t, { segments: (v) => list(v, (sg) => fill(sg, T_SEGMENT, { target: (tg) => fill(tg, T_TARGET) })) });
     }
@@ -296,7 +305,8 @@ export function compactPlan(plan, { nameOf, defaultLocationId } = {}) {
     const t = BLOCK_TEMPLATES[b.kind];
     if (!t) return b;
     if (b.kind === "strength") return strip(b, t, { items: (v) => list(v, (it) => strip(it, T_STRENGTH_ITEM, nameMap)) });
-    if (b.kind === "conditioning") return strip(b, t, { items: (v) => list(v, (it) => strip(it, T_COND_ITEM, { ...nameMap, ...APP_COND_LOADS })) });
+    if (b.kind === "conditioning" && isLibraryBlock(b)) return { kind: b.kind, wod: b.wod, ...(b.targetRpe ? { targetRpe: b.targetRpe } : {}) };
+    if (b.kind === "conditioning") return strip((({ wod, goal, source, adapted, ...x }) => x)(b), t, { items: (v) => list(v, (it) => strip(it, T_COND_ITEM, { ...nameMap, ...APP_COND_LOADS })) });
     if (b.kind === "run") {
       return strip(b, t, { segments: (v) => list(v, (sg) => strip(sg, T_SEGMENT, {
         target: (tg) => { const c = isPlainObject(tg) ? strip(tg, T_TARGET) : undefined; return c && Object.keys(c).length ? c : undefined; },
@@ -580,10 +590,20 @@ export function buildPlanPrompt(d) {
     { title: "Owner's instruction", body: clip(d.instruction ?? "", 1500) || (revise ? "(none: fix anything that looks off)" : "(none)"), maxBytes: B.instruction },
     { title: runLogged ? "Running paces from the onboarding profile (fallback only: the digest's logged paces win)" : "Running paces (computed by the app)", body: d.pacesText ?? "", maxBytes: 2000 },
     { title: `${ALLOWED_HEADING}: the provided exercise list (the only exerciseIds you may use, by location and movement pattern)`, body: formatAllowedExercises(d.allowedLocations) },
+    { title: WODS_HEADING, body: formatWods(d.wods), maxBytes: 5000 },
     { title: "Plan JSON spec (output format)", body: `${PLAN_JSON_SPEC}\n\nExample of the compact shape (not the content):\n${PLAN_EXAMPLE}` },
   ];
   const room = B.total - utf8Bytes(header) - 4;
   return `${header}\n\n${joinSections(sections, room, "# ")}`;
+}
+
+/**
+ * The CrossFit workout list as prompt text (wod-picker.pickWods), "" without one.
+ * @param {object[]} wods
+ */
+export function formatWods(wods) {
+  if (!Array.isArray(wods) || !wods.length) return "";
+  return "Real CrossFit.com workouts, picked by the app for this kit and history (loads are the owner's). Each CrossFit day's metcon = one of these ids as \"wod\", all different; A = lifts for Part A that don't pre-tire it.\n" + wods.map(wodLine).join("\n");
 }
 
 /**
@@ -682,6 +702,7 @@ export function buildRepairPrompt(d) {
       "- exerciseIds and alternatives only from the allowed list for that workout's location; to fix an id, swap in an allowed exercise of the same pattern",
     ].filter(Boolean).join("\n") },
     { title: `${ALLOWED_HEADING}: the provided exercise list (by location and movement pattern)`, body: formatAllowedExercises(d.allowedLocations) },
+    { title: WODS_HEADING, body: formatWods(d.wods), maxBytes: 5000 },
     { title: "Plan JSON spec (output format)", body: PLAN_JSON_SPEC },
     { title: "Plan to fix (compact JSON)", body: planJsonForPrompt(d.plan, 60000, { nameOf: d.nameOf, defaultLocationId: d.defaultLocationId }) },
   ];

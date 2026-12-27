@@ -36,6 +36,7 @@ const TOOL_COPY = {
   update_session: "Updating the workout",
   add_coach_note: "Saving a note",
   get_exercise_info: "Looking up the exercise",
+  find_metcons: "Looking through CrossFit workouts",
   request_plan: "Preparing a plan request",
   update_plan_workout: "Adjusting your plan",
   log_wellness: "Saving your readiness",

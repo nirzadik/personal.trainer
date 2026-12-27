@@ -47,6 +47,7 @@ const STRENGTH_KEYS = ["exerciseId", "name", "sets", "reps", "durationSec", "dis
 const COND_ITEM_KEYS = ["exerciseId", "name", "reps", "calories", "distanceM", "durationSec", "loadKg", "notes", "tier"];
 const COND_APP_KEYS = ["rxKg", "advKg", "rxNote"]; // CONTRACT-v4: filled by the app (src/metcon.js) on generated plans
 const COND_KEYS = ["kind", "format", "minutes", "rounds", "timeCapMin", "workSec", "restSec", "items", "targetRpe", "scaling", "notes"];
+const COND_LIB_KEYS = ["wod", "name", "goal", "source", "adapted"];
 const RUN_KEYS = ["kind", "runType", "warmupMin", "cooldownMin", "totalKm", "segments", "notes"];
 const SEGMENT_KEYS = ["reps", "distanceM", "durationSec", "target", "recoverySec", "recoveryType"];
 
@@ -57,8 +58,9 @@ function assertFullShape(plan) {
     for (const b of w.blocks) {
       if (b.kind === "strength") for (const it of b.items) assert.deepEqual(Object.keys(it), STRENGTH_KEYS);
       if (b.kind === "conditioning") {
-        assert.deepEqual(Object.keys(b), COND_KEYS);
-        for (const it of b.items) assert.deepEqual(Object.keys(it).filter((k) => !COND_APP_KEYS.includes(k)), COND_ITEM_KEYS);
+        // CONTRACT-v6: a library workout (wod) carries its name, goal and source, and items may have a scheme
+        assert.deepEqual(Object.keys(b).filter((k) => !b.wod || !COND_LIB_KEYS.includes(k)), COND_KEYS);
+        for (const it of b.items) assert.deepEqual(Object.keys(it).filter((k) => !COND_APP_KEYS.includes(k) && !(b.wod && k === "scheme")).sort(), [...COND_ITEM_KEYS].sort());
       }
       if (b.kind === "run") {
         assert.deepEqual(Object.keys(b), RUN_KEYS);
@@ -78,7 +80,7 @@ test("compact output is normalized back to the full CONTRACT shape and validates
   const compact = JSON.parse(PLAN_EXAMPLE);
   assert.ok(!PLAN_EXAMPLE.includes("null") && !PLAN_EXAMPLE.includes("[]") && !PLAN_EXAMPLE.includes('""'), "the example omits nulls and empties");
   assert.ok(!PLAN_EXAMPLE.includes("\n"), "one line");
-  const names = { back_squat: "Back Squat", romanian_deadlift: "Romanian Deadlift", farmer_carry: "Farmer's Carry", power_clean: "Power Clean", row_cal: "Row (calories)", toes_to_bar: "Toes-to-Bar", dumbbell_box_step_over: "Dumbbell Box Step-Over" };
+  const names = { back_squat: "Back Squat", romanian_deadlift: "Romanian Deadlift", farmer_carry: "Farmer's Carry", overhead_press: "Overhead Press", deadlift: nameOf("deadlift"), hang_power_clean: nameOf("hang_power_clean"), push_jerk: nameOf("push_jerk") };
   const full = expandPlan(compact, { nameOf: (id) => names[id], defaultLocationId: "gym" });
   assert.deepEqual(full, clone(PLAN_EXAMPLE_FULL));
   assertFullShape(full);
@@ -168,7 +170,7 @@ test("plan prompt on the owner-like fixture stays ≤ 60 KB and asks for compact
   assert.ok(prompt.includes(PLAN_EXAMPLE));
   // rules kept: every section heading that applies is still there
   for (const h of ["## 0. Inputs", "## 1. Hard constraints", "## 2. Safety gating", "### 3.2 Heavy lifts", "### 3.3 Don't overload one muscle", "### 3.6 Loads and progression", "### 4.4 Long run", "### 4.6 Beginners",
-    "### 5.1 Every conditioning workout = Part A + Part B", "### 5.8 Newcomer ramp-in", "### 6.4 Template rotations", "## 8. Writing it", "## 9. Self-check"]) assert.ok(prompt.includes(h), h);
+    "### 5.1 A CrossFit workout = Part A + Part B", "### 5.7 Newcomer ramp-in", "### 6.4 Template rotations", "## 8. Writing it", "## 9. Self-check"]) assert.ok(prompt.includes(h), h);
   assert.match(prompt, /- \*\*5 days:\*\*/);
   assert.doesNotMatch(prompt, /- \*\*4 days:\*\*/, "other day counts' templates are not sent");
   assert.doesNotMatch(prompt, /### 4\.8 Race builds/, "no event: no race-build section");

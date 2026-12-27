@@ -17,6 +17,7 @@ import { swapOptions, swappableItems, swapMeasureFields } from "../swap.js";
 import { saveLoggedSession, workoutDraft, feedbackControl, actionToast, aimText, feelHint } from "./quicklog.js";
 import { runPartsEditor, splitRun, garminSection, hrHint } from "./runparts.js";
 import { condLoadParts } from "../metcon.js";
+import { condAmountText } from "../wods.js";
 
 const STORE_KEY = "pt.liveWorkouts.v1";
 const MAX_AGE_MS = 7 * 24 * 3600 * 1000;
@@ -185,7 +186,8 @@ function blockHeading(b) {
     if (b.workSec || b.restSec) shape.push(`${b.workSec || 0} s on / ${b.restSec || 0} s off`);
     if (b.timeCapMin) shape.push(`cap ${b.timeCapMin} min`);
     if (b.targetRpe) shape.push(`RPE ${b.targetRpe}`);
-    return [FORMAT_LABEL[b.format] || b.format || "Conditioning", shape.join(" · ")];
+    const fmt = FORMAT_LABEL[b.format] || b.format || "Conditioning";
+    return [b.name || fmt, [b.name ? fmt : null, ...shape].filter(Boolean).join(" · ")];
   }
   const title = { warmup: "Warm-up", cooldown: "Cool-down", mobility: "Mobility" }[b.kind] || prettifyId(b.kind);
   return [title, b.minutes ? `${b.minutes} min` : ""];
@@ -944,7 +946,7 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
       h("div", { class: "ws-block-head" },
         (block?.items || []).length
           ? h("ul", { class: "plain-list movements ws-moves" }, block.items.map((it, k) => {
-            const amt = [it.reps ? `${it.reps}` : null, it.calories ? `${it.calories} cal` : null, it.distanceM ? `${it.distanceM} m` : null, it.durationSec ? `${it.durationSec} s` : null].filter(Boolean).join(" ");
+            const amt = condAmountText(it);
             const li = items[k];
             const t = li?.target || {};
             // v4 (Agent E): "Rx 43 kg · You 40 kg", the load used now (the stepper) as "You"
@@ -952,6 +954,7 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
             return h("li", {},
               amt ? h("span", { class: "mv-amt num" }, amt) : null,
               h("span", { class: "li-name" }, it.name || exerciseName(catalog, it.exerciseId)),
+              it.notes ? h("span", { class: "li-detail" }, ` · ${it.notes}`) : null,
               rx || you ? loadLineEl(`${pre}-m${k}-load`, rx, you) : null,
             );
           }))
@@ -967,6 +970,8 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
           focusSoon(`${pre}-check`);
         }),
       ),
+      t.goal ? h("p", { class: "ws-hint" }, h("strong", {}, "Goal "), t.goal) : null,
+      block?.notes ? h("p", { class: "ws-hint" }, block.notes) : null,
       t.scaling ? h("p", { class: "ws-hint" }, h("strong", {}, "Scaling "), t.scaling) : null,
       loadSteppers(items, pre),
       c.format === "AMRAP"

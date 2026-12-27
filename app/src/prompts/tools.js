@@ -240,7 +240,7 @@ export const TOOL_SPECS = {
             schedule: { type: "object", description: "daysPerWeek, minutesPerSession, preferredDays[], notes" },
             equipment: { type: "object", description: "defaultLocationId, locations[{id,name,items[],dumbbellMaxKg,kettlebellsKg[],notes}]" },
             experience: { type: "object", description: "level: novice|late_novice|intermediate|advanced, trainingAgeYears, running{currentWeeklyKm,longestRecentRunKm,recentRace{distanceKm,timeSec,date},easyPaceSecPerKm,maxHr,lthr,restingHr (bpm)}, conditioning{experience: none|some|regular}, knownLifts[{exerciseId,loadKg,reps,rir,date}]" },
-            preferences: { type: "object", description: "likes[], dislikes[] (exerciseIds or text), tone, logging" },
+            preferences: { type: "object", description: "likes[], dislikes[] (exerciseIds or text), tone, logging, crossfit{daysPerWeek, intensity: hard|mixed|moderate, avoid[kipping|double_under|exerciseId], notes}" },
             onboarded: BOOL,
           },
         },
@@ -326,7 +326,7 @@ export const TOOL_SPECS = {
     startLabel: "Adjusting the plan…",
     description:
       "Change ONE remaining (not done) workout of the agreed plan: per-item sets/reps (or durationSec/distanceM)/targetRir/loadKg/restSec tweaks, swapTo another exercise id (equipment-checked), drop an item, " +
-      "shorten its conditioning or run, or move it to another rotation position. Done workouts are refused. The app validates the plan (equipment, time, run ramp) and rejects changes that add errors, " +
+      "set its whole metcon (metcon: an id from find_metcons), shorten its conditioning or run, or move it to another rotation position. Done workouts are refused. The app validates the plan (equipment, time, run ramp) and rejects changes that add errors, " +
       "returning the issues. The owner sees each change with Undo. Use for small adjustments after feedback, readiness or a review; structural changes go through request_plan. " +
       "Returns {ok, workout} or {ok:false, issues}.",
     inputSchema: {
@@ -355,6 +355,7 @@ export const TOOL_SPECS = {
             required: ["exerciseId"],
           },
         },
+        metcon: { type: "string", description: "find_metcons id: replaces the workout's metcon (or adds one); \"none\" removes it" },
         conditioningMinutes: NUM,
         conditioningRounds: NUM,
         targetRpe: NUM,
@@ -422,6 +423,27 @@ export const TOOL_SPECS = {
     },
   },
 
+  find_metcons: {
+    name: "find_metcons",
+    startLabel: "Looking through CrossFit workouts…",
+    description:
+      "Search the app's library of real CrossFit.com workouts, already filtered for the owner's equipment, skills, dislikes and recent metcons, with their own loads and a goal time. " +
+      "Use it whenever they want a metcon, a better, harder or different one; never make one up. Returns [{id, line}]; put one in the plan with update_plan_workout {metcon: id}.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        feel: { type: "string", description: "power (heavy bar) | sprint (≤8 min) | classic | gym (strict gymnastics) | intervals | long; omit for a mix" },
+        maxMinutes: NUM, minMinutes: NUM,
+        erg: { type: "boolean", description: "false = no rower or bike" },
+        run: { type: "boolean", description: "false = no running" },
+        barbell: BOOL,
+        include: { type: "array", items: STR, description: "movements it must have" },
+        exclude: { type: "array", items: STR, description: "movements to leave out" },
+        easier: { type: "boolean", description: "true for a tired or deload week" },
+      },
+    },
+  },
+
   get_exercise_info: {
     name: "get_exercise_info",
     startLabel: "Looking up exercise…",
@@ -443,7 +465,7 @@ export const TOOL_SPECS = {
 /** Chat-mode tools in priority order (kept first when `limits().tools.maxCount` is smaller). */
 export const CHAT_TOOL_ORDER = [
   "log_session", "get_plan", "update_session", "update_plan_workout", "log_wellness",
-  "update_profile", "get_history", "request_plan", "add_coach_note", "get_exercise_info",
+  "update_profile", "get_history", "request_plan", "add_coach_note", "get_exercise_info", "find_metcons",
 ];
 
 /**

@@ -12,6 +12,7 @@ import { saveLoggedSession, feedbackControl, feedbackLabel, MISSED_REASONS, aimT
 import { openLiveWorkout } from "./workout.js";
 import { runPartsEditor, runPartsTable, splitRun } from "./runparts.js";
 import { condItemCount, kgText } from "../metcon.js";
+import { condAmountText } from "../wods.js";
 
 const FILTER_KEY = "pt.historyFilter";
 const FILTERS = [
@@ -255,7 +256,7 @@ function condItemsList(ctx, items) {
   const list = (Array.isArray(items) ? items : []).filter((it) => it && (it.exerciseId || it.name));
   if (!list.length) return null;
   return h("ul", { class: "plain-list movements detail-moves" }, list.map((it) => {
-    const amt = [it.reps ? `${it.reps}` : null, it.calories ? `${it.calories} cal` : null, it.distanceM ? `${it.distanceM} m` : null, it.durationSec ? `${it.durationSec} s` : null].filter(Boolean).join(" ");
+    const amt = condAmountText(it);
     const count = condItemCount(it);
     return h("li", {},
       amt ? h("span", { class: "mv-amt num" }, amt) : null,
@@ -670,7 +671,7 @@ function draftFrom(ctx, s) {
       // v4 (Agent E): per-movement loads, as text fields
       items: (c.items || []).map((it) => ({
         exerciseId: it.exerciseId || null, name: exerciseName(ctx.catalog, it.exerciseId, it.name),
-        reps: it.reps ?? "", loadKg: it.loadKg ?? "", calories: it.calories ?? null, distanceM: it.distanceM ?? null, durationSec: it.durationSec ?? null, notes: it.notes || "",
+        reps: it.reps ?? "", loadKg: it.loadKg ?? "", calories: it.calories ?? null, distanceM: it.distanceM ?? null, durationSec: it.durationSec ?? null, notes: it.notes || "", scheme: it.scheme ?? null,
       })),
     },
   };
@@ -1134,6 +1135,7 @@ function openForm(ctx, existing) {
         items: (c.items || []).filter((it) => String(it.name || "").trim() || it.exerciseId).map((it) => ({
           exerciseId: it.exerciseId || null, name: String(it.name || "").trim(), reps: num(it.reps), calories: it.calories ?? null,
           distanceM: it.distanceM ?? null, durationSec: it.durationSec ?? null, loadKg: num(it.loadKg), notes: it.notes || "",
+          ...(it.scheme && num(it.reps) == null ? { scheme: it.scheme } : {}),
         })),
       }, ...(draft.condExtra || [])];
     }

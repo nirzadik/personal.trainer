@@ -273,9 +273,9 @@ test("truncateBytes never splits a code point", () => {
   assert.ok(!s.includes("�"));
 });
 
-test("tool specs: 10 chat tools, unique names, descriptions ≤ 1 KB, schemas ≤ 4 KB", () => {
-  assert.equal(CHAT_TOOL_ORDER.length, 10);
-  assert.equal(new Set(CHAT_TOOL_ORDER).size, 10);
+test("tool specs: 11 chat tools, unique names, descriptions ≤ 1 KB, schemas ≤ 4 KB", () => {
+  assert.equal(CHAT_TOOL_ORDER.length, 11);
+  assert.equal(new Set(CHAT_TOOL_ORDER).size, 11);
   assert.equal(CHAT_TOOL_ORDER[0], "log_session", "log_session is never dropped first");
   for (const name of [...CHAT_TOOL_ORDER, ...ONBOARDING_TOOL_ORDER, ...REVIEW_TOOL_ORDER]) {
     const spec = TOOL_SPECS[name];
@@ -316,7 +316,7 @@ test("send: log_session via the mock advances the rotation, streams, reports too
   assertValidTurns(call.input);
   assert.equal(call.cache, undefined, "cache is omitted when tools are passed");
   assert.equal(call.modelTier, "default");
-  assert.equal(call.toolNames.length, 10);
+  assert.equal(call.toolNames.length, 11);
   assert.ok(call.input[0].content.includes("CHAT_RULES_MARKER"));
   // persisted messages: user then assistant with a plain action (no functions)
   const [u, a] = store._data.chat;
@@ -897,7 +897,7 @@ test("regression: after onboarding + plan approved + failed empty replies, the n
   assert.equal(res.error, null, res.errorDetail);
   const call = calls[0];
   assertPlatformValid(call);
-  assert.equal(call.options.tools.length, 10);
+  assert.equal(call.options.tools.length, 11);
   const contents = call.input.map((t) => t.content);
   assert.ok(contents.some((c) => c.includes("[App event] Plan approved: Week 1 calibration")));
   assert.ok(!contents.some((c) => /^\/clear$/m.test(c)), "/clear never reaches Claude");

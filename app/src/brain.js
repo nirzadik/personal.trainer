@@ -17,6 +17,8 @@ import { PLAN_BUDGETS, buildPlanPrompt, buildRepairPrompt, expandPlan, formatPac
 import { progressionDigest } from "./progress.js";
 import { swapMeasureFields } from "./swap.js";
 import { fillWorkoutCondLoads } from "./metcon.js";
+import { getWod, isRegularCrossfitter, wodBlock, wodGoal } from "./wods.js";
+import { metconTitle, pickWods, strengthenMetcons, wodLine } from "./wod-picker.js";
 import { SUMMARY_STALE_AFTER, buildSummaryPrompt, composeSummary, parseSummary } from "./prompts/summary.js";
 import { buildCommentPrompt, clampWords } from "./prompts/comment.js";
 
@@ -97,7 +99,7 @@ const TOOL_RESULT_MAX_BYTES = 12000;
 const SESSIONS_FETCH_LIMIT = 300;
 const SUMMARY_SCAN = 80;
 const DEFAULT_TIERS = ["default", "complex", "quick"];
-const MAX_TOOLS = 10;
+const MAX_TOOLS = 16;
 const PLAN_CHANGELOG_MAX = 30;
 const WELLNESS_NUMBERS = { trainingReadiness: [0, 100], sleepScore: [0, 100], sleepHours: [0, 24], hrvMs: [1, 300], bodyBattery: [0, 100], restingHr: [20, 200], stress: [0, 100] };
 const ERROR_DETAIL_CHARS = 300;
@@ -632,7 +634,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
    * Apply update_plan_workout input to a clone of `plan`. Throws Error (message for Claude) on unusable input.
    * @returns {{ plan: object, workout: object, before: object, fromIndex: number, toIndex: number, parts: string[] }}
    */
-  function applyWorkoutChange(plan, input, profile) {
+  function applyWorkoutChange(plan, input, profile, sessions = []) {
     const next = cloneJson(plan);
     const workouts = Array.isArray(next.workouts) ? next.workouts : [];
     const wid = String(input.workoutId ?? "").trim();
@@ -683,7 +685,11 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         if (isStrength) {
           const v = clip(String(ch.reps).trim(), 12);
           if (v !== String(item.reps)) { parts.push(`${nameOf(item)} reps ${item.reps ?? "?"}→${v}`); item.reps = v; }
+        } else if (/^\d+(-\d+)+$/.test(String(ch.reps).trim())) { // "21-15-9"
+          const v = clip(String(ch.reps).trim(), 40);
+          if (v !== item.scheme) { parts.push(`${nameOf(item)} ${item.scheme ?? item.reps ?? "?"}→${v}`); item.scheme = v; item.reps = null; item.calories = null; }
         } else if (numOr(ch.reps) !== undefined) {
+          if (item.scheme) { parts.push(`${nameOf(item)} ${item.scheme}→${numOr(ch.reps)} reps`); delete item.scheme; item.reps = null; }
           const v = clampInt(ch.reps, 1, 500, item.reps);
           if (v !== item.reps) { parts.push(`${nameOf(item)} ${item.reps ?? "?"}→${v} reps`); item.reps = v; }
         }
@@ -719,6 +725,31 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       }
       if (typeof ch.note === "string" && ch.note.trim()) item.notes = clip(ch.note.trim(), 120);
     }
+    // CONTRACT-v6: a whole metcon from the library (replace, add) or "none"
+    if (typeof input.metcon === "string" && input.metcon.trim()) {
+      const want = input.metcon.trim();
+      const at = (w.blocks ?? []).findIndex((b) => b?.kind === "conditioning");
+      if (/^none$/i.test(want)) {
+        if (at < 0) throw new Error(`${wid} has no metcon to remove`);
+        w.blocks = w.blocks.filter((b) => b?.kind !== "conditioning");
+        w.type = w.blocks.some((b) => b?.kind === "strength") ? (w.blocks.some((b) => b?.kind === "run") ? "hybrid" : "strength") : w.blocks.some((b) => b?.kind === "run") ? "run" : "mobility";
+        parts.push("metcon removed");
+      } else {
+        if (!getWod(want)) throw new Error(`Unknown metcon "${want}". Call find_metcons and use one of its ids.`);
+        const light = ["deload", "return", "taper", "race"].includes(plan.block?.phase);
+        const block = wodBlock(want, { light });
+        const end = w.blocks.findIndex((b) => b?.kind === "cooldown");
+        const pos = at >= 0 ? at : end >= 0 ? end : w.blocks.length;
+        w.blocks.splice(pos, at >= 0 ? 1 : 0, block);
+        const kinds = new Set(w.blocks.map((b) => b?.kind));
+        if (w.type === "conditioning" || !(kinds.has("strength") || kinds.has("run"))) {
+          w.type = "conditioning";
+          Object.assign(w, metconTitle(w.blocks.slice(0, pos).filter((b) => b?.kind === "strength").flatMap((b) => (b.items ?? []).map((it) => it?.exerciseId)), block));
+        } else w.type = "hybrid";
+        w.blocks = fillWorkoutCondLoads(w, { profile, sessions, today: today() }, { force: true }).blocks.map((b, i) => (i === pos ? b : w.blocks[i]));
+        parts.push(`metcon: ${block.name}`);
+      }
+    }
     // drop items (highest index first so the others stay valid), then empty blocks
     for (const { block, ii } of drops.sort((a, b) => b.bi - a.bi || b.ii - a.ii)) block.items.splice(ii, 1);
     w.blocks = (w.blocks ?? []).filter((b) => !((b.kind === "strength" || b.kind === "conditioning") && Array.isArray(b.items) && !b.items.length));
@@ -739,6 +770,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       const v = clampInt(rpe, 1, 10, cond.targetRpe);
       if (v !== cond.targetRpe) { parts.push(`target RPE ${v}`); cond.targetRpe = v; }
     }
+    if (cond?.goal && parts.length) cond.goal = attempt(() => wodGoal(cond).goal, "") ?? ""; // the edited workout's own goal
     const runKm = numOr(input.runKm);
     if (runKm !== undefined) {
       const run = (w.blocks ?? []).find((b) => b?.kind === "run");
@@ -776,7 +808,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
     const wid = String(input.workoutId ?? "").trim();
     const locked = lockedWorkoutIds(plan, state, sessionsDesc);
     if (locked.has(wid)) throw new Error(`${wid} is already done or skipped, so it can't change. Only remaining workouts can: ${(plan.workouts ?? []).filter((w) => !locked.has(w.id)).map((w) => w.id).join(", ") || "none left"}.`);
-    const { plan: next, workout, before, fromIndex, toIndex, parts } = applyWorkoutChange(plan, input, profile ?? {});
+    const { plan: next, workout, before, fromIndex, toIndex, parts } = applyWorkoutChange(plan, input, profile ?? {}, sortSessionsAsc(sessionsDesc));
     if (!parts.length) throw new Error("Nothing changed: send at least one different value.");
     const sessionsAsc = sortSessionsAsc(sessionsDesc);
     const beforeV = validateAgainst(plan, profile, sessionsAsc, t);
@@ -1227,6 +1259,24 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       return changePlanWorkout(input, ctx, signal);
     },
 
+    async find_metcons(input) {
+      const [profile, plan, sessionsAsc] = await Promise.all([soft(() => store.profile.get(), {}), soft(() => store.plans.getAgreed()), loadSessionsAsc()]);
+      const pos = (v) => (numOr(v) > 0 ? numOr(v) : undefined);
+      const filter = {
+        maxMinutes: pos(input.maxMinutes), minMinutes: pos(input.minMinutes),
+        ...(["power", "sprint", "classic", "gym", "intervals", "long"].includes(input.feel) ? { type: input.feel } : {}),
+        ...Object.fromEntries(["erg", "run", "barbell"].filter((k) => typeof input[k] === "boolean").map((k) => [k, input[k]])),
+        include: Array.isArray(input.include) ? input.include : [], exclude: Array.isArray(input.exclude) ? input.exclude : [],
+      };
+      const light = input.easier === true || !isRegularCrossfitter(profile) || ["deload", "return", "taper", "race"].includes(plan?.block?.phase);
+      const found = pickWods({ profile, sessions: sessionsAsc, plans: plan ? [plan] : [], today: today(), seed: `${today()}|${JSON.stringify(filter)}`, limit: 6, light, filter });
+      return {
+        label: `Found ${found.length} CrossFit workout${found.length === 1 ? "" : "s"}`,
+        result: found.length ? { ok: true, workouts: found.map((c) => ({ id: c.id, line: wodLine(c).slice(2) })), note: "Loads are the owner's. Offer 2-3 in short lines; A = lifts that suit Part A. Set one with update_plan_workout {metcon: id}." }
+          : { ok: false, hint: "Nothing fits: drop a filter (minutes, feel, include) and search again." },
+      };
+    },
+
     async log_wellness(input, ctx, signal) {
       if (typeof store.wellness?.add !== "function") throw new Error("Wellness logging isn't available in this app version; acknowledge the numbers in your reply instead.");
       const date = isIsoDate(input.date) ? input.date : ctx.today;
@@ -1623,8 +1673,16 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       const previousDone = state.rotation?.planId === agreed?.id ? state.rotation?.done : [];
       const defaultLocationId = profile?.equipment?.defaultLocationId || profileLocations(profile)[0].id;
       const common = { workoutCount, minutesPerSession, runLoad, allowedLocations, nameOf: exerciseName };
+      // CONTRACT-v6: real CrossFit workouts for this kit, skills and history; none for newcomers (they follow the ramp)
+      const light = ["deload", "return", "taper", "race"].includes(defaultBlock?.phase);
+      const wantsMetcon = profile?.goals?.modalities?.conditioning !== false && isRegularCrossfitter(profile);
+      const wods = wantsMetcon ? attempt(() => pickWods({
+        profile, sessions: sessionsAsc, plans: [agreed], today: t, seed: weekStart, light,
+        filter: { maxMinutes: Math.max(12, minutesPerSession - 25) },
+      }), []) : [];
+      const strictCrossfit = wantsMetcon && !instruction.trim();
       const prompt = buildPlanPrompt({
-        ...common,
+        ...common, wods,
         rules: K.PLAN_RULES, today: t, weekStart, profile, memoryText,
         trainingSummary: attempt(() => C.trainingSummary(sessionsAsc, profile, { weeks: 4, today: t })),
         recentSessions: sessionsAsc.filter((s) => s.date >= from14 && s.date <= t),
@@ -1647,7 +1705,14 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
 
       progress("validating");
       phaseNow = "validating";
-      const validate = (p) => attempt(() => C.validatePlan(p, { profile, sessions: sessionsAsc, today: t, previousPlan: agreed }));
+      const validate = (p) => attempt(() => C.validatePlan(p, { profile, sessions: sessionsAsc, today: t, previousPlan: agreed, strictCrossfit }));
+      const strengthen = (p) => {
+        const r = attempt(() => strengthenMetcons(p, wods, { profile, instruction, light: ["deload", "return", "taper", "race"].includes(p.block?.phase) }), null);
+        if (!r?.replaced.length) return p;
+        return { ...r.plan, workouts: r.plan.workouts.map((w) => (r.replaced.includes(w.id)
+          ? { ...w, estMinutes: Math.round(attempt(() => C.estimateWorkoutMinutes(w, {}), null) ?? w.estMinutes) } : w)) };
+      };
+      plan = strengthen(plan);
       let validation = validate(plan);
       const errorCount = (v) => (Array.isArray(v?.errors) ? v.errors.length : 0);
       if (errorCount(validation) > 0) {
@@ -1656,9 +1721,9 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         progress("repairing", { issues: errorCount(validation) });
         try {
           const raw2 = await callJson(buildRepairPrompt({
-            ...common, plan, errors: validation.errors, locationIds: profileLocations(profile).map((l) => l.id), defaultLocationId,
+            ...common, wods, plan, errors: validation.errors, locationIds: profileLocations(profile).map((l) => l.id), defaultLocationId,
           }), jsonOpts);
-          const plan2 = normalizePlan(raw2, { id, weekStart, profile, block: plan.block ?? defaultBlock, sessions: sessionsAsc, today: t });
+          const plan2 = strengthen(normalizePlan(raw2, { id, weekStart, profile, block: plan.block ?? defaultBlock, sessions: sessionsAsc, today: t }));
           const v2 = validate(plan2);
           if (plan2.workouts.length && errorCount(v2) <= errorCount(validation)) {
             plan = plan2;
