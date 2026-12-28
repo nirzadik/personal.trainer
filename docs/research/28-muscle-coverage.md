@@ -12,7 +12,8 @@
 | Number of exercises, days or load didn't explain whole-body muscle gain | Benito 2020, 111 studies | full |
 | Adding single-joint arm work to a multi-joint program gave trained men no clear extra arm size in 8 weeks | 2015 trial, 20 men | abstract |
 | Overhead vs neutral triceps extension: whole triceps +19.9% vs +13.9% (21 adults, 12 weeks) | Maeo 2022 | abstract |
-| Curl vs row in untrained men: more elbow-flexor growth in the curl arm | Mannarino 2021 | abstract |
+| Curl vs dumbbell row, one arm each: elbow flexors +11.1% vs +5.2% in 8 weeks, about double, which fits counting a row as half a set. Ten untrained men, 8-12 weekly sets to failure; each arm got stronger mainly in its own exercise. An earlier trial it cites found pulldowns and curls equal | Mannarino 2021 | full |
+| Single- vs multi-joint exercise for the limbs: trivial difference overall (7 studies) | Rosa 2023 meta-analysis | abstract; the university repository holds no copy |
 
 So presses and rows do train the arms, and a fixed weekly number of curls has no support. What compounds tend to miss: hamstrings without a hinge or curl, the two-joint front thigh muscle, side and rear shoulders, calves, and probably the long head of the triceps.
 
@@ -27,5 +28,5 @@ Concentration, spider and Zottman curls; Tate press (existing: barbell, dumbbell
 
 ## Sources
 - Full: https://sportrxiv.org/index.php/server/preprint/view/460 · https://pmc.ncbi.nlm.nih.gov/articles/PMC8449772/ · https://pmc.ncbi.nlm.nih.gov/articles/PMC13215645/ · https://pmc.ncbi.nlm.nih.gov/articles/PMC13797723/ · https://pmc.ncbi.nlm.nih.gov/articles/PMC7068252/
-- Abstract: https://pubmed.ncbi.nlm.nih.gov/26244600/ · https://pubmed.ncbi.nlm.nih.gov/35819335/
-- Mannarino 2021: https://paulogentil.com/pdf/Single-Joint%20Exercise%20Results%20in%20Higher%20Hypertrophy%20of%20Elbow%20Flexors%20Than%20Multijoint%20Exercise.pdf
+- Abstract: https://vuir.vu.edu.au/45635/ · https://pubmed.ncbi.nlm.nih.gov/26244600/ · https://pubmed.ncbi.nlm.nih.gov/35819335/
+- Full: https://paulogentil.com/pdf/Single-Joint%20Exercise%20Results%20in%20Higher%20Hypertrophy%20of%20Elbow%20Flexors%20Than%20Multijoint%20Exercise.pdf
