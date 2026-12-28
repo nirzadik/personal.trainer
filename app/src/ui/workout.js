@@ -17,7 +17,7 @@ import { swapOptions, swappableItems, swapMeasureFields } from "../swap.js";
 import { askCoachButton, saveLoggedSession, workoutDraft, feedbackControl, actionToast, aimText, feelHint } from "./quicklog.js";
 import { runPartsEditor, splitRun, garminSection, hrHint } from "./runparts.js";
 import { condLoadParts } from "../metcon.js";
-import { condAmountText } from "../wods.js";
+import { condAmountText, rxShaped } from "../wods.js";
 
 const STORE_KEY = "pt.liveWorkouts.v1";
 const MAX_AGE_MS = 7 * 24 * 3600 * 1000;
@@ -931,7 +931,8 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
   }
 
   // ---- conditioning --------------------------------------------------------------------------
-  function condCard(ci, block = null) {
+  function condCard(ci, stored = null) {
+    const block = rxShaped(stored);
     const c = live.conditioning[ci];
     const t = c.target || {};
     const pre = `ws-c${ci}`;
@@ -952,7 +953,7 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
             const li = items[k];
             const t = li?.target || {};
             // v4 (Agent E): "Rx 43 kg · You 40 kg", the load used now (the stepper) as "You"
-            const { rx, you } = condLoadParts({ rxKg: t.rxKg, advKg: t.advKg, loadKg: li?.loadKg, rxNote: t.rxNote, count: t.count });
+            const { rx, you } = condLoadParts({ ...it, rxKg: t.rxKg, advKg: t.advKg, loadKg: li?.loadKg, rxNote: t.rxNote, count: t.count });
             return h("li", {},
               amt ? h("span", { class: "mv-amt num" }, amt) : null,
               h("span", { class: "li-name" }, it.name || exerciseName(catalog, it.exerciseId)),
@@ -972,10 +973,10 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
           focusSoon(`${pre}-check`);
         }),
       ),
-      t.goal ? h("p", { class: "ws-hint" }, h("strong", {}, "Goal "), t.goal) : null,
+      t.goal ? h("p", { class: "ws-hint" }, h("strong", {}, (block?.items || []).some((it) => it?.you) ? "Goal for you " : "Goal "), t.goal) : null,
       block?.notes ? h("p", { class: "ws-hint" }, block.notes) : null,
       t.scaling ? h("p", { class: "ws-hint" }, h("strong", {}, "Scaling "), t.scaling) : null,
-      loadSteppers(items, pre),
+      loadSteppers(items, pre, block?.items || []),
       c.format === "AMRAP"
         ? h("div", { class: "ws-grid" }, numField(`${pre}-rounds`, "Rounds", "rounds", "0"), numField(`${pre}-reps`, "+ Reps", "reps", "0"))
         : timed
@@ -1011,7 +1012,7 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
   }
 
   /** One load stepper per loaded movement, prefilled with the prescribed load (kg per hand for DB / KB). */
-  function loadSteppers(items, pre) {
+  function loadSteppers(items, pre, moves = []) {
     const rows = items.map((it, k) => {
       const t = it?.target || {};
       if (!it || (t.rxKg == null && t.advKg == null && it.loadKg == null)) return null;
@@ -1024,7 +1025,7 @@ export function openLiveWorkout(ctx, plan, workout, { note = "" } = {}) {
             it.loadKg = v;
             persist();
             const el = document.getElementById(`${pre}-m${k}-load`);
-            const p = condLoadParts({ rxKg: t.rxKg, advKg: t.advKg, loadKg: v, rxNote: t.rxNote, count: t.count });
+            const p = condLoadParts({ ...(moves[k] ?? {}), rxKg: t.rxKg, advKg: t.advKg, loadKg: v, rxNote: t.rxNote, count: t.count });
             if (el) el.replaceWith(loadLineEl(`${pre}-m${k}-load`, p.rx, p.you));
           },
         }),

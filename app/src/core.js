@@ -3,7 +3,7 @@
 // .claude/skills/personal-trainer/scripts/trainer.py (proved by tests/core.test.mjs).
 import { EXERCISES, EQUIPMENT, getExercise, findExercise, expandEquipment, equipmentCheck, measureOf, itemMeasure, usesExternalLoad, loadingOf, implementCount, resolveImplement, parseImplement, needsKg } from "./catalog.js";
 import { condItemLoads, kgText } from "./metcon.js";
-import { condAmountText, metconIssues, metconMinutes, getWod, crossfitPrefs, isRegularCrossfitter } from "./wods.js";
+import { condAmountText, rxShaped, yourBlock, metconIssues, metconMinutes, getWod, crossfitPrefs, isRegularCrossfitter } from "./wods.js";
 import {
   ANCHORS as LOAD_ANCHORS, ANCHOR_CROSS as LOAD_ANCHOR_CROSS, STANDARDS, LEVELS as LOAD_LEVELS, DEFAULT_BODYWEIGHT, RATIOS as LOAD_RATIOS,
   WORKING as LOAD_WORKING, SINGLE_IMPLEMENT, FIXED_IMPLEMENTS, KETTLEBELL_SIZES, IMPLEMENTS as LOAD_IMPLEMENTS_STEP, PER_HAND_OF_BARBELL as LOAD_PER_HAND,
@@ -2779,7 +2779,8 @@ export function sessionFromWorkout(workout, { sessions = [], today, planId = nul
     };
   }
 
-  const conditioning = blocks.filter((x) => x.kind === "conditioning").map((b) => {
+  const conditioning = blocks.filter((x) => x.kind === "conditioning").map((planned) => {
+    const b = yourBlock(rxShaped(planned)); // the log holds what the owner does: their amounts, not Rx
     // CONTRACT-v4 (Agent E): per-movement loads (the plan's loadKg, else the owner's load from history, else Rx);
     // each item carries a `target` { rxKg, advKg, count, rxNote, tier } for the live sheet (normalizeSession drops it)
     const its = (Array.isArray(b.items) ? b.items : []).filter(Boolean);

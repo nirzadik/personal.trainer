@@ -17,7 +17,7 @@ import { PLAN_BUDGETS, buildImprovePrompt, buildPlanPrompt, buildRepairPrompt, b
 import { progressionDigest } from "./progress.js";
 import { swapMeasureFields } from "./swap.js";
 import { fillWorkoutCondLoads } from "./metcon.js";
-import { condAmountText, getWod, isRegularCrossfitter, setCustomWods, strictMaxes, withStrictMax, wodBlock, wodGoal } from "./wods.js";
+import { condAmountText, crossfitPrefs, getWod, isLibraryBlock, isRegularCrossfitter, setCustomWods, strictMaxes, withOwnerVersion, wodBlock, wodGoal } from "./wods.js";
 import { checkMetcon, designBrief, designToWod } from "./metcon-design.js";
 import { metconTitle, pickWods, strengthenMetcons, wodLine } from "./wod-picker.js";
 import { SUMMARY_STALE_AFTER, buildSummaryPrompt, composeSummary, parseSummary } from "./prompts/summary.js";
@@ -336,6 +336,8 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
     const ex = attempt(() => cat.getExercise?.(id));
     return isPlainObject(ex) ? ex.name : null;
   }
+  /** A metcon stays the Rx workout; the owner's own reps go beside it (wods.withOwnerVersion). */
+  const ownerVersion = (block, profile, sessions) => withOwnerVersion(block, { maxes: strictMaxes(profile, sessions), avoid: Array.isArray(profile?.preferences?.crossfit?.avoid) ? crossfitPrefs(profile).avoid : null });
   function withTargets(workout, sessionsAsc, t, phase = null) {
     // v4 (Agent E): metcon items carry Rx / the owner's load (filled for plans saved before 2026-12)
     const w = cloneJson(attempt(() => fillWorkoutCondLoads(workout, { profile: profileCache, sessions: sessionsAsc, today: t }), workout));
@@ -692,7 +694,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
           delete item.implement; // CONTRACT-v5: the new exercise's default implement
           if (isStrength && numOr(ch.loadKg) === undefined) item.loadKg = null; // recalibrate on the new exercise
           if (!isStrength) { // v4: a metcon swap recomputes Rx and the owner's load for the new movement
-            delete item.rxKg; delete item.advKg; delete item.rxNote;
+            for (const k of ["rxKg", "advKg", "rxNote", "you", "youNote", "maxReps"]) delete item[k];
             if (numOr(ch.loadKg) === undefined) item.loadKg = null;
           }
           parts.push(`${label} → ${clip(ex.name, 28)}`);
@@ -707,13 +709,16 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         if (isStrength) {
           const v = clip(String(ch.reps).trim(), 12);
           if (v !== String(item.reps)) { parts.push(`${nameOf(item)} reps ${item.reps ?? "?"}→${v}`); item.reps = v; }
+        } else if (isLibraryBlock(block) && /^\d+(-\d+)*$/.test(String(ch.reps).trim())) { // a CrossFit workout keeps its Rx reps; the change is the owner's version
+          const v = clip(String(ch.reps).trim(), 40), rx = String(item.scheme ?? item.reps ?? "");
+          if (v !== String(item.you ?? rx)) { parts.push(`${nameOf(item)} ${item.you ?? (rx || "?")}→${v} reps (Rx ${rx || "?"})`); if (v === rx) { delete item.you; delete item.youNote; } else item.you = v; }
         } else if (/^\d+(-\d+)+$/.test(String(ch.reps).trim())) { // "21-15-9"
           const v = clip(String(ch.reps).trim(), 40);
-          if (v !== item.scheme) { parts.push(`${nameOf(item)} ${item.scheme ?? item.reps ?? "?"}→${v}`); item.scheme = v; item.reps = null; item.calories = null; }
+          if (v !== item.scheme) { delete item.you; delete item.youNote; parts.push(`${nameOf(item)} ${item.scheme ?? item.reps ?? "?"}→${v}`); item.scheme = v; item.reps = null; item.calories = null; }
         } else if (numOr(ch.reps) !== undefined) {
           if (item.scheme) { parts.push(`${nameOf(item)} ${item.scheme}→${numOr(ch.reps)} reps`); delete item.scheme; item.reps = null; }
           const v = clampInt(ch.reps, 1, 500, item.reps);
-          if (v !== item.reps) { parts.push(`${nameOf(item)} ${item.reps ?? "?"}→${v} reps`); item.reps = v; }
+          if (v !== item.reps) { delete item.you; delete item.youNote; parts.push(`${nameOf(item)} ${item.reps ?? "?"}→${v} reps`); item.reps = v; }
         }
       }
       // seconds / metres per set for timed exercises (carries, holds, sleds; CONTRACT-v3): the amount replaces reps
@@ -759,7 +764,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       } else {
         if (!getWod(want)) throw new Error(`Unknown metcon "${want}". Call find_metcons and use one of its ids.`);
         const light = ["deload", "return", "taper", "race"].includes(plan.block?.phase);
-        const block = withStrictMax(wodBlock(want, { light }), strictMaxes(profile, sessions));
+        const block = ownerVersion(wodBlock(want, { light }), profile, sessions);
         const end = w.blocks.findIndex((b) => b?.kind === "cooldown");
         const pos = at >= 0 ? at : end >= 0 ? end : w.blocks.length;
         w.blocks.splice(pos, at >= 0 ? 1 : 0, block);
@@ -1301,9 +1306,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       const [profile, sessionsAsc] = await Promise.all([soft(() => store.profile.get(), {}), loadSessionsAsc()]);
       const items = Array.isArray(input.movements) ? input.movements : input.items;
       if (!Array.isArray(items) || !items.length) {
-        const lifts = ["power_snatch", "power_clean", "clean_and_jerk", "push_press", "overhead_press", "front_squat", "overhead_squat", "back_squat", "thruster", "deadlift", "bench_press"];
-        const loads = lifts.map((id) => { const kg = attempt(() => C.estimateLoad(id, { sessions: sessionsAsc, profile, reps: 1, rir: 0, today: ctx.today })?.loadKg); return kg ? `${id} ${kg} kg` : ""; }).filter(Boolean);
-        return { label: "Design rules ready", result: { ok: true, brief: designBrief({ profile, type: String(input.feel ?? ""), recent: recentMetconLines(sessionsAsc, ctx.today), loads }), next: "Design it, then call create_metcon again with every field." } };
+        return { label: "Design rules ready", result: { ok: true, brief: designBrief({ profile, type: String(input.feel ?? ""), recent: recentMetconLines(sessionsAsc, ctx.today) }), next: "Design it at Rx, then call create_metcon again with every field." } };
       }
       const { entry, problems } = designToWod({ ...input, type: input.feel ?? input.type, format: input.metconFormat ?? input.format, items }, { now: nowIso() });
       if (!entry) return { label: "Metcon needs work", result: { ok: false, fix: problems } };
@@ -1316,12 +1319,12 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       const saved = await store.metcons.add(entry);
       setCustomWods([...own, saved.metcon]);
       const w = saved.metcon;
-      const block = fillWorkoutCondLoads({ title: "", locationId: null, blocks: [withStrictMax(wodBlock(w.id), strictMaxes(profile, sessionsAsc))] }, { profile, sessions: sessionsAsc, today: ctx.today }, { force: true }).blocks[0];
+      const block = fillWorkoutCondLoads({ title: "", locationId: null, blocks: [ownerVersion(wodBlock(w.id), profile, sessionsAsc)] }, { profile, sessions: sessionsAsc, today: ctx.today }, { force: true }).blocks[0];
       ctx.actions.push({ type: "created_metcon", label: clip(`${w.name}: ${block.items.map((it) => `${condAmountText(it)} ${it.name}`).join(", ")}`, 140), ref: w.id });
       return {
         label: `New metcon saved · ${w.name}`,
         result: { ok: true, id: w.id, line: wodLine({ id: w.id, name: w.name, type: w.type, minutes: check.minutes, block, partA: w.a }).slice(2), scaling: block.scaling, ...(notes.length ? { notes } : {}), closest: check.closest,
-          note: "Saved in the library: future plans may use it. Show it in full with the goal, then offer to put it in the plan (update_plan_workout {metcon: id})." },
+          note: "Saved in the library: future plans may use it. Show the Rx workout in full, then the owner's version (the \"you\" loads and reps) and the goal, then offer to put it in the plan (update_plan_workout {metcon: id})." },
       };
     },
 
@@ -1340,7 +1343,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       const found = pickWods({ profile, sessions: sessionsAsc, plans: plan ? [plan] : [], today: today(), seed: `${today()}|${JSON.stringify(filter)}`, limit: 6, light, filter });
       return {
         label: `Found ${found.length} CrossFit workout${found.length === 1 ? "" : "s"}`,
-        result: found.length ? { ok: true, workouts: found.map((c) => ({ id: c.id, line: wodLine(c).slice(2) })), note: "Loads are the owner's. Offer 2-3 in short lines; A = lifts that suit Part A. Set one with update_plan_workout {metcon: id}." }
+        result: found.length ? { ok: true, workouts: found.map((c) => ({ id: c.id, line: wodLine(c).slice(2) })), note: "Rx workouts; \"you\" = the owner's own load or reps, the goal is for that version. Offer 2-3 in short lines, Rx first, then you; A = lifts that suit Part A. Set one with update_plan_workout {metcon: id}." }
           : { ok: false, hint: "Nothing fits: drop a filter (minutes, feel, include) and search again." },
       };
     },
@@ -1643,7 +1646,6 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
     const wanted = (altId) => { const ex = attempt(() => cat.getExercise?.(altId)); return !(isPlainObject(ex) && isDisliked(ex, dislikes)); };
     const seen = new Set();
     const fillName = (it) => (isPlainObject(it) ? { ...it, name: it.name || exerciseName(it.exerciseId) || String(it.exerciseId ?? "") } : it);
-    const maxes = strictMaxes(profile, sessions);
     const lastRepsOf = (exId) => {
       const last = exId ? attempt(() => C.exposures(sessions, exId).pop(), null) : null;
       const reps = (last?.sets ?? []).map((s) => Number(s?.reps)).filter((x) => x > 0);
@@ -1661,7 +1663,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
               heavy: it.heavy === true, everySec: Number(it.everySec) > 0 ? Math.round(Number(it.everySec)) : null }
             : it)) };
         }
-        if (b.kind === "conditioning") return withStrictMax({ ...b, items: (Array.isArray(b.items) ? b.items : []).map(fillName) }, maxes);
+        if (b.kind === "conditioning") return ownerVersion({ ...b, items: (Array.isArray(b.items) ? b.items : []).map(fillName) }, profile, sessions);
         return b;
       });
       const out = { ...w, id: wid, locationId: w.locationId || defLoc, blocks };

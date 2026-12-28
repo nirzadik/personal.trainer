@@ -196,6 +196,23 @@ test("chat: find_metcons lists options and update_plan_workout {metcon} swaps th
   assert.equal((await store.plans.getAgreed()).workouts[0].blocks[1].wod, undefined);
 });
 
+test("chat: changing the reps of a CrossFit workout changes the owner's version, not Rx", async () => {
+  const agreed = { ...clone(AGREED), workouts: [cfDay("W1", wodBlock("diane"))] };
+  const results = [];
+  const sample = Object.assign(async (_turns, o) => {
+    const call = async (input) => { const r = await o.tools.find((x) => x.name === "update_plan_workout").execute(input, {}); return typeof r === "string" ? JSON.parse(r) : r; };
+    results.push(await call({ workoutId: "W1", reason: "shoulders tired", changes: [{ exerciseId: "handstand_push_up", reps: "8-6-4" }] }));
+    return { text: "Done." };
+  }, { json: async () => ({}), limits: async () => ({ maxPromptBytes: 262144, tools: { maxCount: 16 }, modelTiers: ["default"] }) });
+  const { coach, store } = await coachFor(agreed, sample);
+  await coach.send("Fewer handstand push-ups for me today");
+  assert.equal(results[0].ok, true, JSON.stringify(results[0]));
+  const b = (await store.plans.getAgreed()).workouts[0].blocks[1];
+  assert.equal(b.items[1].scheme, "21-15-9");
+  assert.equal(b.items[1].you, "8-6-4");
+  assert.ok(isLibraryBlock(b), "still Diane");
+});
+
 test("skill reference: the workout list matches the app's library", async () => {
   const { readFileSync } = await import("node:fs");
   const { renderReference, REFERENCE_PATH } = await import("../tools/wod-reference.mjs");

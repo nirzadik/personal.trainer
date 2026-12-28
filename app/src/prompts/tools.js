@@ -451,9 +451,9 @@ export const TOOL_SPECS = {
     name: "create_metcon",
     startLabel: "Designing a metcon…",
     description:
-      "Design a NEW CrossFit metcon for the owner and save it to the workout library. Use when they ask you to create, invent or build one, or nothing in find_metcons fits. " +
-      "Step 1: call with only {feel} (or nothing): returns the design brief (rules, blueprints, rep budgets, their 1RMs, recent metcons). Step 2: call with the whole design. " +
-      "The app checks time, reps, loads, kit and novelty: {ok:false, fix:[…]} → correct and call again; ok → saved, with its line and goal. Then offer update_plan_workout {metcon: id}. {remove: id} deletes one of yours.",
+      "Design a NEW CrossFit metcon at Rx loads and reps, as CrossFit.com would post it (not fitted to the owner), and save it to the workout library. Use when they ask you to create, invent or build one, or nothing in find_metcons fits. " +
+      "Step 1: call with only {feel} (or nothing): returns the design brief (rules, blueprints, Rx rep budgets, recent metcons). Step 2: call with the whole design. " +
+      "The app checks time, reps, loads, kit and novelty: {ok:false, fix:[…]} → correct and call again; ok → saved, with the owner's own version beside Rx. Then offer update_plan_workout {metcon: id}. {remove: id} deletes one of yours.",
     inputSchema: {
       type: "object",
       properties: {
@@ -475,9 +475,7 @@ export const TOOL_SPECS = {
             properties: {
               exerciseId: STR,
               amount: { type: "string", description: "\"12\", \"15 cal\", \"400 m\", \"30 s\", \"21-15-9\", \"1-2-3-…\", \"max\"" },
-              percent: { type: "number", description: "barbell: % of 1RM (25-95)" },
-              of: { type: "string", description: "lift whose 1RM it uses (default itself); same for all lifts on one bar" },
-              rxKg: { type: "number", description: "DB/KB/ball kg each" },
+              rxKg: { type: "number", description: "men's Rx kg: the bar (43, 61, 84, 102…; same for all lifts on one bar) or one DB/KB/ball" },
               note: STR,
             },
             required: ["exerciseId", "amount"],

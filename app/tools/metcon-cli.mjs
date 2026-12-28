@@ -3,13 +3,15 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { allWods, condAmountText, getWod, metconMinutes, setCustomWods, wodBlock, wodGoal } from "../src/wods.js";
+import { allWods, condAmountText, condYouAmount, crossfitPrefs, getWod, isBarbellMove, metconMinutes, RX_ATHLETE, setCustomWods, standardBar, withOwnerVersion, wodBlock } from "../src/wods.js";
 import { checkMetcon, designBrief, designToWod, metconFromDoc, metconToDoc } from "../src/metcon-design.js";
 import { EQUIPMENT, getExercise, searchExercises } from "../src/catalog.js";
 
 const HELP = `metcon.mjs: design, check and log CrossFit metcons (Node 18+, no installs)
 
-  brief [--type power]            rules, blueprints, rep budgets, metcons done lately
+  Metcons are Rx workouts, as CrossFit.com posts them; the athlete's own version is printed beside Rx.
+
+  brief [--type power]            rules, blueprints, Rx rep budgets
   list [--type power] [--own]     the library: CrossFit.com workouts + your own
   show <id> [--doc]               one workout in full (--doc: as a document for the app's database)
   movement <text>                 find an exercise id
@@ -21,7 +23,8 @@ const HELP = `metcon.mjs: design, check and log CrossFit metcons (Node 18+, no i
 Options: --home <folder> (default $FITNESS_HOME or ~/fitness-coach; library = <folder>/metcons.json)
          --profile <file.json>    kit, dislikes and moves to avoid: {"items":["barbell","pullup_bar",…],"dislikes":[…],"avoid":["kipping","double_under"]}
                                   (default <folder>/metcon-profile.json when it exists)
-         --lifts "power_clean=80,deadlift=140"   1RMs in kg: also print the loads`;
+         --lifts "power_clean=80,deadlift=140"   1RMs in kg: print the athlete's own load beside Rx
+         --max "handstand_push_up=5,pull_up=12"  strict reps in one set: print their own reps beside Rx`;
 
 const args = process.argv.slice(2);
 const opt = (name) => { const i = args.indexOf(`--${name}`); return i < 0 ? null : args.splice(i, 2)[1] ?? ""; };
@@ -34,6 +37,7 @@ const libraryFile = join(home, "metcons.json");
 const profileFile = opt("profile") ?? (existsSync(join(home, "metcon-profile.json")) ? join(home, "metcon-profile.json") : null);
 const type = opt("type") ?? "";
 const lifts = Object.fromEntries(String(opt("lifts") ?? "").split(",").map((x) => x.split("=")).filter((x) => x[0] && Number(x[1]) > 0).map(([k, v]) => [k.trim(), Number(v)]));
+const maxes = Object.fromEntries(String(opt("max") ?? "").split(",").map((x) => x.split("=")).filter((x) => x[0] && Number(x[1]) > 0).map(([k, v]) => [k.trim(), Number(v)]));
 const own = flag("own"), asDoc = flag("doc");
 const [cmd, target] = args;
 
@@ -52,16 +56,21 @@ const shape = (w) => (w.work ? `${w.rounds} × ${w.work} s on${w.rest ? ` / ${w.
   : w.min ? `${w.fmt} ${w.min} min` : w.rounds ? `${w.rounds} rounds for time` : "for time");
 const kg = (x) => Math.round(x / 2.5) * 2.5;
 function render(w) {
-  const block = wodBlock(w);
-  const minutes = metconMinutes(block, w);
+  const block = withOwnerVersion(wodBlock(w), { maxes, avoid: kit ? crossfitPrefs(profile).avoid : null, entry: w });
+  const rxMin = Math.round(metconMinutes(block, w, { rx: true }) ?? 0), youMin = Math.round(metconMinutes(block, w) ?? 0);
+  const minutes = rxMin ? `~${rxMin} min${youMin && youMin !== rxMin ? ` at Rx, ~${youMin} for you` : ""}` : "";
   return [
-    `${w.name} (${w.id}) · ${shape(w)} · ${w.type}${minutes ? ` · ~${Math.round(minutes)} min` : ""}`,
+    `${w.name} (${w.id}) · ${shape(w)} · ${w.type}${minutes ? ` · ${minutes}` : ""}`,
     ...w.items.map(([id, , o = {}], i) => {
-      const pct = o.pct ?? (w.bar && getExercise(id)?.equipment?.includes?.("barbell") ? w.bar[1] : null), of = o.of ?? w.bar?.[0];
-      const load = pct ? `${Math.round(pct * 100)}% of ${of} 1RM${lifts[of] ? ` = ${kg(lifts[of] * pct)} kg` : ""}` : o.rx ? `${o.rx} kg` : "";
-      return `  ${condAmountText(block.items[i])} ${block.items[i].name}${load ? ` @ ${load}` : ""}${o.note ? ` · ${o.note}` : ""}`;
+      const pct = o.pct ?? (w.bar && isBarbellMove(id) ? w.bar[1] : null), of = o.of ?? w.bar?.[0];
+      const it = block.items[i];
+      const bar = pct ? o.rx ?? (o.pct ? null : w.bar?.[2]) ?? (w.bar?.[3] ? null : standardBar(pct * RX_ATHLETE[of])) : o.rx ?? null;
+      const rx = bar ? `Rx ${bar} kg` : pct && w.bar?.[3] ? `Rx ${w.bar[3]}` : "";
+      const mine = pct && lifts[of] ? `${Math.max(20, Math.min(kg(lifts[of] * pct), bar ?? Infinity))} kg` : pct ? `${Math.round(pct * 100)}% of ${of.replaceAll("_", " ")} 1RM, at most Rx` : "";
+      const you = [condYouAmount(it), mine, it.youNote].filter(Boolean).join(", ");
+      return `  ${condAmountText(it)} ${it.name}${rx ? ` @ ${rx}` : ""}${o.note ? ` · ${o.note}` : ""}${you ? `   [you: ${you}]` : ""}`;
     }),
-    `  Goal: ${wodGoal(block, w).goal || "beat your score next time"}`, `  Feel: ${w.stim}`, `  Scale: ${block.scaling}`,
+    `  Goal (your version): ${block.goal || "beat your score next time"}`, `  Feel: ${w.stim}`, `  Scale: ${block.scaling}`,
     w.a?.length ? `  Part A before it: ${w.a.join(", ")}` : "", w.why ? `  Why: ${w.why}` : "", w.basedOn ? `  Grew from: ${w.basedOn}` : "",
   ].filter(Boolean).join("\n");
 }

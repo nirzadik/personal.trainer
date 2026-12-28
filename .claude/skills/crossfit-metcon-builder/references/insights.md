@@ -37,7 +37,7 @@ The longer the workout, the lighter the bar and the more running: up to 8 min ab
 ## Why a workout is boring (our reading)
 Every movement is light and none can fail · the clock ends it before it gets hard · machine calories fill the time · three movements that share nothing and ask nothing · the same 12 minutes every week.
 
-## Strict only
-Kipping reps don't convert one to one. Take 40-60% of the written pull-ups, toes-to-bar and handstand push-ups, in sets that stop 1-2 short of failure; a strict set past failure turns a metcon into standing under a bar.
+## Strict athletes: only in their version
+The workout keeps the Rx reps. For the version of someone who doesn't kip, reps don't convert one to one: take 40-60% of the written pull-ups, toes-to-bar and handstand push-ups, in sets that stop 1-2 short of failure; a strict set past failure turns a metcon into standing under a bar.
 
 *These are patterns in what CrossFit.com publishes, not proof that one design trains better than another. The time estimates come from average rep speeds: trust the first real score over them.*

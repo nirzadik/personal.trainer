@@ -14,7 +14,7 @@
 
 import { getExercise, findExercise, usesExternalLoad, loadingOf, implementCount, parseImplement } from "./catalog.js";
 import { estimateLoad } from "./core.js";
-import { wodItemLoad } from "./wods.js";
+import { condYouAmount, condAmountText, rxShaped, wodItemLoad, RX_ATHLETE, standardBar } from "./wods.js";
 
 /** Stimulus tiers, by CrossFit's unbroken-set definitions: light ≥ 20 reps fresh, moderate 6-19, heavy ≤ 5. */
 export const METCON_TIERS = Object.freeze(["light", "moderate", "heavy"]);
@@ -440,14 +440,17 @@ export function condItemLoads(item, { workout = null, block = null, profile = nu
   const benchmark = benchmarkOf(workout?.title, block?.notes, workout?.intent);
   const location = locationOf(profile, workout?.locationId);
   const eq = Array.isArray(location?.items) ? new Set(location.items) : null;
-  const note = id ? rxNote(id, { sex, benchmark }) : null;
+  let note = id ? rxNote(id, { sex, benchmark }) : null;
   if (!id || !isLoadedMove(id)) {
     return { tier: null, rxKg: null, advKg: null, loadKg: keepLoad ? num(item?.loadKg) : null, rxNote: note, count: 1, basis: null, from: "" };
   }
   const tier = inferTier({ ...item, exerciseId: id });
   // CONTRACT-v6: a library workout (block.wod) brings CrossFit's own load and, for a barbell, a share of the owner's 1RM
   const recipe = block?.wod ? wodItemLoad(block.wod, id, Array.isArray(block.items) ? block.items.indexOf(item) : null) : null;
-  const rxKg = recipe ? wodRx(recipe.rx, sex) : rxLoad(id, { sex, tier, benchmark, equipment: eq });
+  // CrossFit's text when the post fixes no load ("75% of 1RM"); own metcons from before 2026-12-28 hold only a share
+  if (recipe?.rxText) note = recipe.rxText;
+  const share = recipe?.pct && recipe.rx == null && !recipe.rxText && RX_ATHLETE[recipe.of] ? standardBar(recipe.pct * RX_ATHLETE[recipe.of]) : null;
+  const rxKg = recipe ? wodRx(recipe.rx ?? share, sex) : rxLoad(id, { sex, tier, benchmark, equipment: eq });
   if (recipe?.pct && recipe.of) {
     const own1rm = num(estimateLoad(recipe.of, { sessions, profile, reps: 1, rir: 0, today: today || undefined, locationId: workout?.locationId ?? undefined })?.loadKg);
     if (own1rm > 0) {
@@ -518,7 +521,7 @@ export function fillWorkoutCondLoads(workout, ctx = {}, opts = {}) {
   if (!isObj(workout) || !Array.isArray(workout.blocks)) return workout;
   return {
     ...workout,
-    blocks: workout.blocks.map((b) => (isObj(b) && b.kind === "conditioning" && Array.isArray(b.items)
+    blocks: workout.blocks.map(rxShaped).map((b) => (isObj(b) && b.kind === "conditioning" && Array.isArray(b.items)
       ? { ...b, items: b.items.map((it) => fillCondItem(it, { ...ctx, workout, block: b }, opts)) }
       : b)),
   };
@@ -548,9 +551,9 @@ export function kgText(kg, count = 1, unit = false) {
 
 /**
  * The display line for a metcon movement's loads: "Rx 43 kg · You 40 kg"; a DB pair "Rx 2×22.5 · You 2×17.5 kg";
- * with only a personal load "You 20 kg"; a box or target standard appended ("Rx 9 kg to 3.05 m · You 9 kg").
- * Empty for an unloaded move with no standard.
- * @param {{ rxKg?: number|null, loadKg?: number|null, advKg?: number|null, rxNote?: string|null, count?: number }} l
+ * with only a personal load "You 20 kg"; a box or target standard appended ("Rx 9 kg to 3.05 m · You 9 kg"); a scaled
+ * amount "Rx 21-15-9 · You 10-7-4, sets of 2-3". Empty for an unloaded move with no standard and no scaled amount.
+ * @param {object} l CondItem fields: rxKg, loadKg, advKg, rxNote, count; you, youNote and the Rx amount
  * @returns {string}
  */
 export function condLoadText(l) {
@@ -560,7 +563,7 @@ export function condLoadText(l) {
 
 /**
  * The two halves of condLoadText: { rx: "Rx 43 kg" | "Rx 2×22.5" | "Rx 61 cm box" | "", you: "You 40 kg" | "" }.
- * @param {{ rxKg?: number|null, loadKg?: number|null, advKg?: number|null, rxNote?: string|null, count?: number }} l
+ * @param {object} l
  * @returns {{ rx: string, you: string }}
  */
 export function condLoadParts(l) {
@@ -568,9 +571,12 @@ export function condLoadParts(l) {
   const you = num(l?.loadKg) ?? num(l?.advKg);
   const rx = num(l?.rxKg);
   const note = l?.rxNote ? String(l.rxNote) : "";
+  const rxLoadText = rx != null ? `${kgText(rx, count, count !== 2)}${note ? ` ${note}` : ""}` : note;
+  const mine = condYouAmount(l), cue = l?.youNote ? String(l.youNote) : "";
+  const youText = [mine, you != null ? kgText(you, count, true) : "", cue].filter(Boolean).join(mine && you != null ? " @ " : ", ");
   return {
-    rx: rx != null ? `Rx ${kgText(rx, count, count !== 2)}${note ? ` ${note}` : ""}` : note ? `Rx ${note}` : "",
-    you: you != null ? `You ${kgText(you, count, true)}` : "",
+    rx: rxLoadText || mine ? `Rx ${[mine ? condAmountText(l) : "", rxLoadText].filter(Boolean).join(" @ ")}` : "",
+    you: youText ? `You ${youText}` : "",
   };
 }
 
@@ -584,9 +590,12 @@ export function condLoadPromptText(item) {
   const count = condItemCount(item);
   const you = num(item.loadKg) ?? num(item.advKg);
   const rx = num(item.rxKg);
-  if (rx == null && you == null) return item.rxNote ? `Rx ${item.rxNote}` : "";
+  const mine = [condYouAmount(item), item.youNote].filter(Boolean).join(", ");
+  const reps = mine ? `(you ${mine})` : "";
+  if (rx == null && you == null) return [item.rxNote ? `Rx ${item.rxNote}` : "", reps].filter(Boolean).join(" ");
   const tier = item.tier ? `[${item.tier}] ` : "";
-  return `${tier}${rx != null ? `Rx ${kgText(rx, count)}${item.rxNote ? ` ${item.rxNote}` : ""} / ` : ""}you ${kgText(you, count, true)}`;
+  const std = [rx != null ? kgText(rx, count) : "", item.rxNote ?? ""].filter(Boolean).join(" ");
+  return [`${tier}${std ? `Rx ${std} / ` : ""}you ${kgText(you, count, true)}`, reps].filter(Boolean).join(" ");
 }
 
 /**

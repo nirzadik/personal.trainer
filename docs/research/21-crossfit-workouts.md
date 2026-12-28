@@ -34,6 +34,8 @@ The workouts themselves: `app/src/wod-library.js` (the app picks from it) and `.
 - **Strength before every metcon is the owner's choice, not CrossFit's pattern.** The archive does both on 2% of days, and CrossFit staff say to do it rarely. If done: one lift, 10-20 minutes, never to failure, and either unrelated to the metcon or repeated in it much lighter.
 - **Without kipping**, pull-ups, toes-to-bar and handstand push-ups are cut to about 40-60% of the written reps (25-40 strict pull-ups, 10-25 HSPU in total).
 
+**Update 2026-12-28 (owner's decision):** the workout itself is always the Rx one, CrossFit's loads and reps. The athlete's 1RM and strict limits only make their own version, shown beside Rx.
+
 ## 3. What was built
 
 | Conclusion | App | Skill |
