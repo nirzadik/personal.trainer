@@ -1,7 +1,7 @@
 // Plan generation prompts: Plan JSON spec, compact example, allowed-exercise list, repair prompt (owner: Agent B).
 
 import { formatPlanOverview, formatWorkout } from "./context.js";
-import { wodBlock, isLibraryBlock } from "../wods.js";
+import { wodBlock, isLibraryBlock, rxShaped } from "../wods.js";
 import { wodLine } from "../wod-picker.js";
 import { itemMeasure, parseAmount, loadingOf, resolveImplement, exerciseLoadText, withSides } from "../catalog.js";
 import {
@@ -72,7 +72,7 @@ Block is one of:
  {"kind": "run", "runType": "easy"|"long"|"tempo"|"threshold"|"intervals"|"hills"|"fartlek"|"recovery"|"strides"|"race", "warmupMin"?=0, "cooldownMin"?=0, "totalKm" (whole run), "segments": [Segment], "notes"?: ≤ 80 chars}
 Segment = {"reps"?=1, "distanceM" or "durationSec", "target": {"paceSecPerKm"?: [lo, hi], "hrZone": 1-5 or "R" (strides; the app shows bpm), "rpe"?}, "recoverySec"?, "recoveryType"?: "jog"|"walk"|"stand"}
 StrengthItem = {"exerciseId", "name"?=catalog name (omit), "sets", "reps": string "8-12"|"5"|"AMRAP" (rep exercises only), "durationSec" instead of reps for timed exercises (carries, planks, holds, hangs: seconds per set), "distanceM" instead of reps for sleds, crawls, handstand walks (metres per set), "targetRir"?, "loadKg"?, "restSec", "everySec"? (EMOM: start a set every N s; then omit restSec), "heavy"?: true (1-2 main compounds per gym strength workout), "progression"?="double" (|"linear"|"rpe"|"none"), "incrementKg"?, "tempo"?, "notes"?: ≤ 6 words, "alternatives": [1-2 ids], "supersetGroup"?: "A"|"B", "implement"?: only to change the default ("dumbbell_single"|"dumbbell_pair"|"barbell"…)}
-CondItem = {"exerciseId", "name"?=catalog name (omit), "reps"? or "scheme"?: "21-15-9", "calories"?, "distanceM"?, "durationSec"?, "tier": "light"|"moderate"|"heavy" on every loaded move (the intended stimulus; omit for bodyweight and ergs), "implement"?, "notes"?: ≤ 8 words}. NO loadKg on CondItems: the app writes the CrossFit Rx load for the tier and the owner's load from history.
+CondItem = {"exerciseId", "name"?=catalog name (omit), "reps"? or "scheme"?: "21-15-9", "calories"?, "distanceM"?, "durationSec"?, "tier": "light"|"moderate"|"heavy" on every loaded move (the intended stimulus; omit for bodyweight and ergs), "implement"?, "notes"?: ≤ 8 words}. Reps = Rx, as on CrossFit.com, never cut for this owner. NO loadKg on CondItems: the app adds the Rx load for the tier and the owner's own load and reps.
 - Every exerciseId and alternatives entry MUST come from the provided exercise list for that workout's locationId. Never invent ids.
 - loadKg (StrengthItems): copy the app-computed target when one is listed (first-time lifts included), else omit it: the app shows a start load and range for any loaded lift. loadKg = ONE implement (2×22.5 kg → 22.5), never on a no-load move (dead bug). One-side moves: reps / seconds per side. paceSecPerKm: from the app-computed paces (s/km). Never estimate or convert.
 - Be brief (the app flags TOO_VERBOSE): never restate numbers the fields hold (sets, reps, RIR, rest, load, pace) in notes; each cue once per plan.`;
@@ -287,7 +287,7 @@ export function expandPlan(raw, { nameOf, defaultLocationId, block: defaultBlock
  * CondItem fields the app computes (CONTRACT-v4, src/metcon.js: Rx table + the owner's load from history): never
  * shown to the model as plan JSON, so it can't copy or contradict them; it writes the movement and "tier" only.
  */
-const APP_COND_LOADS = Object.freeze({ loadKg: () => undefined, rxKg: () => undefined, advKg: () => undefined, rxNote: () => undefined });
+const APP_COND_LOADS = Object.freeze({ loadKg: () => undefined, rxKg: () => undefined, advKg: () => undefined, rxNote: () => undefined, you: () => undefined, youNote: () => undefined, maxReps: () => undefined });
 
 /**
  * The inverse of expandPlan: drop app-owned keys and every field at its default (null, "", [], progression
@@ -322,7 +322,7 @@ export function compactPlan(plan, { nameOf, defaultLocationId } = {}) {
     const t = BLOCK_TEMPLATES[b.kind];
     if (!t) return b;
     if (b.kind === "strength") return strip(b, t, { items: (v) => list(v, (it) => strip(it, T_STRENGTH_ITEM, nameMap)) });
-    if (b.kind === "conditioning" && isLibraryBlock(b)) return { kind: b.kind, wod: b.wod, ...(b.targetRpe ? { targetRpe: b.targetRpe } : {}) };
+    if (b.kind === "conditioning" && isLibraryBlock(rxShaped(b))) return { kind: b.kind, wod: b.wod, ...(b.targetRpe ? { targetRpe: b.targetRpe } : {}) };
     if (b.kind === "conditioning") return strip((({ wod, goal, source, adapted, ...x }) => x)(b), t, { items: (v) => list(v, (it) => strip(it, T_COND_ITEM, { ...nameMap, ...APP_COND_LOADS })) });
     if (b.kind === "run") {
       return strip(b, t, { segments: (v) => list(v, (sg) => strip(sg, T_SEGMENT, {
@@ -620,7 +620,7 @@ export function buildPlanPrompt(d) {
  */
 export function formatWods(wods) {
   if (!Array.isArray(wods) || !wods.length) return "";
-  return "Real CrossFit.com workouts, picked by the app for this kit and history (loads are the owner's). Each CrossFit day's metcon = one of these ids as \"wod\", all different; A = lifts for Part A that don't pre-tire it.\n" + wods.map(wodLine).join("\n");
+  return "Real CrossFit.com workouts, at Rx, picked by the app for this kit and history (\"you\" = the owner's own load or reps, shown beside Rx; minutes and goal are for that). Each CrossFit day's metcon = one of these ids as \"wod\", all different; A = lifts for Part A that don't pre-tire it.\n" + wods.map(wodLine).join("\n");
 }
 
 /**

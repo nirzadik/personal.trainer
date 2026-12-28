@@ -230,16 +230,17 @@ A gym strength day has no metcon by default; a finisher (type "hybrid") only aft
 - **Write it** as StrengthItems: sets, reps (holds durationSec), loadKg when known else targetRir, restSec or everySec.
 
 ### 5.3 Part B: the metcon
-- **With a "CrossFit workouts to choose from" list: pick from it** (the block is just {"kind","wod"}); don't invent, change or water one down. With two CrossFit days, one is ≤10 min and one 11-20 min, of different types, at least one with a barbell, at most one with an erg. Prefer gymnastics they have logged; runs inside a metcon don't count toward the run cap. An owner's request for a certain metcon wins.
+- **A metcon is an Rx workout, as on CrossFit.com.** Choose and write it by its Rx loads and reps; never soften, cut or pick it to match this owner's numbers. The app puts their version ("you": own load, own strict reps) beside it.
+- **With a "CrossFit workouts to choose from" list: pick from it** (the block is just {"kind","wod"}); don't invent, change or water one down. With two CrossFit days, one is ≤10 min and one 11-20 min, of different types, at least one with a barbell, at most one with an erg. Runs inside a metcon don't count toward the run cap. An owner's request for a certain metcon wins.
 - **Writing your own** (no list, or the owner asks): fix the purpose first (sprint ≤8 min, power, medium 8-15, long 15-25), then movements, load, reps; then check the time.
   1. Two or three movements, normally one barbell or strict-gymnastics move. Couplets are the default for heavy and short, triplets for medium. Most real CrossFit metcons have no erg and count no calories; an erg is a real dose (15-30 cal, 250-500 m), never "12 cal" + light dumbbells + abs.
   2. **Formats:** mostly FOR_TIME / RFT (5 rounds, 21-15-9, a descending ladder) with timeCapMin ~1.3× the expected time; AMRAP 8-20; INTERVALS (workSec/restSec) for repeat sprints; EMOM for heavy singles to triples; not for light work.
   3. **Power metcon:** heavy bar (60-75%) × 3-10 reps a round, 30-60 in total, with one quick partner move (burpees, sprint, strict pull-ups); 6-12 min.
-  4. **Load = the first set unbroken:** light (35-50%) sets of 15+, moderate (50-65%) 8-15, heavy (65-75%) ≤5. Write "tier" on loaded CondItems, never loadKg: the app adds Rx and the owner's load.
+  4. **Load:** light = sets of 15+, moderate 8-15, heavy ≤5. Write "tier" on loaded CondItems, never loadKg: the app adds the Rx load and the owner's.
   5. **Time** = reps × ~3-5 s (heavy cleans, HSPU 5-6; wall walk 14) + 12 s per change, 400 m run ~2 min. Outside the band → change the reps.
   6. No unplanned stacks: hinge + hinge + grip, pull + pull + grip, three squats, overhead twice.
 - **targetRpe:** 8-9 for regular CrossFitters, 9 for sprints; ≤7 only in deload or return weeks, the ramp, or on request.
-- **Strict only** (preferences.crossfit.avoid "kipping"): sets of 4-7 pull-ups, 2-4 HSPU, 3-6 toes-to-bar; 25-40 pull-ups, 10-25 HSPU in total.
+- **No kipping** (preferences.crossfit.avoid): still write the Rx reps; the app turns pull-ups, toes-to-bar and HSPU into their strict version.
 - **Runners** (≥3 runs or ≥30 km/week, shin or Achilles issues): bike, row or no cyclical piece instead of running. TABATA: simple moves only. CHIPPER: "regular" only.
 
 ### 5.4 Energy systems and work:rest

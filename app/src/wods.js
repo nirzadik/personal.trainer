@@ -33,6 +33,14 @@ export function condAmountText(it) {
     num(it.distanceM) ? `${num(it.distanceM)} m` : null, num(it.durationSec) ? `${num(it.durationSec)} s` : null].filter(Boolean).join(" ");
 }
 
+/** The owner's own amount of an item ("10-7-4", "8", "15 cal") when it differs from Rx, else "". Block items carry Rx amounts. */
+export const condYouAmount = (it) => (it?.you ? condAmountText({ exerciseId: it.exerciseId, ...amountFields(it.you) }) : "");
+/** The block as the owner does it: `you` amounts in place of the Rx ones (time, goal and the logged session follow it). */
+export function yourBlock(block) {
+  if (!Array.isArray(block?.items) || !block.items.some((it) => it?.you)) return block;
+  return { ...block, items: block.items.map((it) => (it?.you ? { ...it, ...amountFields(it.you), you: null } : it)) };
+}
+
 const BARBELL = new Set(["power_snatch", "hang_power_snatch", "squat_snatch", "power_clean", "hang_power_clean", "squat_clean", "hang_squat_clean",
   "clean_and_jerk", "push_jerk", "split_jerk", "push_press", "overhead_press", "front_squat", "back_squat", "overhead_squat", "deadlift", "sumo_deadlift",
   "thruster", "cluster", "bench_press", "sumo_deadlift_high_pull", "barbell_walking_lunge", "overhead_walking_lunge"]);
@@ -45,17 +53,31 @@ const MONO = new Set([...ERG, "run", "sprint", "shuttle_run", "hill_sprint", "si
 /** Movements a "no kipping / no double unders" athlete can't be given (profile.preferences.crossfit.avoid). */
 export const AVOID_MOVES = Object.freeze({ kipping: ["kipping_pull_up", "butterfly_pull_up", "bar_muscle_up", "ring_muscle_up"], double_under: ["double_under"] });
 
-/** The load recipe of a library item: { rx: men's kg | null, pct, of } or null when it has none. */
+/** The load recipe of a library item: { rx: men's kg | null, rxText (when CrossFit gives no fixed load), pct, of } or null when it has none. */
 export function wodItemLoad(wodId, exerciseId, index = null) {
   const w = wodId && typeof wodId === "object" ? wodId : getWod(wodId);
   if (!w) return null;
   const at = index != null && w.items[index]?.[0] === exerciseId ? w.items[index] : w.items.find((x) => x[0] === exerciseId);
   if (!at) return null;
   const o = at[2] ?? {};
-  const bar = BARBELL.has(exerciseId) && w.bar ? { of: w.bar[0], pct: w.bar[1], rx: w.bar[2] } : null;
+  const bar = BARBELL.has(exerciseId) && w.bar ? { of: w.bar[0], pct: w.bar[1], rx: w.bar[2], rxText: w.bar[3] ?? null } : null;
   if (!bar && o.rx == null && o.pct == null) return null;
-  return { rx: o.rx ?? (o.pct != null && bar ? null : bar?.rx ?? null), pct: o.pct ?? bar?.pct ?? null, of: o.of ?? bar?.of ?? null };
+  return { rx: o.rx ?? (o.pct != null && bar ? null : bar?.rx ?? null), pct: o.pct ?? bar?.pct ?? null, of: o.of ?? bar?.of ?? null, rxText: bar?.rxText ?? null };
 }
+
+/** CrossFit's men's bars in kg: 65, 75, 95, 115, 135, 155, 185, 205, 225, 245, 275, 315 lb. */
+export const RX_BARS = Object.freeze([29, 34, 43, 52, 61, 70, 84, 93, 102, 111, 125, 143]);
+/** The standard bar closest to a load. */
+export const standardBar = (kg) => RX_BARS.reduce((a, b) => (Math.abs(b - kg) < Math.abs(a - kg) ? b : a));
+/**
+ * 1RMs (kg) of the athlete an Rx bar is written for: median of Rx ÷ share over the library's own barbell items, the
+ * rest by the lift ratios. An Rx load ÷ this = how heavy the workout is meant to feel, for anyone.
+ */
+export const RX_ATHLETE = Object.freeze({
+  power_clean: 115, hang_power_clean: 110, squat_clean: 128, hang_squat_clean: 122, clean_and_jerk: 120, cluster: 90, power_snatch: 95, hang_power_snatch: 88, squat_snatch: 105,
+  deadlift: 193, sumo_deadlift: 193, sumo_deadlift_high_pull: 75, front_squat: 124, back_squat: 165, overhead_squat: 107, thruster: 88, push_press: 121, push_jerk: 122, split_jerk: 128,
+  overhead_press: 80, bench_press: 135, barbell_walking_lunge: 100, overhead_walking_lunge: 70,
+});
 
 /** Stimulus tier shown with the load: from the share of 1RM (light < 52 %, heavy ≥ 66 %), DBs moderate. */
 function tierOf(load, exerciseId) {
@@ -67,7 +89,8 @@ function tierOf(load, exerciseId) {
 const FORMAT_RPE = { sprint: 9, power: 8, classic: 9, gym: 8, long: 8, intervals: 9 };
 
 /**
- * A library workout as a conditioning block (CONTRACT-v6): the plan stores the whole block, plus `wod` (its id), `name`,
+ * A library workout as a conditioning block (CONTRACT-v6), at CrossFit's Rx amounts, with `you` beside an amount the
+ * owner scales (withOwnerVersion fits it to them). The plan stores the whole block, plus `wod` (its id), `name`,
  * `goal` and `source`. Loads are filled later (metcon.fillWorkoutCondLoads). `light` (deload / tired) lowers the RPE.
  * @param {string} idOrName
  * @param {{ light?: boolean, targetRpe?: number|null, scaling?: string }} [opts]
@@ -78,7 +101,8 @@ export function wodBlock(idOrName, { light = false, targetRpe = null, scaling = 
   if (!w) return null;
   const items = w.items.map(([exerciseId, amount, o = {}], i) => {
     const load = wodItemLoad(w, exerciseId, i);
-    return { exerciseId, name: getExercise(exerciseId)?.name ?? exerciseId, ...amountFields(amount), loadKg: null, notes: o.note ?? "", tier: tierOf(load, exerciseId) };
+    return { exerciseId, name: getExercise(exerciseId)?.name ?? exerciseId, ...amountFields(amount), loadKg: null, notes: o.note ?? "", tier: tierOf(load, exerciseId),
+      ...(o.you ? { you: o.you } : {}), ...(o.youNote ? { youNote: o.youNote } : {}) };
   });
   const block = {
     kind: "conditioning", wod: w.id, name: w.name, format: w.fmt, minutes: w.min ?? null, rounds: w.rounds ?? null, timeCapMin: null,
@@ -114,6 +138,9 @@ const SEC = {
   lateral_burpee_over_dumbbell: 5, pull_up: 3.5, chin_up: 3.5, chest_to_bar_pull_up: 4.5, toes_to_bar: 5, hanging_knee_raise: 3, handstand_push_up: 5.5, push_up: 2.4, hand_release_push_up: 2.9,
   dip: 3.2, ring_dip: 4, pistol_squat: 4, wall_walk: 14, air_squat: 1.8, sit_up: 2.8, v_up: 3, hollow_rock: 2.5, walking_lunge: 2.3, single_under: 0.7, double_under: 0.7,
 };
+/** The same at Rx: CrossFit's standard for these is kipping, about twice as fast and less broken up than strict. */
+const SEC_RX = { pull_up: 2.2, chin_up: 2.2, chest_to_bar_pull_up: 2.6, toes_to_bar: 3, handstand_push_up: 3.2 };
+const isStrictNote = (it) => /\bstrict\b|chest to wall|L-sit/i.test(it?.notes ?? "");
 const CHANGE_SEC = 12; // station change at home (checked against the owner's own 16-min AMRAP)
 
 /** Reps (or cal / m / s) an amount adds up to: "21-15-9" → 45, "4 × 8" → 32. Null for "max" and open ladders. */
@@ -140,7 +167,6 @@ function itemSec(it, n) {
   if (num(it.calories) > 0 || ERG.has(id)) return (num(it.calories) ?? 0) * n * 4.4;
   return 0;
 }
-/** Heavier bars are slower: singles from ~70 % of 1RM. */
 /**
  * Strict maxes the owner told us (profile.experience.knownLifts entries with reps and no load: { exerciseId:
  * "handstand_push_up", reps: 5 }), raised by a better logged bodyweight set. Id → reps in one unbroken set.
@@ -161,42 +187,120 @@ export function strictSetSize(max) {
 /** The largest total of a strict skill that is still a metcon and not a queue at the wall: ~5 × the max. */
 export const strictBudget = (max) => max * 5;
 
-/** A metcon block for an owner with a known strict max: `maxReps` and the set size on the item, and an honest goal. */
-export function withStrictMax(block, maxes) {
-  if (!Array.isArray(block?.items) || !block.items.some((it) => maxes?.[it?.exerciseId])) return block;
-  const items = block.items.map((it) => {
-    const max = maxes[it?.exerciseId];
-    if (!max) return it;
-    const size = strictSetSize(max);
-    const biggest = Math.max(num(it.reps) || 0, ...String(it.scheme ?? "").split("-").map(Number).filter(Boolean));
-    if (biggest <= size.hi) return { ...it, maxReps: max };
-    const cue = `sets of ${size.text}`;
-    return { ...it, maxReps: max, notes: /sets of/.test(it.notes ?? "") ? it.notes : [it.notes, cue].filter(Boolean).join("; ") };
+/**
+ * Strict share of CrossFit's reps for moves whose Rx is kipping (docs/research/21 §1: 40-60 %), and the total a strict
+ * athlete can do as written. Written as strict on CrossFit.com already: three quarters of the pulls.
+ */
+const STRICT_SHARE = { pull_up: 24, chin_up: 24, chest_to_bar_pull_up: 15, toes_to_bar: 24, handstand_push_up: 15 };
+
+/** Amount × factor, every number at least 1: "21-15-9" × 0.5 → "11-8-5", "4 × 8" → "4 × 4", "15" → "8". Null for "max" and open ladders. */
+export function scaleAmount(amount, factor) {
+  const s = String(amount ?? ""), cut = (n) => String(Math.max(1, Math.round(Number(n) * factor)));
+  const x = /^(\d+)\s*×\s*(\d+)$/.exec(s);
+  if (x) return `${x[1]} × ${cut(x[2])}`;
+  if (/^\d+(-\d+)*$/.test(s)) return s.split("-").map(cut).join("-");
+  return null;
+}
+
+/** Whole-workout reps of a block item (AMRAP rounds and EMOM turns estimated), or null when open-ended. */
+export function itemTotal(block, i, entry = null, { rx = false } = {}) {
+  const it = block.items[i];
+  const s = schemeTotal(it.scheme);
+  if (s != null) return s;
+  if (it.scheme || !num(it.reps)) return null;
+  if (block.format === "AMRAP") { const e = estimateMetcon(block, entry, { rx }); return e.roundSec ? Math.round((num(it.reps) * num(block.minutes) * 60) / e.roundSec) : null; }
+  if (block.format === "EMOM") return Math.round((num(it.reps) * (num(block.minutes) || 10)) / Math.max(1, block.items.length));
+  return num(it.reps) * (num(block.rounds) || 1);
+}
+
+/**
+ * A metcon with the owner's own version beside Rx. The Rx amounts never change: an item the owner can't do as written
+ * gets `you` (their amount) and `youNote` ("sets of 2-3"), and the goal and cap follow what they will really do.
+ * The library's own `you` comes first; a workout written at Rx (an own one with std "rx", or one written into a plan)
+ * gets the strict share for kipping moves. A known strict max decides over both.
+ * @param {object} block conditioning block
+ * @param {{ maxes?: object, avoid?: string[]|null, entry?: object|null }} [o] maxes: strictMaxes(); avoid: crossfitPrefs().avoid
+ *   (null = unknown); entry: a library entry that isn't registered yet
+ */
+export function withOwnerVersion(block, { maxes = {}, avoid = null, entry = null } = {}) {
+  if (!Array.isArray(block?.items) || !block.items.length) return block;
+  const w = entry ?? (block.wod ? getWod(block.wod) : null);
+  const library = !!w && (entry || isLibraryBlock(block));
+  const atRx = w ? library && w.std === "rx" : true;
+  const kips = Array.isArray(avoid) && !avoid.includes("kipping");
+  const items = block.items.map((it, i) => {
+    if (!it) return it;
+    const { you: _y, youNote: _n, maxReps: _m, ...rx } = it;
+    const o = library ? w.items[i][2] ?? {} : {};
+    const amount = rx.scheme ?? (num(rx.reps) ? String(num(rx.reps)) : null);
+    const total = itemTotal(block, i, w, { rx: true });
+    const max = num(maxes?.[it.exerciseId]) || null, okTotal = STRICT_SHARE[it.exerciseId];
+    let you = o.you ?? null, note = o.youNote ?? "";
+    if (kips && okTotal && !isStrictNote(rx)) you = null;
+    else if (!you && atRx && okTotal && !kips && total > okTotal) {
+      const share = isStrictNote(rx) && it.exerciseId !== "handstand_push_up" ? 0.75 : 0.5;
+      you = scaleAmount(amount, Math.max(share, okTotal / total));
+    }
+    if (max && total) {
+      const budget = strictBudget(max);
+      const mine = you ? schemeTotal(you) ?? (total * Number(you)) / (num(rx.reps) || 1) : total;
+      if (total <= budget && biggestSet(amount) <= max) you = null; // they can do it as written
+      else if (mine > budget) you = scaleAmount(amount, budget / total);
+    }
+    if (you === amount) you = null;
+    if (max) {
+      const size = strictSetSize(max), biggest = biggestSet(you ?? amount) ?? 0;
+      if (biggest > size.hi) note = [note, `sets of ${size.text}`].filter(Boolean).join(", ");
+    }
+    return { ...rx, ...(max ? { maxReps: max } : {}), ...(you ? { you } : {}), ...(note ? { youNote: note } : {}) };
   });
   const out = { ...block, items };
-  const g = block.wod || block.goal ? wodGoal(out) : null;
+  const g = block.wod || block.goal ? wodGoal(out, entry) : null;
   return g?.goal ? { ...out, goal: g.goal, ...(g.capMin ? { timeCapMin: g.capMin } : {}) } : out;
+}
+/** The biggest single set in an amount: 21 of "21-15-9", 8 of "4 × 8". */
+export const biggestSet = (amount) => { const n = String(amount ?? "").match(/\d+/g)?.map(Number) ?? []; return /×/.test(amount) ? n[1] : n.length ? Math.max(...n) : null; };
+
+/**
+ * A stored library block in today's shape. Plans saved before the Rx change hold the cut reps ("10-7-4"): when every
+ * amount is the entry's Rx or `you` amount, show Rx with the cut one as `you`. Anything the owner changed stays.
+ */
+export function rxShaped(block) {
+  const w = block?.wod ? getWod(block.wod) : null;
+  if (!w || w.custom || !Array.isArray(block.items) || block.items.length !== w.items.length || isLibraryBlock(block)) return block;
+  const same = (it, amount) => { const a = amountFields(amount); return Object.keys(a).every((k) => (it?.[k] ?? null) === a[k]); };
+  const hit = w.items.every(([id, amount, o = {}], i) => { const it = block.items[i]; return same(it, amount) ? it.exerciseId === id : !!o.you && same(it, o.you) && (it.exerciseId === id || /pull_up$/.test(id)); });
+  if (!hit) return block;
+  return { ...block, adapted: w.adapted ?? null, items: block.items.map((it, i) => {
+    const [exerciseId, amount, o = {}] = w.items[i];
+    if (same(it, amount)) return it;
+    const cue = /sets of [\d-]+/.exec(it.notes ?? "")?.[0];
+    return { ...it, exerciseId, name: getExercise(exerciseId)?.name ?? it.name, ...amountFields(amount), notes: o.note ?? "", you: o.you, ...(cue || o.youNote ? { youNote: [o.youNote, cue].filter(Boolean).join(", ") } : {}) };
+  }) };
 }
 
 /** Big strict totals mean more breaks: pull-ups past ~25 and HSPU past ~15 reps slow down. */
 const strictFactor = (id, total, max = null) => (max ? 1 + (Math.max(0, Math.ceil(total / strictSetSize(max).hi) - 1) * 12) / (total * (SEC[id] ?? 3) || 1) : /pull_up|chin_up/.test(id) && total > 25 ? 1.35 : id === "handstand_push_up" && total > 15 ? 1.4 : 1);
+/** Heavier bars are slower: singles from ~70 % of 1RM. */
 const heavyFactor = (tier, pct) => (pct >= 0.76 ? 2.2 : pct >= 0.68 ? 1.6 : pct >= 0.62 || tier === "heavy" ? 1.25 : 1);
 
 /**
  * Estimated work of a metcon: { totalSec, roundSec } in seconds for task formats and per-round formats (null when it
- * can't be read, e.g. only "max" sets).
+ * can't be read, e.g. only "max" sets). The owner's version (`you` amounts) unless `rx`: CrossFit's reps and standards.
  */
-export function estimateMetcon(block, entry = null) {
+export function estimateMetcon(block, entry = null, { rx = false } = {}) {
   const lib = entry ?? block?.wod;
+  if (!rx) block = yourBlock(block);
   const items = Array.isArray(block?.items) ? block.items.filter(Boolean) : [];
   if (!items.length) return { totalSec: null, roundSec: null };
   const rounds = num(block.rounds) || 1;
   let total = 0, round = 0, changes = 0;
   items.forEach((it, i) => {
     const load = lib ? wodItemLoad(lib, it.exerciseId, i) : null;
-    let per = (SEC[it.exerciseId] ?? 3) * heavyFactor(it.tier, load?.pct ?? 0);
+    const kip = rx && SEC_RX[it.exerciseId] && !isStrictNote(it);
+    let per = (kip ? SEC_RX[it.exerciseId] : SEC[it.exerciseId] ?? 3) * heavyFactor(it.tier, load?.pct ?? 0);
     const t = schemeTotal(it.scheme);
-    per *= strictFactor(it.exerciseId, t ?? (num(it.reps) || 0) * rounds, num(it.maxReps));
+    if (!kip) per *= strictFactor(it.exerciseId, t ?? (num(it.reps) || 0) * rounds, rx ? null : num(it.maxReps));
     if (t != null) {
       total += ERG.has(it.exerciseId) ? t * 4.4 : t * per;
       round += (ERG.has(it.exerciseId) ? t * 4.4 : t * per) / Math.max(1, schemeSets(it.scheme));
@@ -245,10 +349,10 @@ export function wodGoal(block, entry = null) {
 }
 
 /** Whole minutes on the clock of a metcon, estimated for task formats without a cap (the cap is not the plan). */
-export function metconMinutes(block, entry = null) {
+export function metconMinutes(block, entry = null, opts = {}) {
   if (num(block?.minutes) > 0) return num(block.minutes);
   if (num(block?.workSec) > 0) return ((num(block.rounds) || 1) * (num(block.workSec) + (num(block.restSec) || 0))) / 60;
-  const e = estimateMetcon(block, entry);
+  const e = estimateMetcon(block, entry, opts);
   return e.totalSec ? e.totalSec / 60 : num(block?.timeCapMin) ?? null;
 }
 

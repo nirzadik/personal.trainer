@@ -32,7 +32,7 @@ const OWNER = {
 };
 const GATE = {
   name: "Toll Gate", type: "intervals", format: "INTERVALS", rounds: 5, minutes: 20, stimulus: "Pay the toll fast, then rest what is left", why: "w", partA: ["front_squat"], goal: "every round done by 2:45",
-  items: [{ exerciseId: "running", amount: "200 m" }, { exerciseId: "deadlift", amount: "6", percent: 70 }, { exerciseId: "dip", amount: "8" }],
+  items: [{ exerciseId: "running", amount: "200 m" }, { exerciseId: "deadlift", amount: "6", rxKg: 125 }, { exerciseId: "dip", amount: "8" }],
 };
 const fixes = (d, ctx = { profile: OWNER }) => { const { entry, problems } = designToWod(d); return entry ? checkMetcon(entry, ctx).issues.filter((x) => x.level === "fix").map((x) => x.text) : problems; };
 
@@ -55,20 +55,22 @@ test("designs: a good one passes; wrong kit, clock, load, plates, reps and copie
   const lift = (items, o = {}) => ({ name: "X", type: "power", format: "RFT", rounds: 5, stimulus: "one long clear sentence", partA: ["bench_press"], items, ...o });
   const has = (list, re) => assert.ok(list.some((x) => re.test(x)), `${re} in ${JSON.stringify(list)}`);
   has(fixes({ ...GATE, type: "sprint" }), /outside a sprint/);
-  has(fixes(lift([{ exerciseId: "wall_ball", amount: "20" }, { exerciseId: "deadlift", amount: "5", percent: 70 }])), /kit at Home/);
-  has(fixes(lift([{ exerciseId: "deadlift", amount: "10", percent: 90 }, { exerciseId: "burpee", amount: "5" }])), /sets of 10 at 90%/);
-  has(fixes(lift([{ exerciseId: "deadlift", amount: "5" }, { exerciseId: "burpee", amount: "5" }])), /percent of 1RM is missing/);
-  has(fixes(lift([{ exerciseId: "power_clean", amount: "5", percent: 60 }, { exerciseId: "push_press", amount: "5", percent: 60 }])), /one bar, one load/);
-  has(fixes(lift([{ exerciseId: "deadlift", amount: "5", percent: 60 }, { exerciseId: "pull_up", amount: "25" }])), /real ones stay near/);
+  has(fixes(lift([{ exerciseId: "wall_ball", amount: "20" }, { exerciseId: "deadlift", amount: "5", rxKg: 125 }])), /kit at Home/);
+  has(fixes(lift([{ exerciseId: "deadlift", amount: "10", rxKg: 170 }, { exerciseId: "burpee", amount: "5" }])), /sets of 10 at 88%/);
+  has(fixes(lift([{ exerciseId: "deadlift", amount: "5" }, { exerciseId: "burpee", amount: "5" }])), /rxKg is missing/);
+  has(fixes(lift([{ exerciseId: "deadlift", amount: "5", percent: 60 }, { exerciseId: "burpee", amount: "5" }])), /not a share of someone's 1RM/);
+  has(fixes(lift([{ exerciseId: "power_snatch", amount: "5", rxKg: 102 }, { exerciseId: "burpee", amount: "5" }])), /isn't a metcon load/);
+  has(fixes(lift([{ exerciseId: "power_clean", amount: "5", rxKg: 70 }, { exerciseId: "push_press", amount: "5", rxKg: 61 }])), /one bar, one load/);
+  has(fixes(lift([{ exerciseId: "deadlift", amount: "5", rxKg: 102 }, { exerciseId: "pull_up", amount: "35" }])), /CrossFit.com stays near/);
   has(fixes({ ...GATE, items: [{ exerciseId: "running", amount: "800 m" }, ...GATE.items.slice(1)] }), /no rest left/);
   has(fixes(GATE, { profile: { ...OWNER, preferences: { ...OWNER.preferences, dislikes: ["Deadlift"] } } }), /dislikes/);
-  has(fixes({ name: "My Diane", type: "classic", format: "FOR_TIME", stimulus: "hinge heavy, press tired", items: [{ exerciseId: "deadlift", amount: "21-15-9", percent: 60 }, { exerciseId: "handstand_push_up", amount: getWod("diane").items[1][1] }] }), /this is "Diane"/);
+  has(fixes({ name: "My Diane", type: "classic", format: "FOR_TIME", stimulus: "hinge heavy, press tired", items: [{ exerciseId: "deadlift", amount: "21-15-9", rxKg: 102 }, { exerciseId: "handstand_push_up", amount: getWod("diane").items[1][1] }] }), /this is "Diane"/);
   has(fixes({ name: "Y", type: "power", format: "RFT", items: [{ exerciseId: "zercher_moonwalk", amount: "5" }] }), /rounds|unknown movement/);
 });
 
 test("amounts and open ladders are worked out by code", () => {
   assert.deepEqual(["12", "15 cal", "400 m", "0:30", "21-15-9", "4x8", "1-2-3-...", "max reps", "lots"].map((x) => parseAmount(x, "burpee")), ["12", "15c", "400m", "30s", "21-15-9", "4 × 8", "1-2-3-…", "max", null]);
-  const { entry } = designToWod({ name: "Climb", type: "power", format: "AMRAP", minutes: 12, stimulus: "it catches you late", goal: "finish the round of 30", items: [{ exerciseId: "hang_power_clean", amount: "1-2-3-…", percent: 65, of: "power_clean" }, { exerciseId: "burpee", amount: "5" }] });
+  const { entry } = designToWod({ name: "Climb", type: "power", format: "AMRAP", minutes: 12, stimulus: "it catches you late", goal: "finish the round of 30", items: [{ exerciseId: "hang_power_clean", amount: "1-2-3-…", rxKg: 70 }, { exerciseId: "burpee", amount: "5" }] });
   const r = ladderReach(entry);
   assert.ok(r.rounds >= 6 && r.rounds <= 16, `${r.rounds}`);
   assert.equal(entry.items[0][2].total, (r.rounds * (r.rounds + 1)) / 2);
@@ -121,7 +123,7 @@ test("chat: create_metcon briefs, refuses, saves, and the metcon can go into the
     const call = async (name, input) => { const r = await o.tools.find((x) => x.name === name).execute(input, {}); return typeof r === "string" && /^[{[]/.test(r) ? JSON.parse(r) : r; };
     const { type, format, items, ...rest } = GATE;
     const design = { ...rest, feel: type, metconFormat: format, movements: items };
-    out.push(await call("create_metcon", { feel: "power" }), await call("create_metcon", { ...design, movements: [{ exerciseId: "deadlift", amount: "6", percent: 95 }] }), await call("create_metcon", design));
+    out.push(await call("create_metcon", { feel: "power" }), await call("create_metcon", { ...design, movements: [{ exerciseId: "deadlift", amount: "6", rxKg: 180 }] }), await call("create_metcon", design));
     out.push(await call("find_metcons", { own: true }), await call("update_plan_workout", { workoutId: "W1", reason: "new one", metcon: out[2].id }));
     out.push(await call("create_metcon", design), await call("create_metcon", { remove: out[2].id }));
     return { text: "Done." };
@@ -136,7 +138,8 @@ test("chat: create_metcon briefs, refuses, saves, and the metcon can go into the
   assert.ok(out[1].fix.length);
   assert.equal(out[2].ok, true, JSON.stringify(out[2]));
   assert.match(out[2].line, /Toll Gate.*deadlift/);
-  assert.match(out[2].line, /kg/, "with the owner's load");
+  assert.match(out[2].line, /deadlift Rx 125 \/ you \d+(\.\d)? kg/, "Rx first, then the owner's load");
+  assert.ok(!/1RM|strict max/i.test(out[0].brief.replace(/no loads from their 1RM/, "")), "the brief holds no owner numbers");
   assert.equal(out[3].workouts.length, 1);
   assert.equal(out[4].ok, true, JSON.stringify(out[4]));
   const w1 = (await store.plans.getAgreed()).workouts[0];

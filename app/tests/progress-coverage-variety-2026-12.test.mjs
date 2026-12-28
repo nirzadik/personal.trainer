@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import * as core from "../src/core.js";
 import { getExercise, equipmentCheck } from "../src/catalog.js";
 import { withRepRange, progressionText, coverageText, buildTestPrompt } from "../src/prompts/plan.js";
-import { strictMaxes, strictSetSize, withStrictMax, wodBlock, metconMinutes } from "../src/wods.js";
+import { strictMaxes, strictSetSize, withOwnerVersion, wodBlock, metconMinutes, rxShaped } from "../src/wods.js";
+import { condLoadText } from "../src/metcon.js";
 import { pickWods } from "../src/wod-picker.js";
 import { checkMetcon, designToWod, designBrief } from "../src/metcon-design.js";
 import { askCoachText } from "../src/ui/quicklog.js";
@@ -133,27 +134,53 @@ const crossfitter = {
   ...profile, experience: { level: "intermediate", conditioning: { experience: "regular" }, knownLifts: [{ exerciseId: "handstand_push_up", loadKg: null, reps: 5, rir: 0 }] },
   goals: { modalities: { conditioning: true, strength: true } }, preferences: { crossfit: { avoid: ["kipping", "double_under"], intensity: "hard" } },
 };
-test("a strict max sets the set size, the time and the total in metcons", () => {
+test("a strict max sets the owner's version, never the Rx workout", () => {
   assert.deepEqual(strictMaxes(crossfitter), { handstand_push_up: 5 });
   assert.deepEqual(strictMaxes(profile, [ses("2026-12-01", [["handstand_push_up", sets(null, 7)]])]), {}, "logged sets alone aren't a max");
   assert.deepEqual(strictMaxes(crossfitter, [ses("2026-12-01", [["handstand_push_up", sets(null, 7)]])]), { handstand_push_up: 7 });
   assert.equal(strictSetSize(5).text, "2-3");
-  const plain = wodBlock("diane"), mine = withStrictMax(wodBlock("diane"), { handstand_push_up: 5 });
-  assert.equal(mine.items.find((i) => i.exerciseId === "handstand_push_up").notes, "sets of 2-3");
-  assert.ok(metconMinutes(mine) > metconMinutes(plain));
-  assert.equal(withStrictMax(plain, {}), plain);
-  for (let i = 0; i < 25; i++) {
-    for (const c of pickWods({ profile: { ...crossfitter, experience: { ...crossfitter.experience, knownLifts: [{ exerciseId: "handstand_push_up", reps: 2 }] } }, today: TODAY, seed: `s${i}` })) {
-      assert.ok(!/run_hspu|diane/.test(c.id), "21 reps with a max of 2 is not a metcon");
-    }
-  }
+  const hspu = (b) => b.items.find((i) => i.exerciseId === "handstand_push_up");
+  const own = (max) => withOwnerVersion(wodBlock("diane"), { maxes: { handstand_push_up: max }, avoid: ["kipping"] });
+  for (const max of [2, 5, 25]) assert.equal(hspu(own(max)).scheme, "21-15-9", "Rx stays as CrossFit wrote it");
+  assert.equal(hspu(own(5)).you, "10-7-4");
+  assert.equal(hspu(own(5)).youNote, "sets of 2-3");
+  assert.equal(hspu(own(2)).you, "5-3-2");
+  assert.equal(hspu(own(25)).you, undefined, "a big max does it Rx");
+  assert.ok(metconMinutes(own(5)) > metconMinutes(wodBlock("diane")));
+  const ids = new Set(Array.from({ length: 25 }, (_, i) => pickWods({ profile: crossfitter, today: TODAY, seed: `s${i}` })).flat().map((c) => c.id));
+  assert.ok(["run_hspu", "diane", "snatch_hspu", "jt", "clean_hspu_10_2"].some((id) => ids.has(id)), "a low max no longer hides the real workouts");
 });
 
-test("an own metcon with too many strict reps for the owner is sent back", () => {
-  const { entry } = designToWod({ name: "Wall Queue", type: "classic", format: "RFT", rounds: 5, items: [{ exerciseId: "handstand_push_up", amount: "8" }, { exerciseId: "power_clean", amount: "6", percent: 65 }], stimulus: "Steady and strong", partA: ["pull_up"] });
+test("a new metcon is judged at Rx, and the owner's version comes beside it", () => {
+  const { entry } = designToWod({ name: "Wall Queue", type: "classic", format: "RFT", rounds: 5, items: [{ exerciseId: "handstand_push_up", amount: "8" }, { exerciseId: "power_clean", amount: "6", rxKg: 84 }, { exerciseId: "toes_to_bar", amount: "12" }], stimulus: "Steady and strong", partA: ["pull_up"] });
   assert.ok(entry);
-  assert.ok(checkMetcon(entry, { profile: crossfitter }).issues.some((x) => x.level === "fix" && /max of 5 strict/.test(x.text)));
-  assert.match(designBrief({ profile: crossfitter }), /handstand_push_up 5: sets of 2-3, at most 25/);
+  assert.equal(entry.items[1][2].rx, 84);
+  assert.deepEqual(checkMetcon(entry, { profile: crossfitter }).issues.filter((x) => /max of/.test(x.text)), []);
+  assert.ok(checkMetcon(entry, { profile: crossfitter }).ok);
+  const mine = withOwnerVersion(wodBlock(entry), { maxes: { handstand_push_up: 5 }, avoid: ["kipping"], entry });
+  assert.deepEqual(mine.items.map((i) => [i.reps, i.you ?? null]), [[8, "4"], [6, null], [12, "6"]]);
+  assert.deepEqual(withOwnerVersion(wodBlock(entry), { avoid: [], entry }).items.map((i) => i.you ?? null), [null, null, null], "someone who kips does it as written");
+  assert.ok(!/strict max|1RM estimates/.test(designBrief({ profile: crossfitter })));
+});
+
+test("a plan saved before the change shows today's Rx with its old reps as the owner's", () => {
+  const old = wodBlock("diane");
+  Object.assign(old.items[1], { scheme: "10-7-4", notes: "sets of 2-3" });
+  delete old.items[1].you;
+  const now = rxShaped(old);
+  assert.equal(now.items[1].scheme, "21-15-9");
+  assert.equal(now.items[1].you, "10-7-4");
+  assert.equal(now.items[1].youNote, "sets of 2-3");
+  old.items[1].scheme = "8-6-4";
+  assert.equal(rxShaped(old), old, "an owner's own change stays");
+});
+
+test("the log of a scaled metcon holds the reps the owner does", () => {
+  const w = { id: "W1", title: "CrossFit", type: "conditioning", blocks: [withOwnerVersion(wodBlock("diane"), { maxes: { handstand_push_up: 5 }, avoid: ["kipping"] })] };
+  const c = core.sessionFromWorkout(w, { sessions: [], today: TODAY, profile: crossfitter }).conditioning[0];
+  assert.equal(c.items[1].scheme, "10-7-4");
+  assert.match(c.description, /10-7-4 Handstand/);
+  assert.equal(condLoadText({ ...w.blocks[0].items[1] }), "Rx 21-15-9 · You 10-7-4, sets of 2-3");
 });
 
 test("ask the coach: a ready start of the question", () => {

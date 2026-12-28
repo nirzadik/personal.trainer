@@ -210,6 +210,8 @@ What is wrong, in order of size:
 
 **[inference]**
 
+*(Update 2026-12-28: 11 and 12 describe the athlete's own version, shown beside the workout. The workout stays at Rx.)*
+
 11. Full Rx is a large share of a lighter athlete's maximum: set loads from the athlete's own 1RM, with Rx as the ceiling.
 12. Without kipping, cut pull-up, toes-to-bar and HSPU sets to about 40-60% of the written reps, so the time band holds.
 13. With two CrossFit days, make one a heavy or power metcon of 4-10 minutes and the other 12-20 minutes with gymnastics and, on some weeks, a run.

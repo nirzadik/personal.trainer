@@ -30,7 +30,7 @@ Rules for building HIIT/CrossFit-style metcons for a non-competitive hybrid athl
 
 ## 2. Design recipe
 
-**First choice: pick a workout from `crossfit-workouts.md`** (or their own in `metcons.json`) and change only the loads. **A new one:** use the crossfit-metcon-builder skill, which designs, checks and logs it. Use this recipe when the client asks for something else, their kit doesn't fit, or they are in the ramp-in.
+**First choice: pick a workout from `crossfit-workouts.md`** (or their own in `metcons.json`) and keep it as the Rx workout it is: Rx loads and reps first, the client's own version ("you") beside it. Never pick, cut or soften a metcon to fit their numbers; that is what "you" is for. **A new one:** use the crossfit-metcon-builder skill, which designs, checks and logs it. Use this recipe when the client asks for something else, their kit doesn't fit, or they are in the ramp-in.
 
 **Step 1. Purpose → clock and shape:**
 
@@ -58,7 +58,7 @@ CrossFit.com's pattern: **short = heavy, two movements, no machine; long = light
 | Moderate (50-65%) | 6-19 reps | Classics, most metcons | "2-3 sets per round" |
 | Heavy (65-75%; EMOM 70-80%) | ≤5 reps | Power metcons, 30-60 reps in total | "singles or doubles, rest ≤20 s" |
 
-About 31% of CrossFit.com's metcons are heavy or power [CF]: with two metcons a week, about one of them. Not within 48 h of heavy work on the same pattern. Set loads from the client's own 1RM, Rx as the ceiling.
+About 31% of CrossFit.com's metcons are heavy or power [CF]: with two metcons a week, about one of them. Not within 48 h of heavy work on the same pattern. The workout is written at Rx; the client's own load beside it comes from their 1RM, with Rx as the ceiling.
 
 **Step 6. Scaling** (§7): write a scaled line that keeps the same clock and feel.
 
@@ -86,7 +86,7 @@ A strength or skill part before every metcon is a common gym format and a client
 - Over four weeks (8 metcons): about 2 short, 4 classic, 1 long, 1 interval; ≥2 heavy or power; ≥4 without an erg; one benchmark.
 - No repeat within 3 weeks except a planned retest; no lead movement on two CrossFit days in a row.
 - Give each one a goal time or rounds, a break plan ("sets of 7-7-7"), and one scaling line.
-- Prefer gymnastics they have logged; for a new strict skill (HSPU, pistols) test a comfortable set first and start at half the listed reps.
+- For a new strict skill (HSPU, pistols) test a comfortable set first; their "you" version starts at half the "you" reps listed. The Rx line stays.
 
 **A bad metcon** (don't write it; fix it if you see it): erg calories + light dumbbells + abs · every load liftable 20+ times fresh and no gymnastics or sprint · RPE ≤7 for a regular CrossFitter outside a light week · under 8 minutes without a heavy bar · an EMOM of light work with more than half the minute resting · a movement that could be swapped at random without changing anything.
 

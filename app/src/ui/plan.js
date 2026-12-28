@@ -16,7 +16,7 @@ import { askCoachButton, MISSED_REASONS, findLoggedSession, logAsPlanned, missin
 import { LIVE_EVENT, liveDraftFor, liveElapsedText, discardLiveDraft } from "./workout.js";
 import { garminSection, hrHint } from "./runparts.js";
 import { fillCondItem, condLoadParts, condItemCount } from "../metcon.js";
-import { condAmountText } from "../wods.js";
+import { condAmountText, rxShaped } from "../wods.js";
 
 let runSeq = 0; // unique ids for the per-run "Add to Garmin" sections (v3)
 const garminOpen = new Set(); // workouts whose "Add to Garmin" section is open (kept across re-renders)
@@ -965,6 +965,7 @@ export function mountPlan(el, ctx) {
 
   /**
    * v4 (Agent E): "Rx 43 kg · You 40 kg" under a loaded metcon movement (DB pair: "Rx 2×22.5 · You 2×17.5 kg").
+   * A scaled amount the same way: "Rx 21-15-9 · You 10-7-4, sets of 2-3".
    * Loads come from the plan (rxKg / advKg / loadKg), filled from the Rx table and history for older plans.
    */
   function condLoadLine(it, b, w) {
@@ -974,7 +975,8 @@ export function mountPlan(el, ctx) {
     return h("span", { class: "mv-load num" }, rx ? h("span", { class: "mv-rx" }, rx) : null, rx && you ? " · " : null, you ? h("strong", { class: "mv-you" }, you) : null);
   }
 
-  function condBlock(b, sw = null, w = null) {
+  function condBlock(stored, sw = null, w = null) {
+    const b = rxShaped(stored);
     const fmt = { AMRAP: "AMRAP", EMOM: "EMOM", FOR_TIME: "For time", RFT: "Rounds for time", INTERVALS: "Intervals", TABATA: "Tabata", CHIPPER: "Chipper" }[b.format] || b.format || "Conditioning";
     const shape = [];
     if (b.format === "RFT" && b.rounds) shape.push(`${b.rounds} rounds`);
@@ -985,7 +987,7 @@ export function mountPlan(el, ctx) {
     if (b.targetRpe) shape.push(`RPE ${b.targetRpe}`);
     return h("section", { class: "block block-cond" },
       h("h4", { class: "block-title" }, b.name || fmt, shape.length || b.name ? h("span", { class: "block-sub num" }, [b.name ? fmt : null, ...shape].filter(Boolean).join(" · ")) : null),
-      b.goal ? h("p", { class: "block-note wod-goal" }, h("strong", {}, "Goal "), b.goal) : null,
+      b.goal ? h("p", { class: "block-note wod-goal" }, h("strong", {}, (b.items || []).some((it) => it?.you) ? "Goal for you " : "Goal "), b.goal) : null,
       h("ul", { class: "plain-list movements" }, (b.items || []).map((it) => {
         const amount = condAmountText(it);
         const swapBtn = swapControl(sw, it);

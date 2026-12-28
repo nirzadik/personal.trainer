@@ -40,3 +40,13 @@ Ten approved weeks were re-read. All had 0 hard errors, and 50 open warnings tog
 **Change:** write → test → improve → test again → show (`app/CONTRACT-v7.md`, skill `references/plan-test.md`). The tester is a separate call that sees the plan and the evidence, not the writer's reasoning. One improve round; a worse result is thrown away; what stays open is shown.
 **One real trial** (separate model runs, each seeing only the app's prompt): the first test scored a sample week 6.4 with six issues, among them a first workout that repeated the last one, two short metcons and a duplicate press. After the improve step the second test gave 8.3, all six solved, and caught a text mismatch the change itself had caused. The trial also exposed a disliked exercise offered as a swap; code now removes those.
 **Not measured yet:** how much better the plans get. The score is the tester's own opinion; compare it with how the weeks go.
+
+## Update 2026-12-28: metcons are written at Rx
+
+The owner asked for metcons planned the way CrossFit.com posts them, with their own version beside each. What changed:
+
+- **Library:** 27 workouts had reps cut for a strict athlete. All 27 were compared with their CrossFit.com post or benchmark page and now hold the original reps; the cut reps became the `you` version. The kit swaps stay (bar dips for ring dips, no vest).
+- **No fixed load on the post:** 8 workouts prescribe a share of a max, "for load" or a free choice. They show that text as Rx instead of an invented number.
+- **New metcons:** barbell loads are standard Rx bars. The checker judges reps, time and load at Rx, for the athlete such a bar is written for (`RX_ATHLETE`: median of Rx ÷ share over the library, the rest by lift ratios; our estimate, not a CrossFit figure). Rep budgets for pull-ups, toes-to-bar, handstand push-ups and dips are back at the archive's numbers; a move noted "strict" has its own budget.
+- **The athlete's version:** load = the same share of their own 1RM, never above Rx. Reps = the library's version, or half of the kipping moves (three quarters of pulls the workout already calls strict), then limited to about 5 × a known strict max.
+- **Estimates:** kipping speeds at Rx (pull-up 2.2 s, toes-to-bar 3 s, handstand push-up 3.2 s a rep, breaks included) are our estimates. The goal shown to the athlete uses the strict speeds of 21 §4.

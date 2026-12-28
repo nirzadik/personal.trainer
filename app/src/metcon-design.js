@@ -1,9 +1,10 @@
 // Designing a new metcon (CONTRACT-v7): turns the coach's design into a library entry, checks it the way the archive
-// says a good metcon looks, and writes the design brief. Pure (catalog + library data); shared with the metcon-builder skill.
+// says a good metcon looks, and writes the design brief. A design is an Rx workout, as CrossFit.com would post it: Rx
+// loads and reps, judged at Rx. The owner's version is added afterwards (wods.withOwnerVersion, metcon.condItemLoads). Pure (catalog + library data); shared with the metcon-builder skill.
 
 import { getExercise, equipmentCheck, findExercise } from "./catalog.js";
-import { allWods, wodBlock, estimateMetcon, metconMinutes, metconIssues, metconTraits, schemeTotal, wodGoal, crossfitPrefs, AVOID_MOVES, isBarbellMove, isErg, strictMaxes, strictSetSize, strictBudget } from "./wods.js";
-import { BLUEPRINTS, DESIGN_RULES, REP_BUDGET } from "./knowledge/metcon-design.js";
+import { allWods, wodBlock, estimateMetcon, metconMinutes, metconIssues, metconTraits, itemTotal, biggestSet, wodGoal, crossfitPrefs, AVOID_MOVES, isBarbellMove, isErg, RX_ATHLETE, standardBar } from "./wods.js";
+import { BLUEPRINTS, DESIGN_RULES, REP_BUDGET, STRICT_BUDGET } from "./knowledge/metcon-design.js";
 
 export const METCON_TYPES = Object.freeze(["sprint", "power", "classic", "gym", "intervals", "long"]);
 export const METCON_FORMATS = Object.freeze(["FOR_TIME", "RFT", "AMRAP", "EMOM", "INTERVALS", "CHIPPER"]);
@@ -39,7 +40,7 @@ export function parseAmount(raw, exerciseId) {
 /**
  * The coach's design → a library entry. Collects every problem instead of stopping at the first.
  * @param {object} d { name, type, format, minutes, rounds, workSec, restSec, stimulus, why, inspiredBy, partA[], goal,
- *   items: [{ exerciseId, amount, percent, of, rxKg, note }] }
+ *   items: [{ exerciseId, amount, rxKg, note }] } rxKg: CrossFit men's Rx, the bar or one dumbbell / bell / ball
  * @returns {{ entry: object|null, problems: string[] }}
  */
 export function designToWod(d, { now = "" } = {}) {
@@ -56,7 +57,6 @@ export function designToWod(d, { now = "" } = {}) {
   if (fmt === "RFT" && !rounds) problems.push("RFT needs rounds");
   if (fmt === "INTERVALS" && !(rounds && (work || min))) problems.push("INTERVALS needs rounds plus workSec (and restSec), or rounds plus total minutes (every X min)");
   const items = [];
-  let bar = null;
   for (const it of Array.isArray(d?.items) ? d.items.slice(0, 8) : []) {
     const ex = getExercise(it?.exerciseId) ?? findExercise(String(it?.exerciseId ?? ""));
     if (!ex) { problems.push(`unknown movement "${text(it?.exerciseId, 40)}"`); continue; }
@@ -64,12 +64,10 @@ export function designToWod(d, { now = "" } = {}) {
     if (!amount) { problems.push(`${ex.id}: amount "${text(it?.amount, 20)}" not understood ("15", "15 cal", "400 m", "30 s", "21-15-9", "max")`); continue; }
     if (isErg(ex.id) && /^\d+$/.test(amount)) { problems.push(`${ex.id}: give calories ("15 cal") or metres ("500 m")`); continue; }
     const o = {};
-    let pct = num(it?.percent);
-    if (pct > 1) pct /= 100;
     if (isBarbellMove(ex.id)) {
-      const of = getExercise(it?.of)?.id ?? findExercise(String(it?.of ?? ""))?.id ?? ex.id;
-      if (!(pct >= 0.25 && pct <= 0.95)) problems.push(`${ex.id}: percent of 1RM is missing or outside 25-95`);
-      else { o.pct = Math.round(pct * 100) / 100; o.of = of; bar ??= []; bar.push([ex.id, o.pct, of]); }
+      const kg = num(it?.rxKg);
+      if (!(kg > 0)) problems.push(`${ex.id}: rxKg is missing: the men's Rx bar (43, 52, 61, 70, 84, 93, 102, 111, 125 or 143 kg), not a share of someone's 1RM`);
+      else o.rx = Math.abs(standardBar(kg) - kg) <= 2.5 ? standardBar(kg) : Math.round(kg * 2) / 2;
     } else {
       const std = DEFAULT_RX.find(([re]) => re.test(ex.id))?.[1] ?? null;
       const rx = num(it?.rxKg) > 0 ? num(it.rxKg) : std;
@@ -79,11 +77,20 @@ export function designToWod(d, { now = "" } = {}) {
     items.push([ex.id, amount, o]);
   }
   if (!items.length) problems.push("no movements");
+  // how heavy each bar is meant to feel: Rx ÷ the Rx athlete's 1RM of the weakest lift done with that load
+  const weakest = {};
+  for (const [id, , o] of items) if (isBarbellMove(id) && o.rx && !(RX_ATHLETE[weakest[o.rx]] <= RX_ATHLETE[id])) weakest[o.rx] = id;
+  for (const [id, , o] of items) if (isBarbellMove(id) && o.rx) {
+    o.of = weakest[o.rx];
+    o.pct = Math.round((o.rx / RX_ATHLETE[o.of]) * 100) / 100;
+    const own = o.rx / RX_ATHLETE[id];
+    if (own < 0.15 || own > 0.95) problems.push(`${id}: ${o.rx} kg isn't a metcon load for this lift (CrossFit.com uses about ${standardBar(RX_ATHLETE[id] * 0.4)}-${standardBar(RX_ATHLETE[id] * 0.8)} kg)`);
+  }
   if (problems.length) return { entry: null, problems };
   const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 32) || "metcon";
   const partA = (Array.isArray(d.partA) ? d.partA : []).map((x) => getExercise(x)?.id ?? findExercise(String(x))?.id).filter(Boolean).slice(0, 4);
   const entry = {
-    id: `my_${slug}`, name, date: null, custom: true, createdAt: now || null, fmt,
+    id: `my_${slug}`, name, date: null, custom: true, std: "rx", createdAt: now || null, fmt,
     ...(min ? { min } : {}), ...(rounds ? { rounds } : {}), ...(work ? { work } : {}), ...(rest ? { rest } : {}),
     type, stim: text(d.stimulus, 120), a: partA, items, ...(text(d.goal, 60) ? { goal: text(d.goal, 60) } : {}), why: text(d.why, 200), basedOn: text(d.inspiredBy, 60),
   };
@@ -109,7 +116,7 @@ export function ladderReach(entry) {
   for (let k = 0; k < 60; k++) {
     const reps = steps.map((x) => (x ? x.from + k * x.by : null));
     const one = { ...block, items: block.items.map((it, i) => (reps[i] ? { ...it, scheme: null, reps: reps[i] } : it)) };
-    const t = estimateMetcon(one, entry).roundSec;
+    const t = estimateMetcon(one, entry, { rx: true }).roundSec;
     if (!t || sec + t > entry.min * 60) break;
     sec += t; rounds += 1;
     reps.forEach((n, i) => { if (n) totals[i] += n; });
@@ -117,26 +124,16 @@ export function ladderReach(entry) {
   return rounds ? { rounds, totals } : null;
 }
 
-/** Whole-workout amount of item i: reps (or null when open-ended). Ladders ("1-2-3-…") and "max" use the library total. */
-function totalReps(entry, block, i) {
-  const it = block.items[i], lib = entry.items[i][2]?.total;
-  if (lib) return lib;
-  if (!it.scheme && !num(it.reps)) return null;
-  const s = schemeTotal(it.scheme);
-  if (s != null) return s;
-  if (it.scheme) return null;
-  if (entry.fmt === "AMRAP") { const e = estimateMetcon(block, entry); return e.roundSec ? Math.round((num(it.reps) * entry.min * 60) / e.roundSec) : null; }
-  if (entry.fmt === "EMOM") return Math.round((num(it.reps) * (entry.min ?? 10)) / (entry.items.length > 1 ? entry.items.length : 1));
-  return num(it.reps) * (entry.rounds ?? 1);
-}
-const biggestSet = (amount) => { const n = String(amount).match(/\d+/g)?.map(Number) ?? []; return /×/.test(amount) ? n[1] : n.length ? Math.max(...n) : null; };
+/** Whole-workout Rx reps of item i (null when open-ended). Ladders ("1-2-3-…") and "max" use the library total. */
+const totalReps = (entry, block, i) => entry.items[i][2]?.total ?? itemTotal(block, i, entry, { rx: true });
 const PRESS_OVERHEAD = /^(overhead_press|push_press|push_jerk|split_jerk|handstand_push_up|dumbbell_push_press|thruster|cluster|dumbbell_thruster)$/;
 const PULL_GRIP = /^(pull_up|chin_up|chest_to_bar_pull_up|toes_to_bar|hanging_knee_raise|rope_climb)$/;
 const HINGE = /^(deadlift|sumo_deadlift|kettlebell_swing|sumo_deadlift_high_pull|dumbbell_deadlift|romanian_deadlift)$/;
 const SQUAT = /^(front_squat|back_squat|overhead_squat|thruster|cluster|wall_ball|goblet_squat|air_squat|dumbbell_thruster|squat_clean|pistol_squat)$/;
 
 /**
- * Judge a metcon entry. level "fix" = don't save it like this; "note" = say it or think again.
+ * Judge a metcon entry at Rx, as a CrossFit.com workout. The owner counts only for what they can't do at all (kit,
+ * moves they avoid, dislikes): their loads and reps are the app's job. level "fix" = don't save it like this; "note" = say it or think again.
  * @param {object} entry library-format entry
  * @param {{ profile?: object, sessions?: object[], today?: string }} [ctx]
  * @returns {{ ok: boolean, minutes: number|null, issues: Array<{ level: "fix"|"note", text: string }>, totals: object, closest: string[] }}
@@ -146,7 +143,7 @@ export function checkMetcon(entry, { profile = null, sessions = [], today = "" }
   const fix = (t) => issues.push({ level: "fix", text: t }), note = (t) => issues.push({ level: "note", text: t });
   const block = entryBlock(entry);
   const ids = entry.items.map((x) => x[0]), uniq = [...new Set(ids)];
-  const minutes = metconMinutes(block, entry);
+  const minutes = metconMinutes(block, entry, { rx: true });
   const t = metconTraits(block);
   const prefs = crossfitPrefs(profile);
   // the owner
@@ -166,7 +163,7 @@ export function checkMetcon(entry, { profile = null, sessions = [], today = "" }
   else if (uniq.length >= 4 && minutes != null && minutes < 12) note(`${uniq.length} movements in ~${Math.round(minutes)} min: most real ones this short have 2-3`);
   if (uniq.length === 1 && entry.type !== "sprint" && entry.type !== "power" && !isErg(ids[0])) note("one movement only: real ones like this are sprints or heavy intervals");
   if (entry.fmt === "INTERVALS" && entry.min && entry.rounds && !entry.work) {
-    const every = (entry.min / entry.rounds) * 60, work = estimateMetcon(block, entry).roundSec;
+    const every = (entry.min / entry.rounds) * 60, work = estimateMetcon(block, entry, { rx: true }).roundSec;
     if (work && work > every * 0.9) fix(`each round takes ~${Math.round(work / 5) * 5} s but starts every ${every} s: no rest left; cut reps or start less often`);
     else if (work && work < every * 0.35) note(`each round takes ~${Math.round(work / 5) * 5} s of ${every} s: a lot of rest, fine for heavy work only`);
   }
@@ -174,21 +171,13 @@ export function checkMetcon(entry, { profile = null, sessions = [], today = "" }
   const totals = {};
   entry.items.forEach(([id], i) => { const n = totalReps(entry, block, i); if (n) totals[id] = (totals[id] ?? 0) + n; });
   for (const [id, n] of Object.entries(totals)) {
-    const b = REP_BUDGET[id];
+    const strict = STRICT_BUDGET[id] && entry.items.every((x) => x[0] !== id || /\bstrict\b/i.test(x[2]?.note ?? ""));
+    const b = strict ? STRICT_BUDGET[id] : REP_BUDGET[id];
     if (!b) continue;
-    if (n > b[1] * 1.5) fix(`${nameOf(id)}: ~${n} reps in total; real ones stay near ${b[0]}-${b[1]}`);
+    if (n > b[1] * 1.5) fix(`${nameOf(id)}: ~${n} reps in total; CrossFit.com stays near ${b[0]}-${b[1]}${strict ? " strict" : ""}`);
     else if (n > b[1] * 1.15) note(`${nameOf(id)}: ~${n} reps is a lot (usual ${b[0]}-${b[1]})`);
     else if (n < b[0] * 0.5) note(`${nameOf(id)}: only ~${n} reps (usual ${b[0]}-${b[1]}): is it doing anything?`);
   }
-  // a strict skill with a known max: its set size and total follow the owner, not the usual budget
-  const maxes = strictMaxes(profile, sessions);
-  entry.items.forEach(([id, amount]) => {
-    const max = maxes[id];
-    if (!max) return;
-    const size = strictSetSize(max), set = biggestSet(amount) ?? 0, n = totals[id] ?? 0;
-    if (n > strictBudget(max)) fix(`${nameOf(id)}: ~${n} reps with a max of ${max} strict is a queue at the wall: stay at ${strictBudget(max)} or fewer`);
-    else if (set > size.hi) note(`${nameOf(id)}: ${set} at a time with a max of ${max}: say "sets of ${size.text}"`);
-  });
   // load against the set size (Epley, two reps short of failure), only when the % is of the same lift
   entry.items.forEach(([id, amount, o = {}]) => {
     const pct = o.pct ?? (entry.bar && isBarbellMove(id) ? entry.bar[1] : null), of = o.of ?? entry.bar?.[0];
@@ -202,8 +191,8 @@ export function checkMetcon(entry, { profile = null, sessions = [], today = "" }
   if (entry.custom) {
     const bars = entry.items.filter(([id]) => isBarbellMove(id));
     if (bars.length > 1) {
-      const loads = new Set(bars.map(([, , o]) => `${o.of}|${o.pct}`));
-      if (loads.size > 1 && !bars.some(([, , o]) => /plate|strip|heavier|lighter|change|kg/i.test(o.note ?? ""))) fix("one bar, one load: give every barbell movement the same percent and `of` (the weaker lift), or write the plate change in a note");
+      const loads = new Set(bars.map(([, , o]) => o.rx ?? `${o.of}|${o.pct}`));
+      if (loads.size > 1 && !bars.some(([, , o]) => /plate|strip|heavier|lighter|change|kg/i.test(o.note ?? ""))) fix("one bar, one load: give every barbell movement the same rxKg (what the weakest lift allows), or write the plate change in a note");
     }
     entry.items.forEach(([id, amount], i) => { const c = block.items[i].calories; if (c && c < 15 && minutes > 5) fix(`${nameOf(id)} ${c} cal: too small to matter; 15-30 cal or 250-500 m, or no machine`); void amount; });
     if (!entry.a.length) note("no Part A lifts named: say which lifts don't pre-tire it");
@@ -237,23 +226,20 @@ export function entryBlock(entry) {
 }
 
 /**
- * What the coach reads before designing: the rules, blueprints for the wanted type, rep budgets of the movements this
- * owner can do, and what the last weeks lacked.
- * @param {{ profile?: object, type?: string, recent?: string[], loads?: string[] }} o
+ * What the coach reads before designing: the rules, blueprints for the wanted type, Rx rep budgets of the movements their
+ * kit allows, and what the last weeks lacked. No owner loads or maxes: the design is Rx, their version comes after it.
+ * @param {{ profile?: object, type?: string, recent?: string[] }} o
  */
-export function designBrief({ profile = null, type = "", recent = [], loads = [] } = {}) {
+export function designBrief({ profile = null, type = "", recent = [] } = {}) {
   const loc = (profile?.equipment?.locations ?? []).find((l) => l?.id === profile?.equipment?.defaultLocationId);
   const kit = loc?.items?.length ? new Set([...loc.items, ...((profile.equipment.locations ?? []).some((l) => l?.items?.includes?.("outdoor_route")) ? ["outdoor_route"] : [])]) : null;
   const banned = new Set(crossfitPrefs(profile).avoid.flatMap((a) => AVOID_MOVES[a] ?? [a]));
   for (const d of profile?.preferences?.dislikes ?? []) { const ex = findExercise(String(d)); if (ex) banned.add(ex.id); }
   const can = (id) => !banned.has(id) && (!kit || equipmentCheck(getExercise(id), kit).ok);
-  const maxes = strictMaxes(profile);
   const prints = BLUEPRINTS.filter((b) => !METCON_TYPES.includes(type) || b.type === type || (type === "sprint" && b.band[0] <= 5));
   return [DESIGN_RULES,
     `# Blueprints\n${prints.map((b) => `- ${b.name} (${b.type}, ${b.band[0]}-${b.band[1]} min): ${b.shape}. ${b.why}. Like: ${b.examples.join(", ")}`).join("\n")}`,
-    `# Rep budgets (whole workout, usual per round)\n${Object.entries(REP_BUDGET).filter(([id]) => can(id)).map(([id, b]) => `${id} ${b[0]}-${b[1]} (${b[2]})`).join(" · ")}`,
-    Object.keys(maxes).length ? `# Their strict max in one set\n${Object.entries(maxes).map(([id, m]) => `${id} ${m}: sets of ${strictSetSize(m).text}, at most ${strictBudget(m)} in the workout`).join(" · ")}` : "",
-    loads.length ? `# Their 1RM estimates\n${loads.join(" · ")}` : "",
+    `# Rx rep budgets (whole workout, usual per round)\n${Object.entries(REP_BUDGET).filter(([id]) => can(id)).map(([id, b]) => `${id} ${b[0]}-${b[1]} (${b[2]})`).join(" · ")}`,
     recent.length ? `# Metcons in the last weeks: do something else\n${recent.join("\n")}` : "",
   ].filter(Boolean).join("\n\n");
 }

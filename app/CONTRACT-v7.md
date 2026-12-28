@@ -8,6 +8,12 @@ Why and evidence: `docs/research/25-metcon-design-and-plan-test.md` (repo root).
 - **Design:** `src/metcon-design.js` (pure): `designToWod(design)` → `{ entry, problems }`, `checkMetcon(entry, { profile, sessions, today })` → `{ ok, minutes, issues: [{ level: "fix"|"note", text }], closest }`, `designBrief`. Rules, blueprints and rep budgets: `src/knowledge/metcon-design.js`.
 - **Chat tool `create_metcon`:** without `movements` it returns the brief; with a design it checks, and saves only when nothing is marked "fix". `{ remove: id }` deletes one. Action `created_metcon` (undo on the card). `find_metcons { own: true }` lists them. Chat has 12 tools.
 
+## Rx first (2026-12-28)
+- Library `amount` = CrossFit's reps; item options `you`, `youNote`; `bar[3]` = Rx text when the post fixes no load. Own metcons carry `std: "rx"` and `rx` per barbell item; older ones (share of 1RM only) keep their reps and get a standard bar for display.
+- `CondItem` gains `you` (amount text: "10-7-4", "8", "45c"), `youNote`; both app-computed (`withOwnerVersion(block, { maxes, avoid, entry })`) and never sent back as plan JSON. The Rx amount fields are never changed for the owner; a chat edit of a library metcon's reps sets `you`.
+- `estimateMetcon` / `metconMinutes` / `wodGoal` = the owner's version; `{ rx: true }` = the workout as written (used by `checkMetcon`). `sessionFromWorkout` logs the owner's amounts.
+- `rxShaped(block)` reads plans saved before this.
+
 ## Plan tester (runPlan)
 write → `testing` → `improving` → `retesting` → `saving` (progress phases).
 - `buildTestPrompt` (rules: `PLAN_TEST_RULES`) → `normalizeReview`: `{ score, issues, accepted, good, solved }`.

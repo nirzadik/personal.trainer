@@ -89,7 +89,7 @@ export function formatBlock(block) {
       const amt = condAmountText(it);
       const amount = amt ? `${amt} ` : "";
       // CONTRACT-v4: "3 hang_power_clean [heavy] Rx 84 / you 55 kg" when the item carries Rx / personal loads
-      const loads = it.rxKg !== undefined || it.advKg !== undefined ? condLoadPromptText(it) : "";
+      const loads = it.rxKg !== undefined || it.advKg !== undefined || it.you || it.youNote ? condLoadPromptText(it) : "";
       return `${amount}${it.exerciseId ?? clip(it.name, 30)}${loads ? ` ${loads}` : it.loadKg ? ` @${fmtNum(it.loadKg)} kg` : ""}`;
     }).filter(Boolean).join(", ");
     const tail = [b.goal ? `goal ${b.goal}` : null, b.targetRpe ? `target RPE ${b.targetRpe}` : null, b.scaling ? `scaling: ${clip(b.scaling, 100)}` : null]

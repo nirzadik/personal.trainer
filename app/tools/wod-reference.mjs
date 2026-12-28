@@ -26,8 +26,8 @@ const shape = (w) => {
 };
 const amount = (a) => (/^\d+c$/.test(a) ? `${a.slice(0, -1)} cal` : /^\d+m$/.test(a) ? `${a.slice(0, -1)} m` : /^\d+s$/.test(a) ? `${a.slice(0, -1)} s` : a);
 const loadText = (w, [, , x = {}], isBar) => {
-  const [of, pct, rx] = isBar ? w.bar : [x.of, x.pct, x.rx];
-  const parts = [rx ? `Rx ${rx} kg` : "", pct ? `${Math.round(pct * 100)}% of ${name(of)}` : ""].filter(Boolean);
+  const [of, pct, rx, text] = isBar ? w.bar : [x.of, x.pct, x.rx];
+  const parts = [rx ? `Rx ${rx} kg` : text ? `Rx ${text}` : "", x.you ? `you ${amount(x.you)}${x.youNote ? `, ${x.youNote}` : ""}` : "", pct ? `you ${Math.round(pct * 100)}% of ${name(of)}` : ""].filter(Boolean);
   return parts.length ? ` (${parts.join(" · ")})` : "";
 };
 
@@ -40,8 +40,9 @@ export function renderReference() {
     `${WODS.length} real CrossFit.com workouts and named benchmarks. **Pick the metcon here; don't invent one** unless the client asks or nothing fits their kit. How to choose, load and scale: \`conditioning.md\` §2a, §7.`,
     "",
     "- **For regular CrossFitters** cleared for hard training. Newcomers and returners follow the ramp in `conditioning.md` §8 first.",
-    "- **Loads:** Rx is CrossFit's load for men (women about two thirds); the % is the client's load as a share of their own 1RM of that lift. Use the lower of the two, rounded to their plates. Dumbbell Rx is per hand.",
-    "- **Gymnastics is strict**; pull-up, toes-to-bar and handstand push-up counts are already cut for that. If they kip well, the original numbers are on the linked post.",
+    "- **These are the Rx workouts:** reps and loads as CrossFit.com posted them. Plan and present them at Rx, then write the client's own version (\"you\") beside it.",
+    "- **Loads:** Rx is CrossFit's load for men (women about two thirds; dumbbells per hand). \"you N%\" is the client's load as a share of their own 1RM of that lift, never above Rx, rounded to their plates.",
+    "- **Reps:** \"you 10-7-4\" is the version for someone who does strict gymnastics or needs less volume. A strong kipper does the Rx reps. Goals and minutes are for the \"you\" version.",
     "- **A:** lifts for Part A that don't pre-tire this metcon. **Goal** is an estimate (±15%): correct it from their own results.",
     "- **Source:** a date is the crossfit.com/workout post (yyyy/mm/dd); \"benchmark\" is crossfit.com/benchmark. \"Changed\" lists what differs from the original.",
     "",

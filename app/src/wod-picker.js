@@ -1,10 +1,10 @@
 // Picks the CrossFit workouts the plan writer and the chat coach may choose from (CONTRACT-v6): real workouts from
-// wod-library.js, filtered by the location's kit, the owner's skills and dislikes, not repeated, and balanced over
-// type, length and movement, with the owner's loads filled in. Pure; deterministic for the same input.
+// wod-library.js, chosen as the Rx workouts they are: filtered by the location's kit and the moves the owner won't do, not
+// repeated, balanced over type, length and movement. The owner's loads and reps are filled in beside Rx. Pure; deterministic for the same input.
 
 import { getExercise, equipmentCheck, findExercise } from "./catalog.js";
-import { fillWorkoutCondLoads, kgText, condItemCount } from "./metcon.js";
-import { allWods, wodBlock, getWod, schemeTotal, strictBudget, strictMaxes, withStrictMax, metconMinutes, metconTraits, metconIssues, isLibraryBlock, crossfitPrefs, isRegularCrossfitter, AVOID_MOVES, condAmountText } from "./wods.js";
+import { fillWorkoutCondLoads, condLoadPromptText } from "./metcon.js";
+import { allWods, wodBlock, getWod, strictMaxes, withOwnerVersion, metconMinutes, metconTraits, metconIssues, isLibraryBlock, crossfitPrefs, isRegularCrossfitter, AVOID_MOVES, condAmountText } from "./wods.js";
 
 const DAY = 86400000;
 const daysBetween = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / DAY);
@@ -57,6 +57,7 @@ export function pickWods({ profile = null, sessions = [], plans = [], today = ""
   const outdoors = locs.some((l) => (l?.items ?? []).some((x) => x === "outdoor_route" || x === "track"));
   if (outdoors) items.add("outdoor_route");
   const prefs = crossfitPrefs(profile);
+  const avoid = Array.isArray(profile?.preferences?.crossfit?.avoid) ? prefs.avoid : null;
   const banned = new Set(prefs.avoid.flatMap((a) => AVOID_MOVES[a] ?? [a]));
   for (const d of profile?.preferences?.dislikes ?? []) { const ex = findExercise(String(d)); if (ex) banned.add(ex.id); }
   const idsOf = (list) => (Array.isArray(list) ? list : []).map((x) => getExercise(x)?.id ?? findExercise(String(x))?.id ?? String(x));
@@ -64,7 +65,7 @@ export function pickWods({ profile = null, sessions = [], plans = [], today = ""
   const hist = historyOf(sessions, plans, today);
   const recentTypes = hist.slice(0, 8).map((h) => h.type);
   const known = new Set((Array.isArray(sessions) ? sessions : []).flatMap((s) => [...(s?.strength ?? []), ...(s?.conditioning ?? []).flatMap((c) => c?.items ?? [])].map((x) => x?.exerciseId)).filter(Boolean));
-  const maxes = strictMaxes(profile, sessions); // strict skills with a known max: sets and time follow it
+  const maxes = strictMaxes(profile, sessions); // strict skills with a known max: the owner's version follows it
   for (const id of Object.keys(maxes)) known.add(id);
   const scored = [];
   for (const w of allWods()) {
@@ -73,7 +74,7 @@ export function pickWods({ profile = null, sessions = [], plans = [], today = ""
     if (loc && items.size && ids.some((id) => { const ex = getExercise(id); return !ex || !equipmentCheck(ex, items).ok; })) continue;
     if (inc.length && !inc.every((id) => ids.includes(id))) continue;
     if (filter.type && w.type !== filter.type) continue;
-    const block = withStrictMax(wodBlock(w.id, { light }), maxes);
+    const block = withOwnerVersion(wodBlock(w.id, { light }), { maxes, avoid });
     const minutes = Math.round(metconMinutes(block) ?? 12);
     const t = metconTraits(block);
     if (filter.maxMinutes && minutes > filter.maxMinutes) continue;
@@ -82,11 +83,6 @@ export function pickWods({ profile = null, sessions = [], plans = [], today = ""
     if (filter.run === false && ids.includes("run")) continue;
     if (filter.barbell === true && !t.barbell || filter.barbell === false && t.barbell) continue;
     if (light && (w.type === "power" || minutes > 14 || block.items.some((it) => it.tier === "heavy"))) continue;
-    const over = Object.entries(maxes).some(([id, max]) => {
-      const rounds = block.minutes ? 1 : num(block.rounds) || 1;
-      return block.items.some((it) => it.exerciseId === id && (schemeTotal(it.scheme) ?? (num(it.reps) || 0) * rounds) > strictBudget(max));
-    });
-    if (over && !inc.length) continue;
     let score = rand(`${seed}|${w.id}`) * 3;
     for (const h of hist) {
       const ago = today && h.date ? Math.max(0, daysBetween(h.date, today)) : 0;
@@ -96,7 +92,7 @@ export function pickWods({ profile = null, sessions = [], plans = [], today = ""
     }
     score -= recentTypes.filter((x) => x === w.type).length * 0.4;
     if (known.size) score -= w.items.filter(([id]) => GYM_SKILL.has(id) && !known.has(id)).length * 1.5; // never logged: rarely first
-    if (w.custom && !hist.some((h) => h.wod === w.id)) score += 2; // the coach's own, made for this owner: let it be tried
+    if (w.custom && !hist.some((h) => h.wod === w.id)) score += 2; // the coach's own: let it be tried
     if (filter.own === true && !w.custom) continue;
     if (minutes < 6) score -= 2.2; // very short pieces now and then, not every week
     if (t.erg) score -= 0.6;
@@ -145,10 +141,10 @@ function shapeText(b) {
   return b.format === "INTERVALS" ? "intervals" : "for time";
 }
 
-/** One prompt line per candidate: "- dt | DT | power, ~12 min | 5 rounds for time: 12 deadlift 55 kg, … | goal 11-14 min | Part A: …". */
+/** One prompt line per candidate, Rx first: "- dt | DT | power, ~12 min | 5 rounds for time: 12 deadlift Rx 70 / you 55 kg, … | goal 11-14 min | A: …". */
 export function wodLine(c) {
   const items = c.block.items.map((it) => {
-    return `${condAmountText(it)} ${it.exerciseId}${it.loadKg ? ` ${kgText(it.loadKg, condItemCount(it), true)}` : ""}`.trim();
+    return `${condAmountText(it)} ${it.exerciseId} ${condLoadPromptText({ ...it, tier: null })}`.trim();
   }).join(", ");
   return `- ${c.id} | ${c.name} | ${c.type}, ~${c.minutes} min | ${shapeText(c.block)}: ${items}${c.block.goal ? ` | goal ${c.block.goal}` : ""} | A: ${c.partA.join(", ")}`;
 }
