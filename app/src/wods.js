@@ -141,8 +141,45 @@ function itemSec(it, n) {
   return 0;
 }
 /** Heavier bars are slower: singles from ~70 % of 1RM. */
+/**
+ * Strict maxes the owner told us (profile.experience.knownLifts entries with reps and no load: { exerciseId:
+ * "handstand_push_up", reps: 5 }), raised by a better logged bodyweight set. Id → reps in one unbroken set.
+ */
+export function strictMaxes(profile, sessions = []) {
+  const out = {};
+  for (const l of profile?.experience?.knownLifts ?? []) if (l?.exerciseId && num(l.reps) > 0 && !(num(l.loadKg) > 0)) out[l.exerciseId] = Math.max(out[l.exerciseId] ?? 0, Math.round(num(l.reps) + (num(l.rir) || 0)));
+  if (Object.keys(out).length) for (const s of Array.isArray(sessions) ? sessions : []) for (const e of s?.status === "missed" ? [] : s?.strength ?? []) {
+    if (out[e?.exerciseId]) for (const x of e.sets ?? []) if (x?.type !== "warmup" && !(num(x?.loadKg) > 0)) out[e.exerciseId] = Math.max(out[e.exerciseId], num(x?.reps) || 0);
+  }
+  return out;
+}
+/** Set size that lasts in a metcon or in practice: 40-60 % of the unbroken max ("2-3" for a max of 5). */
+export function strictSetSize(max) {
+  const lo = Math.max(1, Math.floor(max * 0.4)), hi = Math.max(1, Math.round(max * 0.6));
+  return { lo, hi, text: lo === hi ? `${lo}` : `${lo}-${hi}` };
+}
+/** The largest total of a strict skill that is still a metcon and not a queue at the wall: ~5 × the max. */
+export const strictBudget = (max) => max * 5;
+
+/** A metcon block for an owner with a known strict max: `maxReps` and the set size on the item, and an honest goal. */
+export function withStrictMax(block, maxes) {
+  if (!Array.isArray(block?.items) || !block.items.some((it) => maxes?.[it?.exerciseId])) return block;
+  const items = block.items.map((it) => {
+    const max = maxes[it?.exerciseId];
+    if (!max) return it;
+    const size = strictSetSize(max);
+    const biggest = Math.max(num(it.reps) || 0, ...String(it.scheme ?? "").split("-").map(Number).filter(Boolean));
+    if (biggest <= size.hi) return { ...it, maxReps: max };
+    const cue = `sets of ${size.text}`;
+    return { ...it, maxReps: max, notes: /sets of/.test(it.notes ?? "") ? it.notes : [it.notes, cue].filter(Boolean).join("; ") };
+  });
+  const out = { ...block, items };
+  const g = block.wod || block.goal ? wodGoal(out) : null;
+  return g?.goal ? { ...out, goal: g.goal, ...(g.capMin ? { timeCapMin: g.capMin } : {}) } : out;
+}
+
 /** Big strict totals mean more breaks: pull-ups past ~25 and HSPU past ~15 reps slow down. */
-const strictFactor = (id, total) => (/pull_up|chin_up/.test(id) && total > 25 ? 1.35 : id === "handstand_push_up" && total > 15 ? 1.4 : 1);
+const strictFactor = (id, total, max = null) => (max ? 1 + (Math.max(0, Math.ceil(total / strictSetSize(max).hi) - 1) * 12) / (total * (SEC[id] ?? 3) || 1) : /pull_up|chin_up/.test(id) && total > 25 ? 1.35 : id === "handstand_push_up" && total > 15 ? 1.4 : 1);
 const heavyFactor = (tier, pct) => (pct >= 0.76 ? 2.2 : pct >= 0.68 ? 1.6 : pct >= 0.62 || tier === "heavy" ? 1.25 : 1);
 
 /**
@@ -159,7 +196,7 @@ export function estimateMetcon(block, entry = null) {
     const load = lib ? wodItemLoad(lib, it.exerciseId, i) : null;
     let per = (SEC[it.exerciseId] ?? 3) * heavyFactor(it.tier, load?.pct ?? 0);
     const t = schemeTotal(it.scheme);
-    per *= strictFactor(it.exerciseId, t ?? (num(it.reps) || 0) * rounds);
+    per *= strictFactor(it.exerciseId, t ?? (num(it.reps) || 0) * rounds, num(it.maxReps));
     if (t != null) {
       total += ERG.has(it.exerciseId) ? t * 4.4 : t * per;
       round += (ERG.has(it.exerciseId) ? t * 4.4 : t * per) / Math.max(1, schemeSets(it.scheme));

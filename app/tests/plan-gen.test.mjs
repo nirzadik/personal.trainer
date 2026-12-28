@@ -159,12 +159,13 @@ test("output size: the mock's 5-workout plan is ≥ 40 % smaller compact than in
 
 // ---------- prompt ----------
 
-test("plan prompt on the owner-like fixture stays ≤ 60 KB and asks for compact JSON", async () => {
+test("plan prompt on the owner-like fixture stays ≤ 63 KB and asks for compact JSON", async () => {
   const { coach, calls } = await ownerLike();
   await coach.generatePlan();
   const prompt = calls[0].input;
   // 2026-11: heavy-lift, muscle-overlap and CrossFit Part A rules added ~6 KB (was ≤ 50 KB)
-  assert.ok(bytes(prompt) <= 60 * 1024, `${bytes(prompt)} bytes`);
+  // 2026-12: progress per workout, muscle coverage, mobility / skill pieces and strict maxes added ~2.5 KB (was ≤ 60 KB)
+  assert.ok(bytes(prompt) <= 63 * 1024, `${bytes(prompt)} bytes`);
   assert.match(prompt, /compact on ONE line/);
   assert.match(prompt, /OMIT every field that would be null/);
   assert.ok(prompt.includes(PLAN_EXAMPLE));

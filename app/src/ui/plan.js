@@ -12,7 +12,7 @@ import {
 import { exerciseName, prettifyId, equipmentSet } from "./ops.js";
 import { swapOptions, applySwap, swappableItems } from "../swap.js";
 import { openWorkoutLog } from "./history.js";
-import { MISSED_REASONS, findLoggedSession, logAsPlanned, missingForDirectSave, skipWorkout, workoutDraft } from "./quicklog.js";
+import { askCoachButton, MISSED_REASONS, findLoggedSession, logAsPlanned, missingForDirectSave, skipWorkout, workoutDraft } from "./quicklog.js";
 import { LIVE_EVENT, liveDraftFor, liveElapsedText, discardLiveDraft } from "./workout.js";
 import { garminSection, hrHint } from "./runparts.js";
 import { fillCondItem, condLoadParts, condItemCount } from "../metcon.js";
@@ -518,6 +518,11 @@ export function mountPlan(el, ctx) {
     return b;
   }
 
+  /** "Ask": opens the Coach tab with the start of a question about this exercise, ready to finish. */
+  function askControl(it, w, facts = []) {
+    return askCoachButton(ctx, { name: it.name || exerciseName(ctx.catalog, it.exerciseId), where: w?.title, facts });
+  }
+
   function swapButtonId(plan, w, idx) {
     return `sw-${plan.id}-${w.id}-${idx}`.replace(/[^\w-]/g, "_");
   }
@@ -836,6 +841,8 @@ export function mountPlan(el, ctx) {
 
   function strengthBlock(b, withTargets, sw = null, w = null) {
     const groupCounts = {};
+    // 2026-12: targets are set per workout (at most two loads go up), not per exercise
+    const targets = withTargets ? safe(() => ctx.core.workoutTargets(ctx.data.sessions, w ?? { blocks: [b] }, { today: ctx.today(), profile: ctx.data.profile ?? null, phase: sw?.plan?.block?.phase ?? null }), null) : null;
     return h("section", { class: "block block-strength" },
       h("h4", { class: "block-title" }, b.label || "Strength"),
       h("ul", { class: "lifts" }, (b.items || []).map((it) => {
@@ -851,7 +858,7 @@ export function mountPlan(el, ctx) {
         const side = safe(() => ctx.catalog.sidesLabel(it.exerciseId || it.name), "") || "";
         const rx = [`${it.sets} × ${timed ? amount.text : it.reps}${side ? ` ${side}` : ""}`, it.targetRir != null ? `· aim RIR ${it.targetRir}` : null].filter(Boolean).join(" ");
         const extra = [it.everySec ? `every ${fmtRest(it.everySec)}` : it.restSec ? `rest ${fmtRest(it.restSec)}` : null, it.tempo ? `tempo ${it.tempo}` : null].filter(Boolean).join(" · ");
-        const target = withTargets ? safe(() => ctx.core.nextTarget(ctx.data.sessions, it, { today: ctx.today(), profile: ctx.data.profile ?? null, locationId: w?.locationId }), null) : null;
+        const target = targets?.get(it) ?? null;
         const loading = safe(() => ctx.catalog.loadingOf(it.exerciseId || it.name), null);
         const noLoad = loading?.load === "none"; // dead bug, bird dog: no kg anywhere
         const impl = safe(() => ctx.catalog.resolveImplement(it.exerciseId || it.name, it.implement), null);
@@ -862,6 +869,7 @@ export function mountPlan(el, ctx) {
         const tReps = timed ? tAmt ?? (amount.value != null ? amount.text : null) : target?.reps ?? null;
         const alts = (it.alternatives || []).map((id) => exerciseName(ctx.catalog, id)).filter(Boolean);
         const swapBtn = swapControl(sw, it);
+        const askBtn = askControl(it, w, [rx, tLoad != null ? `target ${safe(() => ctx.catalog.exerciseLoadText(it.exerciseId, tLoad, impl), null) || `${fmtKg(tLoad)} kg`}${tReps != null ? ` × ${tReps}` : ""}` : null]);
         const bw = tLoad == null && !noLoad && !band && (loading ? loading.load !== "required" : isBodyweight(it.exerciseId));
         return h("li", { class: ["lift", it.swappedFrom && "is-swapped"] },
           h("div", { class: "lift-main" },
@@ -871,14 +879,14 @@ export function mountPlan(el, ctx) {
             target?.note && target.note !== it.notes ? lineClamp(target.note, "lift-note") : null,
             alts.length ? h("p", { class: "lift-alts" }, h("span", { class: "alts-label" }, "Alternatives"), ` ${alts.join(", ")}`) : null,
           ),
-          withTargets || tLoad != null || swapBtn ? h("div", { class: "lift-side" },
+          h("div", { class: "lift-side" },
             withTargets || tLoad != null ? h("div", { class: "lift-target", title: target?.reason || "" },
               h("span", { class: "target-label" }, "Target"),
               noLoad ? null : targetLoad(tLoad, impl, bw, band, it.exerciseId),
               tReps != null ? h("span", { class: "target-reps num" }, `× ${tReps}`) : h("span", { class: "target-reps num" }, tLoad == null && !bw && !noLoad && !band ? "pick a load" : `× ${timed ? amount.text : it.reps}`),
             ) : null,
-            swapBtn,
-          ) : null,
+            h("div", { class: "lift-tools" }, askBtn, swapBtn),
+          ),
         );
       })),
     );
@@ -988,9 +996,8 @@ export function mountPlan(el, ctx) {
           it.notes ? h("span", { class: "li-detail" }, ` · ${it.notes}`) : null,
           condLoadLine(it, b, w),
         ];
-        return swapBtn
-          ? h("li", { class: ["mv-row", it.swappedFrom && "is-swapped"] }, h("span", { class: "mv-text" }, text), swapBtn)
-          : h("li", {}, text);
+        return h("li", { class: ["mv-row", it.swappedFrom && "is-swapped"] }, h("span", { class: "mv-text" }, text),
+          h("span", { class: "mv-tools" }, askControl(it, w, [amount, b.name || fmt]), swapBtn));
       })),
       b.scaling ? lineClamp(b.scaling, "block-note", h("strong", {}, "Scaling ")) : null,
       b.notes ? lineClamp(b.notes, "block-note") : null,

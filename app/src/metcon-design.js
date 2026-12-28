@@ -2,7 +2,7 @@
 // says a good metcon looks, and writes the design brief. Pure (catalog + library data); shared with the metcon-builder skill.
 
 import { getExercise, equipmentCheck, findExercise } from "./catalog.js";
-import { allWods, wodBlock, estimateMetcon, metconMinutes, metconIssues, metconTraits, schemeTotal, wodGoal, crossfitPrefs, AVOID_MOVES, isBarbellMove, isErg } from "./wods.js";
+import { allWods, wodBlock, estimateMetcon, metconMinutes, metconIssues, metconTraits, schemeTotal, wodGoal, crossfitPrefs, AVOID_MOVES, isBarbellMove, isErg, strictMaxes, strictSetSize, strictBudget } from "./wods.js";
 import { BLUEPRINTS, DESIGN_RULES, REP_BUDGET } from "./knowledge/metcon-design.js";
 
 export const METCON_TYPES = Object.freeze(["sprint", "power", "classic", "gym", "intervals", "long"]);
@@ -180,6 +180,15 @@ export function checkMetcon(entry, { profile = null, sessions = [], today = "" }
     else if (n > b[1] * 1.15) note(`${nameOf(id)}: ~${n} reps is a lot (usual ${b[0]}-${b[1]})`);
     else if (n < b[0] * 0.5) note(`${nameOf(id)}: only ~${n} reps (usual ${b[0]}-${b[1]}): is it doing anything?`);
   }
+  // a strict skill with a known max: its set size and total follow the owner, not the usual budget
+  const maxes = strictMaxes(profile, sessions);
+  entry.items.forEach(([id, amount]) => {
+    const max = maxes[id];
+    if (!max) return;
+    const size = strictSetSize(max), set = biggestSet(amount) ?? 0, n = totals[id] ?? 0;
+    if (n > strictBudget(max)) fix(`${nameOf(id)}: ~${n} reps with a max of ${max} strict is a queue at the wall: stay at ${strictBudget(max)} or fewer`);
+    else if (set > size.hi) note(`${nameOf(id)}: ${set} at a time with a max of ${max}: say "sets of ${size.text}"`);
+  });
   // load against the set size (Epley, two reps short of failure), only when the % is of the same lift
   entry.items.forEach(([id, amount, o = {}]) => {
     const pct = o.pct ?? (entry.bar && isBarbellMove(id) ? entry.bar[1] : null), of = o.of ?? entry.bar?.[0];
@@ -238,10 +247,12 @@ export function designBrief({ profile = null, type = "", recent = [], loads = []
   const banned = new Set(crossfitPrefs(profile).avoid.flatMap((a) => AVOID_MOVES[a] ?? [a]));
   for (const d of profile?.preferences?.dislikes ?? []) { const ex = findExercise(String(d)); if (ex) banned.add(ex.id); }
   const can = (id) => !banned.has(id) && (!kit || equipmentCheck(getExercise(id), kit).ok);
+  const maxes = strictMaxes(profile);
   const prints = BLUEPRINTS.filter((b) => !METCON_TYPES.includes(type) || b.type === type || (type === "sprint" && b.band[0] <= 5));
   return [DESIGN_RULES,
     `# Blueprints\n${prints.map((b) => `- ${b.name} (${b.type}, ${b.band[0]}-${b.band[1]} min): ${b.shape}. ${b.why}. Like: ${b.examples.join(", ")}`).join("\n")}`,
     `# Rep budgets (whole workout, usual per round)\n${Object.entries(REP_BUDGET).filter(([id]) => can(id)).map(([id, b]) => `${id} ${b[0]}-${b[1]} (${b[2]})`).join(" · ")}`,
+    Object.keys(maxes).length ? `# Their strict max in one set\n${Object.entries(maxes).map(([id, m]) => `${id} ${m}: sets of ${strictSetSize(m).text}, at most ${strictBudget(m)} in the workout`).join(" · ")}` : "",
     loads.length ? `# Their 1RM estimates\n${loads.join(" · ")}` : "",
     recent.length ? `# Metcons in the last weeks: do something else\n${recent.join("\n")}` : "",
   ].filter(Boolean).join("\n\n");

@@ -549,6 +549,17 @@ export function nextTarget(sessions, item0, { today, profile = null, locationId 
       [`Felt hard twice in a row at ${fmtN(topLoad)} kg: drop ~5-10% to ${fmtN(next)} kg and rebuild. Check sleep, stress and food.`, ...notes]);
   }
 
+  // 2026-12 (docs/research/26): a step over ~12 % (small dumbbells) is earned with two reps above the range first
+  const nextStep = () => {
+    const share = (to) => loadJump(id, topLoad, to, profile);
+    let next = inc ? roundTo(topLoad + inc, inc) : topLoad;
+    if (inc > 2.5 && share(next) > PROGRESSION.jump) next = roundTo(topLoad + 2.5, 2.5);
+    return { next, big: share(next) > PROGRESSION.jump };
+  };
+  const bigStepReps = (next) => {
+    const goal = reps.map((r) => Math.min(r + 1, hi + PROGRESSION.extraReps)).join("/");
+    return result(topLoad, goal, "add_reps", [`Stay at ${fmtN(topLoad)} kg, aim for ${goal} reps: ${fmtN(next)} kg is a ${Math.round(loadJump(id, topLoad, next, profile) * 100)}% jump, so get ${hi + PROGRESSION.extraReps} on every set first.`, ...notes]);
+  };
   const base = progressByModel();
   // a single "hard" holds (twice → −5-10 % above); a tag-only overshoot (aim ≥ 3) holds rather than effort-holds or
   // cuts 5 % on the rpe model: only a logged RIR far below the aim cuts after one exposure
@@ -558,7 +569,9 @@ export function nextTarget(sessions, item0, { today, profile = null, locationId 
   }
   if (fb === "easy" && !overshoot && !pain && lo != null && hi != null && (model === "double" || model === "linear") &&
       ["add_reps", "repeat"].includes(base.reason) && Math.min(...reps) >= hi - 1) {
-    const next = inc ? roundTo(topLoad + inc, inc) : topLoad;
+    const { next: step, big } = nextStep();
+    if (big && model === "double" && Math.min(...reps) < hi + 1) return bigStepReps(step);
+    const next = model === "double" ? step : inc ? roundTo(topLoad + inc, inc) : topLoad;
     const r = model === "linear" ? hi : lo;
     return result(next, r, "add_load", [`${fmtN(next)} kg for ${nSets}×${r}: it felt easy and the reps were within 1 of ${hi}, so add ${fmtN(inc)}.`, ...notes]);
   }
@@ -604,7 +617,9 @@ export function nextTarget(sessions, item0, { today, profile = null, locationId 
   const allTop = reps.every((r) => r >= hi);
   const effortOk = minRir == null || minRir >= targetRir - 1;
   if (allTop && effortOk) {
-    const next = inc ? roundTo(topLoad + inc, inc) : topLoad;
+    const { next, big } = nextStep();
+    const tooSoon = big && !(Math.min(...reps) >= hi + PROGRESSION.extraReps);
+    if (tooSoon) return bigStepReps(next);
     return result(next, lo, "add_load", [`${fmtN(next)} kg for ${nSets}×${lo} (all sets hit ${hi}: add ${fmtN(inc)}, reset to bottom of range).`, ...notes]);
   }
   if (Math.min(...reps) < lo) {
@@ -623,6 +638,142 @@ export function nextTarget(sessions, item0, { today, profile = null, locationId 
   const tgt = reps.map((r) => Math.min(r + 1, hi)).join("/");
   return result(topLoad, tgt, "add_reps", [`Stay at ${fmtN(topLoad)} kg, aim for ${tgt} reps (@~${fmtN(targetRir)} RIR).`, ...notes]);
   }
+}
+
+// ------------------------------------------------------------------ how much goes up in one workout (2026-12)
+/**
+ * Limits on progress inside one workout (docs/research/26). No trial fixes the number of lifts; the numbers are the
+ * coach's, built on: load steps of 2-10 % (ACSM), later exercises losing reps to fatigue, 1RM tests that vary ~4 %
+ * from day to day, and reps progressing as well as load.
+ * loadUps: exercises whose load may rise (novices 3) · share: of the known exercises that may rise at all (load, reps
+ * or seconds) · jump: the largest load step before extra reps are asked for · extraReps: how many above the range.
+ */
+export const PROGRESSION = Object.freeze({ loadUps: 2, loadUpsNovice: 3, share: 2 / 3, jump: 0.125, extraReps: 2 });
+const LOAD_UP = new Set(["add_load", "rpe_increase"]);
+const AMOUNT_UP = new Set(["add_reps", "add_time", "add_distance"]);
+/** Weeks that repeat loads instead of raising them. */
+const HOLD_PHASES = new Set(["deload", "taper", "race"]);
+
+/** A load step as a share of what is lifted (bodyweight moves count the body: +2.5 kg on a pull-up is ~3 %). */
+function loadJump(id, from, to, profile = null) {
+  const ex = getExercise(id);
+  const base = (num(from) || 0) + (ex && isBodyweightExercise(ex) ? profileBasics(profile).bw : 0);
+  return base > 0 ? ((num(to) || 0) - (num(from) || 0)) / base : 0;
+}
+
+/** Heaviest logged load, added load on bodyweight moves included (a pull-up set is stored as bodyweight + loadKg). */
+const topLoadOf = (x) => Math.max(0, ...x.sets.map((s) => num(s.loadKg) || 0));
+const workItems = (w) => (w?.blocks || []).filter((b) => b?.kind === "strength").flatMap((b) => (Array.isArray(b.items) ? b.items : [])).filter((it) => it && typeof it === "object" && (it.exerciseId || it.name));
+
+/**
+ * nextTarget for every strength item of one workout, with the per-workout limits applied: at most two loads go up
+ * (three for novices) and a third of the known exercises repeats last time. Who goes first: the one that has repeated
+ * its load longest, the heavy lifts and what felt easy get a head start, so the turn rotates. Deload, taper and race
+ * weeks raise nothing.
+ * @param {object[]} sessions
+ * @param {object} workout Plan.workouts[]
+ * @param {{ today?: string, profile?: object|null, phase?: string|null }} [opts] phase: plan.block.phase
+ * @returns {Map<object, object>} item → nextTarget result (`reason: "turn_hold"` when it waits, with `ready` = the load it is ready for)
+ */
+export function workoutTargets(sessions, workout, { today, profile = null, phase = null } = {}) {
+  const out = new Map();
+  const rows = [];
+  for (const it of workItems(workout)) {
+    const target = nextTarget(sessions, it, { today, profile, locationId: workout?.locationId });
+    out.set(it, target);
+    const id = it.exerciseId && getExercise(it.exerciseId) ? it.exerciseId : entryId(it);
+    const ex = exposuresDetailed(sessions, id);
+    if (!ex.length) continue;
+    const last = ex[ex.length - 1], top = topLoadOf(last);
+    let waited = 0;
+    for (let i = ex.length - 1; i >= 0 && topLoadOf(ex[i]) === top; i--) waited += 1;
+    const kind = LOAD_UP.has(target.reason) && num(target.loadKg) > top ? "load" : LOAD_UP.has(target.reason) || AMOUNT_UP.has(target.reason) ? "amount" : null;
+    rows.push({ it, target, last, top, kind, score: Math.min(waited, 5) + (it.heavy === true ? 1.5 : 0) + (last.feedback === "easy" ? 1 : 0) - rows.length * 0.01 });
+  }
+  const holdWeek = HOLD_PHASES.has(String(phase ?? ""));
+  const maxLoads = holdWeek ? 0 : /novice/.test(profileBasics(profile).level) ? PROGRESSION.loadUpsNovice : PROGRESSION.loadUps;
+  const maxUps = holdWeek ? 0 : Math.max(maxLoads, Math.ceil(rows.length * PROGRESSION.share));
+  const byScore = (kind) => rows.filter((r) => r.kind === kind).sort((a, b) => b.score - a.score);
+  const loads = byScore("load"), amounts = byScore("amount");
+  const goes = new Set(loads.slice(0, maxLoads));
+  for (const r of amounts.slice(0, Math.max(0, maxUps - goes.size))) goes.add(r);
+  for (const r of [...loads, ...amounts]) if (!goes.has(r)) out.set(r.it, holdTarget(r, holdWeek));
+  return out;
+}
+
+/** Last time's load and amount as today's target, for an exercise whose turn it isn't. */
+function holdTarget({ target, last, top, kind }, holdWeek) {
+  const loadKg = top > 0 ? clean(top) : null;
+  const least = (f) => { const v = last.sets.map((s) => num(s[f])).filter((x) => x > 0); return v.length ? Math.min(...v) : null; };
+  const durationSec = target.durationSec != null ? least("durationSec") ?? target.durationSec : null;
+  const distanceM = target.distanceM != null ? least("distanceM") ?? target.distanceM : null;
+  const reps = last.sets.map((s) => Math.trunc(num(s.reps) || 0));
+  const timed = target.reps == null;
+  const same = timed ? null : reps.every((r) => r === reps[0]) ? String(reps[0]) : reps.join("/");
+  const what = `${loadKg != null ? `${fmtN(loadKg)} kg × ` : ""}${timed ? (durationSec != null ? `${fmtN(durationSec)} s` : `${fmtN(distanceM)} m`) : same}`;
+  const note = holdWeek ? `Easier week: repeat ${what}, nothing goes up.`
+    : kind === "load" ? `Repeat ${what}: ready for ${fmtN(target.loadKg)} kg, but other lifts go up today. It moves up when its turn comes.`
+      : `Repeat ${what}: other exercises go up today.`;
+  return {
+    ...target, loadKg, reps: same, ...("durationSec" in target ? { durationSec, distanceM } : {}), reason: "turn_hold", note,
+    ...(kind === "load" ? { ready: target.loadKg } : {}),
+  };
+}
+
+/** Exercise id → target over a whole plan (the first workout that has it), with the per-workout limits applied. */
+export function planTargets(sessions, plan, { today, profile = null } = {}) {
+  const map = new Map();
+  for (const w of plan?.workouts || []) {
+    for (const [it, t] of workoutTargets(sessions, w, { today, profile, phase: plan?.block?.phase })) if (it.exerciseId && !map.has(it.exerciseId)) map.set(it.exerciseId, t);
+  }
+  return map;
+}
+
+/** A plan whose loads never exceed the app's targets (the number the owner sees); lighter loads stay the coach's. */
+export function capPlanLoads(plan, sessions, { today, profile = null } = {}) {
+  return { ...plan, workouts: (plan?.workouts || []).map((w) => {
+    const targets = workoutTargets(sessions, w, { today, profile, phase: plan?.block?.phase });
+    return { ...w, blocks: (w?.blocks || []).map((b) => (b?.kind !== "strength" || !Array.isArray(b.items) ? b : { ...b, items: b.items.map((it) => {
+      const t = targets.get(it);
+      return t && t.reason !== "no_history" && num(t.loadKg) != null && num(it.loadKg) > t.loadKg ? { ...it, loadKg: t.loadKg } : it;
+    }) })) };
+  }) };
+}
+
+/**
+ * What each workout changes against the last logged time, for the plan tester: one row per exercise.
+ * @returns {Array<{ workoutId: string, title: string, loadUps: number, ups: number, known: number, rows: Array<{ id: string, last: string, date: string|null, feedback: string|null, next: string, change: string, reason: string }> }>}
+ */
+export function progressionReport(plan, sessions, { today, profile = null } = {}) {
+  const out = [];
+  for (const w of plan?.workouts || []) {
+    const rows = [];
+    let loadUps = 0, ups = 0, known = 0;
+    for (const [it, t] of workoutTargets(sessions, w, { today, profile, phase: plan?.block?.phase })) {
+      const id = it.exerciseId || it.name;
+      const ex = exposuresDetailed(sessions, id);
+      const last = ex[ex.length - 1] ?? null, top = last ? topLoadOf(last) : 0;
+      const amount = t.durationSec != null ? `${fmtN(t.durationSec)} s` : t.distanceM != null ? `${fmtN(t.distanceM)} m` : String(t.reps ?? "?").replace(/^(\d+)(?:\/\1)+$/, "$1");
+      let change = "first time";
+      if (last) {
+        known += 1;
+        const jump = loadJump(id, top, t.loadKg ?? 0, profile);
+        const f = t.durationSec != null ? "durationSec" : t.distanceM != null ? "distanceM" : "reps";
+        const least = (list) => Math.min(...list.map(Number).filter((x) => x > 0));
+        const more = least(String(f === "reps" ? t.reps ?? "" : t[f]).split(/[^\d.]+/)) > least(last.sets.map((s) => s[f] ?? 0));
+        const up = LOAD_UP.has(t.reason) || (num(t.loadKg) ?? 0) >= top && more;
+        if (num(t.loadKg) > top) { change = `load +${fmtN(t.loadKg - top)} kg (+${Math.round(jump * 1000) / 10}%)`; loadUps += 1; } else if (num(t.loadKg) != null && t.loadKg < top) change = "load down";
+        else change = more ? (f === "reps" ? "reps up" : "longer") : t.reason === "turn_hold" ? "same (waits its turn)" : "same";
+        if (up) ups += 1;
+      }
+      rows.push({
+        id, last: last ? fmtSets(last.sets, measureOf(id)) : "", date: last?.date ?? null, feedback: last?.feedback ?? null,
+        next: `${it.sets ?? "?"}×${amount}${t.loadKg != null ? ` @ ${fmtN(t.loadKg)} kg` : ""}`, change, reason: t.reason,
+      });
+    }
+    if (rows.length) out.push({ workoutId: w.id ?? "", title: w.title ?? "", loadUps, ups, known, rows });
+  }
+  return out;
 }
 
 /**
@@ -1183,6 +1334,29 @@ export function plannedSetsPerMuscle(plan) {
     }
   }
   return tally;
+}
+
+/** The muscles a balanced week is read on (abs = core). Adductors, forearms and lower back come along with the big lifts. */
+const COVERAGE_MUSCLES = Object.freeze(["chest", "upper_back", "lats", "front_delts", "side_delts", "rear_delts", "biceps", "triceps", "quads", "hamstrings", "glutes", "calves", "abs"]);
+/**
+ * Where the week's work lands, for the plan tester (docs/research/28): information, never a validation rule.
+ * @param {object} plan
+ * @returns {Array<{muscle: string, sets: number, direct: number, metcons: string[]}>} strength sets (helper muscles
+ *   count half), the sets where it is the main muscle, and the workouts whose metcon also works it
+ */
+export function muscleCoverage(plan) {
+  const direct = {}, all = plannedSetsPerMuscle(plan), metcons = {};
+  for (const w of plan?.workouts || []) {
+    for (const b of w?.blocks || []) {
+      for (const it of b?.items || []) {
+        const ex = getExercise(it?.exerciseId) || findExercise(it?.name);
+        if (!ex) continue;
+        if (b.kind === "strength") for (const m of ex.primary) direct[m] = (direct[m] || 0) + (num(it.sets) || 0);
+        if (b.kind === "conditioning") for (const m of ex.primary) (metcons[m] ||= new Set()).add(w.id);
+      }
+    }
+  }
+  return COVERAGE_MUSCLES.map((m) => ({ muscle: m, sets: r1(all[m] || 0), direct: direct[m] || 0, metcons: [...(metcons[m] || [])] }));
 }
 
 /**
@@ -2020,7 +2194,15 @@ export function validatePlan(plan, { profile = null, sessions = [], today, previ
         if (v < 6) warn("VOLUME_LOW", null, `stats.setsPerMuscle.${m}`, `${m}: ${v} sets/week (< 6).`);
       }
     }
+    checkChangeUp();
     for (const [m, v] of Object.entries(stats.setsPerMuscle)) if (v > 22) warn("VOLUME_HIGH", null, `stats.setsPerMuscle.${m}`, `${m}: ${v} sets/week (> 22).`);
+  }
+
+  /** Something different now and then (docs/research/27): a mobility block or a gymnastics skill, at least every other week. */
+  function checkChangeUp() {
+    if (workouts.length < 3 || ["deload", "taper", "race"].includes(plan.block?.phase)) return;
+    const has = (p) => (p?.workouts || []).some((w) => (w?.blocks || []).some((b) => (b?.kind === "mobility" && (num(b.minutes) ?? 10) >= 5) || (b?.kind === "strength" && /skill|gymnast/i.test(textOf(b.label)))));
+    if (previousPlan && !has(plan) && !has(previousPlan)) warn("NO_CHANGE_UP", null, "workouts", "Two weeks without a mobility block or a gymnastics skill block: add one 8-12 min piece where it fits.");
   }
 
   const hardPair = (a, b) => (a.quality && b.quality) || (a.quality && b.legs >= 4) || (a.legs >= 4 && b.quality);
@@ -2527,18 +2709,19 @@ function condDescription(b, loads = null) {
  * @param {{ sessions?: object[], today?: string, planId?: string|null, profile?: object }} [opts]
  * @returns {object} Session draft (status "done", createdBy "manual")
  */
-export function sessionFromWorkout(workout, { sessions = [], today, planId = null, profile = null } = {}) {
+export function sessionFromWorkout(workout, { sessions = [], today, planId = null, profile = null, phase = null } = {}) {
   const w = workout && typeof workout === "object" ? workout : {};
   const day = isIso(today) ? today : todayISO();
   const blocks = (Array.isArray(w.blocks) ? w.blocks : []).filter((b) => b && typeof b === "object");
   const easy = num(profile?.experience?.running?.easyPaceSecPerKm) || DEFAULT_PACE;
 
   const strength = [];
+  const targets = workoutTargets(sessions, w, { today: day, profile, phase });
   for (const b of blocks.filter((x) => x.kind === "strength")) {
     for (const it of Array.isArray(b.items) ? b.items : []) {
       if (!it || (!it.exerciseId && !it.name)) continue;
       const ex = getExercise(it.exerciseId) || findExercise(it.name);
-      const t = nextTarget(sessions, it, { today: day, profile, locationId: w.locationId });
+      const t = targets.get(it) ?? nextTarget(sessions, it, { today: day, profile, locationId: w.locationId });
       const n = Math.max(1, Math.trunc(num(it.sets) || 1));
       // CONTRACT-v5: a never-loaded exercise (dead bug) gets no kg; the implement is the plan's, else the default
       const implement = ex ? resolveImplement(ex, it.implement) : parseImplement(it.implement);

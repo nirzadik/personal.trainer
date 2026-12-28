@@ -1,6 +1,6 @@
 # Programming: Evidence, Numbers & Templates
 
-Starting points: the client's logged response overrides population averages (most studies: 6-12 weeks, young adults, small samples). Tags: **[MA]** meta-analysis/systematic review · **[RCT]** trial · **[OBS]** observational/survey · **[PS]** guideline, consensus or standard text · **[P]** practitioner heuristic. Sources and confidence: `docs/research/11-strength-sources.md` (earlier: `03-programming-science.md`); RIR and sets per exercise: `18-rir-proximity-to-failure.md`, `19-sets-per-exercise.md`, merged in `20-rir-and-sets-integration.md` (tagged **[R18]**, **[R19]**).
+Starting points: the client's logged response overrides population averages (most studies: 6-12 weeks, young adults, small samples). Tags: **[MA]** meta-analysis/systematic review · **[RCT]** trial · **[OBS]** observational/survey · **[PS]** guideline, consensus or standard text · **[P]** practitioner heuristic. Sources and confidence: `docs/research/11-strength-sources.md` (earlier: `03-programming-science.md`); RIR and sets per exercise: `18-rir-proximity-to-failure.md`, `19-sets-per-exercise.md`, merged in `20-rir-and-sets-integration.md` (tagged **[R18]**, **[R19]**); progress per workout, mobility and skill pieces, muscle coverage: `26-`, `27-`, `28-` (**[R26]**-**[R28]**).
 
 **ACSM 2026 position stand** (Currier 2026, overview of 137 reviews) [PS]: progressive training ≥2 days/week for all major muscles; ~80% 1RM × 2-3 sets/exercise for strength; ≈10+ sets/muscle/week for hypertrophy; 30-70% 1RM moved fast for power. Failure, periodization model, equipment and set structure didn't consistently matter. **Adherence beats optimization.**
 
@@ -132,6 +132,12 @@ A **single-leg RDL 2×3** is a balance drill, not hamstring volume: hinge and kn
 - **RPE / top-set + back-off (intermediate+):** "1×5 @RPE 8, then 3×5 at −8-10%". RPE under target → +2-4% per RPE point next time; over → hold or reduce. RPE loading ≥ %1RM loading (Helms 2018 [RCT]).
 - **Volume progression (hypertrophy blocks):** start at the low end of the range, add ~1 set/muscle every 1-2 weeks while performance and recovery hold. Add a set if soreness is gone early and reps are up; hold or remove sets if still sore, joints achy or reps down.
 
+### How much goes up in one workout [R26]
+- At most **2 loads up per workout** (novices 3), and about a third of the exercises repeats last time. The turn rotates: longest at the same load first; heavy lifts and "felt easy" get a head start. No trial fixes the number; it follows from 2-10% steps (ACSM), later exercises losing reps, day-to-day 1RM noise (~3% in trained lifters) and reps working as well as load.
+- Steps: +2-5%, about 10% at most. A bigger dumbbell step (10 → 12.5 kg) needs two reps above the range first. On weighted pull-ups and dips, count bodyweight + load.
+- Double progression needs a **range** ("8-10"), not one number: "3×10" adds load after every good day.
+- `trainer.py next` looks at one exercise only: apply this limit across the workout yourself. Deload and taper: nothing goes up.
+
 ### Mesocycle examples [P] (4-6 week block + deload; adjust to logs)
 | Week | Hypertrophy block (accessory/isolation, per exercise) | Strength block (main lift) |
 |---|---|---|
@@ -200,6 +206,16 @@ Example (male, 70 kg, intermediate, back squat 100×5, press 55×5, no Olympic h
 - 3-6 weeks: ~85%, ~3 RIR, fewer sets.
 - >6 weeks: ~70-75%, RPE 5-7, about half the sets.
 - Rebuild over 2-4 weeks. Rhabdo risk is highest in the first high-volume sessions back.
+
+### Most muscles, not just a few [R28]
+Before showing a week, count sets per muscle (main muscle 1, helper ½) for chest, upper back, lats, front, side and rear shoulders, biceps, triceps, quads, hamstrings, glutes, calves and core. Most should get about 4 or more (Pelland 2024 [MA]: the smallest dose with detectable growth); metcons and runs add some. If several get little while others get plenty, swap an extra set or a duplicate exercise for what is missing. **No quota for any single muscle**, arms included; a deload or short week may leave gaps. Big lifts tend to miss hamstrings (need a hinge or curl), side and rear shoulders, calves, and part of the thigh and triceps.
+
+Arm options when a slot is free (last, as a curl + triceps superset, 2-3 × 8-15): incline, barbell, hammer, Zottman, spider or concentration curl; overhead extension, skull crusher, close-grip bench, dips, Tate press.
+
+### Something different [R27]
+Most weeks one 8-12 min piece, not the same as last week, never instead of main work: a **mobility block** (4-5 tight spots, 2-3 × 30-60 s, after an easy run or upper-body day; one a week is upkeep: for more range, 2-3 × 30-60 s per spot on most days), a **gymnastics skill** (fresh, 4-6 short sets, one line for 3-4 weeks: strict HSPU, freestanding handstand, L-sit or support hold, tuck front lever, skin the cat, pistols), or a playful finisher (carry medley, get-ups). No static holds over 60 s per muscle right before heavy work. Don't sell stretching as recovery, posture or injury prevention.
+
+**Strict skill with a known max:** sets of 40-60% of it (max 5 → 2-3), 4-6 sets, +1-2 total reps a week, retest every 4-6 weeks. In a metcon: the same set size and at most ~5 × the max in total.
 
 ## 6. Splits & weekly templates
 

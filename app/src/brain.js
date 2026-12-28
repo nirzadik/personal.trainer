@@ -13,11 +13,11 @@ import { buildContextSnapshot, buildReviewSnapshot, formatMemory, formatPlanOver
 import {
   CHAT_BUDGETS, ONBOARDING_START_TURN, REVIEW_START_TURN, buildChatTurns, buildInstructionsTurn, isClearCommand, normalizeTurns,
 } from "./prompts/chat.js";
-import { PLAN_BUDGETS, buildImprovePrompt, buildPlanPrompt, buildRepairPrompt, buildTestPrompt, compactPlan, expandPlan, formatPaces, mergeImproved, normalizePlanBlock, normalizeReview } from "./prompts/plan.js";
+import { PLAN_BUDGETS, buildImprovePrompt, buildPlanPrompt, buildRepairPrompt, buildTestPrompt, compactPlan, expandPlan, formatPaces, mergeImproved, normalizePlanBlock, normalizeReview, withRepRange } from "./prompts/plan.js";
 import { progressionDigest } from "./progress.js";
 import { swapMeasureFields } from "./swap.js";
 import { fillWorkoutCondLoads } from "./metcon.js";
-import { condAmountText, getWod, isRegularCrossfitter, setCustomWods, wodBlock, wodGoal } from "./wods.js";
+import { condAmountText, getWod, isRegularCrossfitter, setCustomWods, strictMaxes, withStrictMax, wodBlock, wodGoal } from "./wods.js";
 import { checkMetcon, designBrief, designToWod } from "./metcon-design.js";
 import { metconTitle, pickWods, strengthenMetcons, wodLine } from "./wod-picker.js";
 import { SUMMARY_STALE_AFTER, buildSummaryPrompt, composeSummary, parseSummary } from "./prompts/summary.js";
@@ -336,9 +336,11 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
     const ex = attempt(() => cat.getExercise?.(id));
     return isPlainObject(ex) ? ex.name : null;
   }
-  function withTargets(workout, sessionsAsc, t) {
+  function withTargets(workout, sessionsAsc, t, phase = null) {
     // v4 (Agent E): metcon items carry Rx / the owner's load (filled for plans saved before 2026-12)
     const w = cloneJson(attempt(() => fillWorkoutCondLoads(workout, { profile: profileCache, sessions: sessionsAsc, today: t }), workout));
+    // 2026-12: at most two loads go up in one workout (core.workoutTargets), the same numbers the plan card shows
+    const targets = attempt(() => C.workoutTargets(sessionsAsc, w, { today: t, profile: profileCache ?? null, phase }), null);
     for (const b of Array.isArray(w?.blocks) ? w.blocks : []) {
       // v3: the app's bpm range per run segment (from max HR / LTHR), so the coach quotes the same numbers
       if (b?.kind === "run" && Array.isArray(b.segments) && typeof C.segmentHr === "function") {
@@ -350,7 +352,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       }
       if (b?.kind !== "strength" || !Array.isArray(b.items)) continue;
       for (const item of b.items) {
-        const target = attempt(() => C.nextTarget(sessionsAsc, item, { today: t, profile: profileCache ?? null, locationId: w?.locationId }));
+        const target = targets?.get(item) ?? attempt(() => C.nextTarget(sessionsAsc, item, { today: t, profile: profileCache ?? null, locationId: w?.locationId }));
         if (isPlainObject(target)) item.target = { loadKg: target.loadKg ?? null, reps: target.reps ?? null, ...timedTarget(target), note: target.note ?? target.reason ?? "" };
       }
     }
@@ -379,11 +381,13 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
     }
     return map;
   }
-  function targetsFor(items, sessionsAsc, t, max) {
+  /** `plan`: the plan the items come from, so a lift that waits its turn in its workout is given as such. */
+  function targetsFor(items, sessionsAsc, t, max, plan = null) {
     const out = [];
+    const capped = plan ? attempt(() => C.planTargets(sessionsAsc, plan, { today: t, profile: profileCache ?? null }), null) : null;
     for (const item of items) {
       if (out.length >= max) break;
-      const target = attempt(() => C.nextTarget(sessionsAsc, item, { today: t, profile: profileCache ?? null }));
+      const target = capped?.get(item.exerciseId) ?? attempt(() => C.nextTarget(sessionsAsc, item, { today: t, profile: profileCache ?? null }));
       if (isPlainObject(target)) out.push({ exerciseId: item.exerciseId, loadKg: target.loadKg ?? null, reps: target.reps ?? null, ...timedTarget(target), note: clip(target.note ?? "", 90) });
     }
     return out;
@@ -755,7 +759,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       } else {
         if (!getWod(want)) throw new Error(`Unknown metcon "${want}". Call find_metcons and use one of its ids.`);
         const light = ["deload", "return", "taper", "race"].includes(plan.block?.phase);
-        const block = wodBlock(want, { light });
+        const block = withStrictMax(wodBlock(want, { light }), strictMaxes(profile, sessions));
         const end = w.blocks.findIndex((b) => b?.kind === "cooldown");
         const pos = at >= 0 ? at : end >= 0 ? end : w.blocks.length;
         w.blocks.splice(pos, at >= 0 ? 1 : 0, block);
@@ -1030,7 +1034,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
     const [agreed, all] = await Promise.all([soft(() => store.plans.getAgreed()), loadSessionsAsc()]);
     const list = sortSessionsAsc([...all.filter((s) => s.id !== session.id), session]);
     const items = strengthItems(agreed);
-    return targetsFor((session.strength ?? []).map((e) => items.get(e?.exerciseId)).filter(Boolean), list, t, 8);
+    return targetsFor((session.strength ?? []).map((e) => items.get(e?.exerciseId)).filter(Boolean), list, t, 8, agreed && { ...agreed, block: null });
   }
 
   const IMPLS = {
@@ -1070,7 +1074,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         if (!w) {
           return { label: "Checked the plan", result: input.workoutId ? `No workout ${input.workoutId} in that plan.` : `All ${plan.workouts?.length ?? 0} workouts of plan ${plan.id} are done. Suggest requesting next week's plan.` };
         }
-        const full = which === "draft" ? w : withTargets(w, await loadSessionsAsc(), ctx.today);
+        const full = which === "draft" ? w : withTargets(w, await loadSessionsAsc(), ctx.today, plan?.block?.phase);
         const idx = (plan.workouts ?? []).findIndex((x) => x.id === w.id);
         return {
           label: `Checked ${clip(w.title, 30)}`,
@@ -1169,7 +1173,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       const saved = { ...session, id };
       const after = sortSessionsAsc([...all, saved]);
       const items = strengthItems(agreed);
-      const nextTargets = targetsFor((saved.strength ?? []).map((e) => items.get(e?.exerciseId)).filter(Boolean), after, t, 8);
+      const nextTargets = targetsFor((saved.strength ?? []).map((e) => items.get(e?.exerciseId)).filter(Boolean), after, t, 8, agreed && { ...agreed, block: null });
       const upNext = agreed ? attempt(() => C.nextWorkout(agreed, { ...state, rotation })) : null;
       const label = sessionLabel(saved);
       ctx.actions.push({ type: "logged_session", label, ref: id, undo: chainUndo(undos) });
@@ -1312,7 +1316,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       const saved = await store.metcons.add(entry);
       setCustomWods([...own, saved.metcon]);
       const w = saved.metcon;
-      const block = fillWorkoutCondLoads({ title: "", locationId: null, blocks: [wodBlock(w.id)] }, { profile, sessions: sessionsAsc, today: ctx.today }, { force: true }).blocks[0];
+      const block = fillWorkoutCondLoads({ title: "", locationId: null, blocks: [withStrictMax(wodBlock(w.id), strictMaxes(profile, sessionsAsc))] }, { profile, sessions: sessionsAsc, today: ctx.today }, { force: true }).blocks[0];
       ctx.actions.push({ type: "created_metcon", label: clip(`${w.name}: ${block.items.map((it) => `${condAmountText(it)} ${it.name}`).join(", ")}`, 140), ref: w.id });
       return {
         label: `New metcon saved · ${w.name}`,
@@ -1443,7 +1447,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       const next = agreed ? attempt(() => C.nextWorkout(agreed, state)) : null;
       Object.assign(data, {
         agreedPlan: agreed, draftPlan: draft, state,
-        nextWorkout: next ? withTargets(next, sessionsAsc, t) : null,
+        nextWorkout: next ? withTargets(next, sessionsAsc, t, agreed?.block?.phase) : null,
         trainingSummary: attempt(() => C.trainingSummary(sessionsAsc, profile, { weeks: 4, today: t })),
         recentSessions: [...sessionsAsc].reverse().slice(0, 3),
         pacesText: pacesFor(profile),
@@ -1639,6 +1643,12 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
     const wanted = (altId) => { const ex = attempt(() => cat.getExercise?.(altId)); return !(isPlainObject(ex) && isDisliked(ex, dislikes)); };
     const seen = new Set();
     const fillName = (it) => (isPlainObject(it) ? { ...it, name: it.name || exerciseName(it.exerciseId) || String(it.exerciseId ?? "") } : it);
+    const maxes = strictMaxes(profile, sessions);
+    const lastRepsOf = (exId) => {
+      const last = exId ? attempt(() => C.exposures(sessions, exId).pop(), null) : null;
+      const reps = (last?.sets ?? []).map((s) => Number(s?.reps)).filter((x) => x > 0);
+      return reps.length ? Math.min(...reps) : null;
+    };
     const workouts = (Array.isArray(p.workouts) ? p.workouts : []).filter(isPlainObject).map((w, i) => {
       let wid = typeof w.id === "string" && w.id.trim() ? w.id.trim() : `W${i + 1}`;
       if (seen.has(wid)) wid = `W${i + 1}${seen.has(`W${i + 1}`) ? "b" : ""}`;
@@ -1647,11 +1657,11 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         if (b.kind === "strength") {
           const label = typeof b.label === "string" ? clip(b.label.trim(), 30) : "";
           return { ...b, label, items: (Array.isArray(b.items) ? b.items : []).map((it) => (isPlainObject(it)
-            ? { ...fillName(it), alternatives: (Array.isArray(it.alternatives) ? it.alternatives : []).filter(wanted), supersetGroup: it.supersetGroup ?? null,
+            ? { ...withRepRange(fillName(it), label, lastRepsOf(it.exerciseId)), alternatives: (Array.isArray(it.alternatives) ? it.alternatives : []).filter(wanted), supersetGroup: it.supersetGroup ?? null,
               heavy: it.heavy === true, everySec: Number(it.everySec) > 0 ? Math.round(Number(it.everySec)) : null }
             : it)) };
         }
-        if (b.kind === "conditioning") return { ...b, items: (Array.isArray(b.items) ? b.items : []).map(fillName) };
+        if (b.kind === "conditioning") return withStrictMax({ ...b, items: (Array.isArray(b.items) ? b.items : []).map(fillName) }, maxes);
         return b;
       });
       const out = { ...w, id: wid, locationId: w.locationId || defLoc, blocks };
@@ -1771,7 +1781,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       const evidence = {
         ...common, wods, today: t, weekStart, profile, memoryText, instruction, digest, previousPlan: agreed,
         recentSessions: sessionsAsc.filter((s) => s.date >= from14 && s.date <= t),
-        targets: targetsFor([...strengthItems(base ?? agreed).values()], sessionsAsc, t, 40),
+        targets: targetsFor([...strengthItems(base ?? agreed).values()], sessionsAsc, t, 40, base || agreed ? { ...(base ?? agreed), block: defaultBlock } : null),
       };
       const prompt = buildPlanPrompt({
         ...evidence, rules: K.PLAN_RULES,
@@ -1789,7 +1799,9 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         onText: ({ text }) => { streamedChars = text.length; progress(phaseNow, { chars: text.length }); },
       };
       const raw = await callJson(prompt, jsonOpts);
-      let plan = normalizePlan(raw, { id, weekStart, profile, block: defaultBlock, sessions: sessionsAsc, today: t });
+      // the saved loads never exceed the targets the owner will see (two loads up per workout, jump sizes)
+      const capLoads = (p) => attempt(() => C.capPlanLoads(p, sessionsAsc, { today: t, profile }), p) ?? p;
+      let plan = capLoads(normalizePlan(raw, { id, weekStart, profile, block: defaultBlock, sessions: sessionsAsc, today: t }));
 
       progress("validating");
       phaseNow = "validating";
@@ -1804,12 +1816,12 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       let validation = validate(plan);
       const errorCount = (v) => (Array.isArray(v?.errors) ? v.errors.length : 0);
       const begin = (phase, extra) => { phaseNow = phase; streamedChars = 0; progress(phase, extra); };
-      const rebuild = (rawPlan, block) => strengthen(normalizePlan(rawPlan, { id, weekStart, profile, block, sessions: sessionsAsc, today: t }));
+      const rebuild = (rawPlan, block) => strengthen(capLoads(normalizePlan(rawPlan, { id, weekStart, profile, block, sessions: sessionsAsc, today: t })));
       const hasWork = (p) => p.workouts.some((w) => Array.isArray(w.blocks) && w.blocks.length);
       const locationIds = profileLocations(profile).map((l) => l.id);
       const testRules = String(K.PLAN_TEST_RULES ?? "");
       const testPlan = async (p, v, previousReview = null) => {
-        const reply = await callJson(buildTestPrompt({ ...evidence, testRules, plan: p, validation: v, previousReview }), jsonOpts);
+        const reply = await callJson(buildTestPrompt({ ...evidence, testRules, plan: p, validation: v, previousReview, progression: attempt(() => C.progressionReport(p, sessionsAsc, { today: t, profile }), []), coverage: attempt(() => C.muscleCoverage(p), []) }), jsonOpts);
         const out = normalizeReview(reply, p);
         if (!out) throw { code: "invalid_json", message: "not a plan review" };
         return out;
@@ -1926,7 +1938,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       const lim = await getLimits();
       const res = await callSample(buildCommentPrompt({
         rules: K.COMMENT_RULES, session, profile, plannedWorkout: planned, exerciseStats,
-        nextTargets: targetsFor(exIds.map((x) => items.get(x)).filter(Boolean), withThis, t, 6),
+        nextTargets: targetsFor(exIds.map((x) => items.get(x)).filter(Boolean), withThis, t, 6, agreed && { ...agreed, block: null }),
         previousSessions: [...prior].reverse().slice(0, 3),
       }), { modelTier: tierFor("quick", lim), cache: false, signal });
       const text = clampWords(String(res?.text ?? "").replace(/\s+/g, " ").trim());
@@ -1980,9 +1992,10 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       const workouts = plan ? (plan.workouts ?? []).filter(isPlainObject) : [];
       const planned = workouts.find((w) => w.id === session.workoutId && (!session.planId || session.planId === plan?.id)) ?? null;
       const items = strengthItems(plan);
+      const nextUp = plan ? attempt(() => C.planTargets(sessionsAsc, { ...plan, block: null }, { today: t, profile }), null) : null;
       const exercises = (session.strength ?? []).filter(isPlainObject).slice(0, 10).map((e) => {
         const item = items.get(e.exerciseId) ?? (e.exerciseId ? { exerciseId: e.exerciseId, reps: String(e.sets?.find((x) => x?.type !== "warmup")?.reps ?? ""), progression: "double" } : null);
-        const target = item ? attempt(() => C.nextTarget(sessionsAsc, item, { today: t, profile, locationId: planned?.locationId })) : null;
+        const target = nextUp?.get(e.exerciseId) ?? (item ? attempt(() => C.nextTarget(sessionsAsc, item, { today: t, profile, locationId: planned?.locationId })) : null);
         return { exerciseId: e.exerciseId ?? null, name: e.name, feedback: e.feedback ?? null, target: isPlainObject(target) ? target : null };
       });
       const wl = Array.isArray(wellness) ? wellness : [];
@@ -1999,7 +2012,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
         today: t, weekday: weekdayName(t), profile, coach: memoryForPrompt(coachMem),
         equipmentNames: isPlainObject(cat.EQUIPMENT) ? cat.EQUIPMENT : {},
         session, plannedWorkout: planned ? attempt(() => fillWorkoutCondLoads(planned, { profile, sessions: sessionsAsc.filter((x) => x?.id !== id), today: t }), planned) : null, exercises, plan,
-        remaining: workouts.filter((w) => !locked.has(w.id)).map((w) => withTargets(w, sessionsAsc, t)),
+        remaining: workouts.filter((w) => !locked.has(w.id)).map((w) => withTargets(w, sessionsAsc, t, plan?.block?.phase)),
         doneWorkouts: workouts.filter((w) => locked.has(w.id)),
         digest, wellness: wl,
         trainingSummary: attempt(() => C.trainingSummary(sessionsAsc, profile, { weeks: 4, today: t })),

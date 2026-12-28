@@ -8,7 +8,7 @@ import {
 } from "./components.js";
 import { renderMarkdown, plainText } from "./markdown.js";
 import { removeSession, markDone, exerciseName, equipmentSet, prettifyId } from "./ops.js";
-import { saveLoggedSession, feedbackControl, feedbackLabel, MISSED_REASONS, aimText, feelHint } from "./quicklog.js";
+import { askCoachButton, saveLoggedSession, feedbackControl, feedbackLabel, MISSED_REASONS, aimText, feelHint } from "./quicklog.js";
 import { openLiveWorkout } from "./workout.js";
 import { runPartsEditor, runPartsTable, splitRun } from "./runparts.js";
 import { condItemCount, kgText } from "../metcon.js";
@@ -484,6 +484,7 @@ function detailBody(ctx, s, localComment, commentJob) {
             h("h4", { class: "ex-name" }, exerciseName(ctx.catalog, ex.exerciseId, ex.name)),
             feedbackLabel(ex.feedback) ? h("span", { class: `fb-chip fb-chip-${ex.feedback}` }, `Felt ${feedbackLabel(ex.feedback).toLowerCase()}`) : null,
             e1?.value ? h("span", { class: "ex-e1rm num" }, `e1RM ${fmtKg(Math.round(e1.value * 2) / 2)} kg`) : null,
+            askCoachButton(ctx, { name: exerciseName(ctx.catalog, ex.exerciseId, ex.name), where: `${s.title || "workout"} on ${s.date}`, facts: [feedbackLabel(ex.feedback) ? `felt ${feedbackLabel(ex.feedback).toLowerCase()}` : null] }),
           ),
           aim ? h("p", { class: "ex-aim" }, aim) : null,
           h("div", { class: "table-scroll" },
