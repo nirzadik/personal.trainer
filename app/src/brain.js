@@ -1821,7 +1821,7 @@ export function createCoach({ runtime, store, core, catalog, knowledge, now } = 
       const locationIds = profileLocations(profile).map((l) => l.id);
       const testRules = String(K.PLAN_TEST_RULES ?? "");
       const testPlan = async (p, v, previousReview = null) => {
-        const reply = await callJson(buildTestPrompt({ ...evidence, testRules, plan: p, validation: v, previousReview, progression: attempt(() => C.progressionReport(p, sessionsAsc, { today: t, profile }), []) }), jsonOpts);
+        const reply = await callJson(buildTestPrompt({ ...evidence, testRules, plan: p, validation: v, previousReview, progression: attempt(() => C.progressionReport(p, sessionsAsc, { today: t, profile }), []), coverage: attempt(() => C.muscleCoverage(p), []) }), jsonOpts);
         const out = normalizeReview(reply, p);
         if (!out) throw { code: "invalid_json", message: "not a plan review" };
         return out;

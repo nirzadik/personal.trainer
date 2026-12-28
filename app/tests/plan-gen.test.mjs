@@ -164,7 +164,7 @@ test("plan prompt on the owner-like fixture stays ≤ 63 KB and asks for compact
   await coach.generatePlan();
   const prompt = calls[0].input;
   // 2026-11: heavy-lift, muscle-overlap and CrossFit Part A rules added ~6 KB (was ≤ 50 KB)
-  // 2026-12: progress per workout, direct arm work, mobility / skill pieces and strict maxes added ~2.5 KB (was ≤ 60 KB)
+  // 2026-12: progress per workout, muscle coverage, mobility / skill pieces and strict maxes added ~2.5 KB (was ≤ 60 KB)
   assert.ok(bytes(prompt) <= 63 * 1024, `${bytes(prompt)} bytes`);
   assert.match(prompt, /compact on ONE line/);
   assert.match(prompt, /OMIT every field that would be null/);

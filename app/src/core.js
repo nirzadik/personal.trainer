@@ -1336,6 +1336,29 @@ export function plannedSetsPerMuscle(plan) {
   return tally;
 }
 
+/** The muscles a balanced week is read on (abs = core). Adductors, forearms and lower back come along with the big lifts. */
+const COVERAGE_MUSCLES = Object.freeze(["chest", "upper_back", "lats", "front_delts", "side_delts", "rear_delts", "biceps", "triceps", "quads", "hamstrings", "glutes", "calves", "abs"]);
+/**
+ * Where the week's work lands, for the plan tester (docs/research/28): information, never a validation rule.
+ * @param {object} plan
+ * @returns {Array<{muscle: string, sets: number, direct: number, metcons: string[]}>} strength sets (helper muscles
+ *   count half), the sets where it is the main muscle, and the workouts whose metcon also works it
+ */
+export function muscleCoverage(plan) {
+  const direct = {}, all = plannedSetsPerMuscle(plan), metcons = {};
+  for (const w of plan?.workouts || []) {
+    for (const b of w?.blocks || []) {
+      for (const it of b?.items || []) {
+        const ex = getExercise(it?.exerciseId) || findExercise(it?.name);
+        if (!ex) continue;
+        if (b.kind === "strength") for (const m of ex.primary) direct[m] = (direct[m] || 0) + (num(it.sets) || 0);
+        if (b.kind === "conditioning") for (const m of ex.primary) (metcons[m] ||= new Set()).add(w.id);
+      }
+    }
+  }
+  return COVERAGE_MUSCLES.map((m) => ({ muscle: m, sets: r1(all[m] || 0), direct: direct[m] || 0, metcons: [...(metcons[m] || [])] }));
+}
+
 /**
  * Weekly running totals for the `weeks` Sunday-start weeks ending with today's week.
  * @param {object[]} sessions
@@ -1835,15 +1858,6 @@ const HEAVY_PATTERNS = new Set(["squat", "hinge", "h_push", "v_push", "h_pull", 
 const LOWER_PATTERNS = new Set(["squat", "hinge", "lunge"]);
 /** A strength block labelled like this is Part A of a CrossFit workout, not a gym block. */
 const PART_A_LABEL = /power|skill|gymnast/i;
-const TRICEPS_COMPOUND = new Set(["close_grip_bench_press", "dip", "ring_dip", "bench_dip", "diamond_push_up"]);
-/** "biceps" / "triceps" when the exercise trains that muscle directly (a curl, an extension, a narrow press), else null. */
-export function directArm(id) {
-  const ex = getExercise(id);
-  if (!ex) return null;
-  if (TRICEPS_COMPOUND.has(ex.id)) return "triceps";
-  if (ex.pattern !== "isolation") return null;
-  return ex.primary.includes("biceps") ? "biceps" : ex.primary.includes("triceps") ? "triceps" : null;
-}
 const HAM = "hamstrings", LOW_BACK = "lower back", OVERHEAD = "shoulders (overhead)", ELBOW = "triceps/elbows";
 /** High-damage moves: two that share a tag in one workout = MUSCLE_STACK. */
 export const STRESS_TAGS = Object.freeze({
@@ -2180,21 +2194,10 @@ export function validatePlan(plan, { profile = null, sessions = [], today, previ
         if (v < 6) warn("VOLUME_LOW", null, `stats.setsPerMuscle.${m}`, `${m}: ${v} sets/week (< 6).`);
       }
     }
-    checkArms();
     checkChangeUp();
     for (const [m, v] of Object.entries(stats.setsPerMuscle)) if (v > 22) warn("VOLUME_HIGH", null, `stats.setsPerMuscle.${m}`, `${m}: ${v} sets/week (> 22).`);
   }
 
-  /** Direct arm work (docs/research/28): rows and presses alone leave the curls and extensions out for months. */
-  function checkArms() {
-    const strengthWs = workouts.filter((w) => (w?.blocks || []).some((b) => b?.kind === "strength" && (b.items || []).some((it) => it?.heavy === true)));
-    if (strengthWs.length < 2 || profile?.goals?.modalities?.strength === false || profile?.screening?.outcome === "needs_clearance") return;
-    stats.directArmSets = { biceps: 0, triceps: 0 };
-    for (const it of workouts.flatMap(workItems)) { const m = directArm(it.exerciseId); if (m) stats.directArmSets[m] += num(it.sets) || 0; }
-    const least = plan.block?.phase === "deload" ? 2 : 4;
-    const low = Object.entries(stats.directArmSets).filter(([, v]) => v < least);
-    if (low.length) warn("ARMS_LOW", null, "stats.directArmSets", `Direct arm work: ${low.map(([m, v]) => `${m} ${v}`).join(", ")} sets this week (aim ≥ ${least} each): add a curl + triceps superset to two strength days.`);
-  }
   /** Something different now and then (docs/research/27): a mobility block or a gymnastics skill, at least every other week. */
   function checkChangeUp() {
     if (workouts.length < 3 || ["deload", "taper", "race"].includes(plan.block?.phase)) return;

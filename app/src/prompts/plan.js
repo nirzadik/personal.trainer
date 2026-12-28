@@ -805,6 +805,7 @@ export function buildTestPrompt(d) {
     { title: "Previous plan", body: isPlainObject(d.previousPlan) ? (d.previousPlan.workouts ?? []).map((w) => formatWorkout(slimWorkout(w))).join("\n\n") : "", maxBytes: B.previousPlan },
     { title: WODS_HEADING, body: formatWods(d.wods), maxBytes: 5000 },
     { title: "Load and reps per workout: last time → this plan (computed by the app)", body: progressionText(d.progression), maxBytes: 7000 },
+    { title: "Sets per muscle this week (computed by the app)", body: coverageText(d.coverage), maxBytes: 1500 },
     { title: "Earlier issues", body: before.map((x, i) => `${i + 1}. [${x.severity}]${x.workout ? ` ${x.workout}` : ""}: ${x.problem} → ${x.fix}`).join("\n") },
     { title: "App findings on this version", body: findingsText(d.validation) || "None." },
     { title: "The plan to test", body: planAsText(d.plan), maxBytes: 40000 },
@@ -817,6 +818,16 @@ export function progressionText(report) {
     `${w.workoutId} ${w.title}: ${w.loadUps} loads up, ${w.ups} of ${w.known} known exercises up`,
     ...w.rows.map((r) => `- ${r.id}: ${r.last ? `${r.last}${r.feedback ? ` ${r.feedback}` : ""} (${r.date})` : "never logged"} → ${r.next}: ${r.change}`),
   ].join("\n")).join("\n");
+}
+
+/** core.muscleCoverage as text: least-trained first, so gaps are the first thing the tester reads. */
+export function coverageText(rows) {
+  const list = (Array.isArray(rows) ? rows : []).slice().sort((a, b) => a.sets - b.sets);
+  if (!list.length) return "";
+  return [
+    `${list.filter((r) => r.sets >= 4).length} of ${list.length} muscles get 4+ sets. Strength sets only; a helper muscle counts as half a set.`,
+    ...list.map((r) => `- ${r.muscle}: ${r.sets} (${r.direct} as the main muscle)${r.metcons.length ? `, also in the metcon of ${r.metcons.join(", ")}` : ""}`),
+  ].join("\n");
 }
 
 /** The tester's reply → { score, issues, accepted, good, solved }, or null when it isn't a review. */

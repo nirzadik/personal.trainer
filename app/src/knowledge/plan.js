@@ -100,7 +100,8 @@ Mark 1-2 main compounds per strength workout "heavy": true. They build strength;
 ### 3.5 Exercise selection
 - **Cover across the week:** squat, hinge, horizontal and vertical push and pull, single-leg, core. Push:pull ~1:1 (or pull-biased); squat:hinge balanced. Hamstrings need a hinge plus knee flexion (on different days, §3.3); quads need a squat or press plus knee extension if available. 1-3 exercises per muscle per week, different angles.
 - **Order:** jumps or throws (if any) → heavy lifts → other compounds → isolation → core.
-- **Arms, direct work every week** (checked: ARMS_LOW): 4-6 sets each for biceps and triceps, as a curl + triceps superset on two strength days (2-3 × 8-15, 60-75 s, last, ~6 min). Change the pair each block: incline, barbell, spider, hammer, Zottman or concentration curl; overhead extension first choice (long head on stretch), else skull crusher, close-grip bench, dips, Tate press. No time: drop another small isolation. Not the day before heavy pulls or strict gymnastics.
+- **Most muscles, not just a few:** over the week most of chest, back, all three shoulder heads, biceps, triceps, quads, hamstrings, glutes, calves and core get about 4+ sets (helper muscles count half; metcons and runs add some). Give the accessory slots to what the big lifts miss, and move them around between weeks and blocks. No quota for any single muscle.
+- **Arm options** (last, as a curl + triceps superset, 2-3 × 8-15, 60-75 s): incline, barbell, spider, hammer, Zottman or concentration curl; overhead extension, skull crusher, close-grip bench, dips, Tate press. Not the day before heavy pulls or strict gymnastics.
 - **Loadability:** the most loadable option the location allows (barbell > dumbbells/machines > unilateral > bands/bodyweight). With a low load ceiling, raise reps (10-20) or use a 3 s eccentric or pauses. Bodyweight pulls and dips: progress reps to 10-12, then add load; below 5 reps use a band or the eccentric.
 - **No machines:** knee flexion = Nordic or slider curl; quads = heels-elevated or split squat.
 - **Runners** (≥2 runs/week): weekly calf raises (straight and bent knee) and a single-leg or hip-abduction move.
@@ -308,10 +309,10 @@ Applies when conditioning experience is "none" or null, after >4 weeks without c
 
 ### 7.1 Something different (checked: NO_CHANGE_UP)
 Most weeks ONE 8-12 min change of pace; rotate it, never the same two weeks running, never instead of main work:
-- **Mobility block** ("kind": "mobility"), after an easy run or upper-body day: 4-5 items on tight spots or next week's lifts (couch stretch, 90/90 switches, deep squat hold, pancake, lat stretch, light Jefferson curl); holds 2-3 × 30-60 s, mild discomfort; no long holds right before heavy or fast work.
+- **Mobility block** ("kind": "mobility"), after an easy run or upper-body day: 4-5 items on tight spots or next week's lifts (couch stretch, 90/90 switches, deep squat hold, pancake, lat stretch, light Jefferson curl); holds 2-3 × 30-60 s, mild discomfort; no holds over 60 s per muscle right before heavy or fast work.
 - **Gymnastics skill** (strength block, label "Skill"), fresh after the warm-up: 4-6 short quality sets; one line for 3-4 weeks: strict HSPU · freestanding handstand · L-sit or support hold · tuck front lever · skin the cat · pistol or cossack squat.
 - **Or a playful finisher:** carry medley, get-ups, tempo sets.
-Full-range lifting already builds mobility; don't promise recovery or injury protection from stretching.
+Full-range lifting already builds mobility; don't promise recovery, posture or injury protection from stretching. One block a week is a change of pace and upkeep: when they want more range in a spot, add a note to stretch it 2-3 × 30-60 s on most days (more than ~10 min a week adds nothing).
 
 ## 8. Writing it (brevity limits, checked in code: TOO_VERBOSE)
 - **focus:** ≤ 50 characters, the week's aim and phase ("Wk 3 build: squat volume, first threshold run").
@@ -332,7 +333,7 @@ Full-range lifting already builds mobility; don't promise recovery or injury pro
 - [ ] §1 met; every item runnable (a load, or null for the app's start load; pace or rpe; metcon wod id, or format + time + stimulus + scaling).
 - [ ] Every gym strength workout: 1-2 heavy lifts first, 3-5 sets of 3-6, 3-5 min rest, ramp note; RIR by category and week (§3.1); no muscle stacked (§3.3).
 - [ ] Every CrossFit workout: Part A 10-20 min, then a hard metcon from the list that Part A doesn't pre-tire; metcons differ (§5.3, §5.8).
-- [ ] Direct biceps and triceps work on two days; one mobility or skill piece; at most 2 loads up per workout.
+- [ ] Most muscles trained over the week, not just a few; one mobility or skill piece; at most 2 loads up per workout.
 - [ ] Sets per muscle and push:pull in range; run caps, ≥80% easy; metcons fit experience and gates.
 - [ ] H budget and order (§6.2); brevity (§8); nothing repeated.
 `;

@@ -1,9 +1,9 @@
-// 2026-12: progress per workout, direct arm work, something different, strict maxes, ask the coach (docs/research/26-28)
+// 2026-12: progress per workout, muscle coverage, something different, strict maxes, ask the coach (docs/research/26-28)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as core from "../src/core.js";
 import { getExercise, equipmentCheck } from "../src/catalog.js";
-import { withRepRange, progressionText, buildTestPrompt } from "../src/prompts/plan.js";
+import { withRepRange, progressionText, coverageText, buildTestPrompt } from "../src/prompts/plan.js";
 import { strictMaxes, strictSetSize, withStrictMax, wodBlock, metconMinutes } from "../src/wods.js";
 import { pickWods } from "../src/wod-picker.js";
 import { checkMetcon, designToWod, designBrief } from "../src/metcon-design.js";
@@ -91,17 +91,34 @@ test("the tester gets the changes per workout", () => {
   assert.match(prompt, /Load and reps per workout: last time → this plan/);
 });
 
-test("plan check: direct arm work and something different", () => {
+test("plan check: something different; arms are never a rule", () => {
   const strengthDay = (id, extra = []) => wk([item("back_squat", "5", { heavy: true, sets: 4 }), item("bench_press", "5", { heavy: true, sets: 4 }), ...extra], { id });
   const plan = (extra, more = []) => ({ weekStart: "2026-12-27", block: { phase: "build", week: 2 }, workouts: [strengthDay("W1", extra), strengthDay("W2", extra), { id: "W3", title: "Run", type: "run", blocks: [{ kind: "run", segments: [] }, ...more] }] });
   const codes = (p, previousPlan = null) => core.validatePlan(p, { profile, today: TODAY, previousPlan }).warnings.map((x) => x.code);
-  assert.ok(codes(plan([])).includes("ARMS_LOW"));
+  assert.ok(!codes(plan([])).some((c) => /ARM/.test(c)), "no curls, no warning: coverage is the tester's call");
   const arms = [item("incline_dumbbell_curl", "10-12", { sets: 2 }), item("overhead_triceps_extension", "10-12", { sets: 2 })];
-  assert.ok(!codes(plan(arms)).includes("ARMS_LOW"));
-  assert.ok(codes(plan([item("chin_up", "6-8")])).includes("ARMS_LOW"), "chin-ups alone aren't direct work");
   assert.ok(codes(plan(arms), plan(arms)).includes("NO_CHANGE_UP"));
   assert.ok(!codes(plan(arms)).includes("NO_CHANGE_UP"), "first plan: nothing to compare");
   assert.ok(!codes(plan(arms, [{ kind: "mobility", minutes: 10, items: [] }]), plan(arms)).includes("NO_CHANGE_UP"));
+});
+
+test("the tester sees which muscles the week trains, least first", () => {
+  const plan = { workouts: [
+    wk([item("bench_press", "5", { sets: 4 }), item("barbell_row", "8-10", { sets: 4 }), item("back_squat", "5", { sets: 4 })]),
+    { id: "W2", title: "Metcon", type: "conditioning", blocks: [{ kind: "conditioning", format: "AMRAP", items: [{ exerciseId: "wall_ball", reps: 15 }] }] },
+  ] };
+  const rows = core.muscleCoverage(plan);
+  const of = (m) => rows.find((r) => r.muscle === m);
+  assert.deepEqual([of("chest").sets, of("chest").direct], [4, 4]);
+  assert.deepEqual([of("triceps").sets, of("triceps").direct], [2, 0], "a helper muscle counts as half a set");
+  assert.deepEqual([of("calves").sets, of("calves").direct], [0, 0]);
+  assert.deepEqual(of("quads").metcons, ["W2"]);
+  const text = coverageText(rows).split("\n");
+  assert.match(text[0], /^\d+ of 13 muscles get 4\+ sets/);
+  assert.match(text[1], /: 0 \(0 as the main muscle\)/);
+  assert.equal(coverageText([]), "");
+  const prompt = buildTestPrompt({ today: TODAY, weekStart: "2026-12-27", workoutCount: 2, plan, coverage: rows, testRules: "rules", profile });
+  assert.match(prompt, /# Sets per muscle this week \(computed by the app\)\n\d+ of 13/);
 });
 
 test("new arm, gymnastics and mobility exercises fit a dumbbell + bar + dip-bar home gym", () => {
@@ -110,9 +127,6 @@ test("new arm, gymnastics and mobility exercises fit a dumbbell + bar + dip-bar 
     assert.ok(getExercise(id), id);
     assert.ok(equipmentCheck(getExercise(id), kit).ok, id);
   }
-  assert.equal(core.directArm("zottman_curl"), "biceps");
-  assert.equal(core.directArm("dip"), "triceps");
-  assert.equal(core.directArm("nordic_curl"), null);
 });
 
 const crossfitter = {
